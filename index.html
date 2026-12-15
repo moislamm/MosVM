@@ -236,13 +236,32 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  users:null,roles:null,editingUser:null,definitions:null,reportPreview:null,
  reportTemplate:'inventory',helpTopics:null,settings:null,consoleInfo:null,
  expandedSnaps:new Set(),modalOpen:false,refreshTimer:null,detailFor:null,
- approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null};
+ approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
+ hostFilter:'all',schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
+ alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null};
 
 function can(p){const perms=S.user?.permissions||[];
  return perms.includes(p)||perms.includes('*');}
-function vms(){return S.overview?.vms||[]}
-function host(){return S.overview?.host||{}}
-function counts(){return S.overview?.counts||{}}
+function allVms(){return S.overview?.vms||[]}
+function hosts(){return S.overview?.hosts||(S.overview?.host?[S.overview.host]:[])}
+function hostById(id){return hosts().find(h=>String(h.id)===String(id))||null}
+function hostName(id){const h=hostById(id);return h?(h.name||h.address):('Host '+id)}
+function vms(){const all=allVms();
+ return S.hostFilter==='all'?all:all.filter(v=>String(v.host_id||1)===String(S.hostFilter));}
+function host(){if(S.hostFilter!=='all'){const h=hostById(S.hostFilter);if(h)return h;}
+ return S.overview?.host||hosts()[0]||{}}
+function counts(){const fleet=S.overview?.counts||{};
+ if(S.hostFilter==='all')return fleet;
+ const list=vms();
+ return {...fleet,total:list.length,
+  running:list.filter(v=>v.state==='running').length,
+  stopped:list.filter(v=>v.state==='stopped').length,
+  suspended:list.filter(v=>v.state==='suspended').length,
+  paused:list.filter(v=>v.state==='paused').length,
+  critical:list.filter(v=>v.critical).length,
+  templates:list.filter(v=>v.template).length,
+  snapshots:list.reduce((n,v)=>n+(v.snapshot_count||0),0)};}
 function vmById(id){return vms().find(v=>String(v.id)===String(id))||null}
 function selectedVm(){return vmById(S.selectedId)}
 function vmCan(vm,what){if(what==='operate')return can('vms.operate')&&vm?.perms?.operate!==false;
@@ -408,14 +427,17 @@ async function loadViews(){try{S.views=asList(await api('/api/views'),'views');
 
 
 /* ---------- shell ---------- */
-const PAGES=[['vms','Virtual Machines'],['provision','Provision'],
- ['snapshots','Snapshots'],['reports','Reports & schedules'],
+const PAGES=[['vms','Virtual Machines'],['hosts','Hosts'],['provision','Provision'],
+ ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
+ ['policies','Snapshot policies'],['alerts','Alerts'],
+ ['reports','Reports & schedules'],
  ['logs','Logs & audit'],['users','Users & roles'],['approvals','Approvals'],
  ['tasks','Tasks'],['host','Host & SSH settings'],['help','Help']];
 function pageVisible(p){if(p==='users')return can('users.manage');
  if(p==='logs')return can('audit.view');
  if(p==='provision')return can('vms.provision');
  if(p==='approvals')return can('approvals.approve')||can('vms.operate')||can('vms.delete');
+ if(p==='alerts')return can('alerts.view');
  return true;}
 function renderShell(){const u=S.user||{};
  $('#app').innerHTML=`
@@ -443,14 +465,22 @@ function renderBadges(){const el=$('#topBadges');if(!el)return;const c=counts();
   <button class="btn" data-act="goto" data-page="approvals">Approvals
    ${c.pending_approvals?`<span class="badge">${esc(c.pending_approvals)}</span>`:''}</button>
   <button class="btn" data-act="goto" data-page="tasks">Tasks
-   ${c.running_tasks?`<span class="badge">${esc(c.running_tasks)}</span>`:''}</button>`;}
+   ${c.running_tasks?`<span class="badge">${esc(c.running_tasks)}</span>`:''}</button>
+  ${can('alerts.view')?`<button class="btn" data-act="goto" data-page="alerts">Alerts
+   ${c.active_alerts?`<span class="badge">${esc(c.active_alerts)}</span>`:''}</button>`:''}`;}
 function renderStrip(){const el=$('#strip');if(!el)return;const h=host(),c=counts();
  const state=String(h.state||(h.configured?'unknown':'not configured'));
  const dotCls=/connect|online|ok|ready/i.test(state)?'':
   /error|fail|unreach|offline/i.test(state)?'bad':'warn';
+ const switcher=hosts().length>1?`<label class="small">Host
+   <select id="hostFilter" aria-label="Host filter">
+    <option value="all" ${S.hostFilter==='all'?'selected':''}>All hosts (fleet)</option>
+    ${hosts().map(x=>`<option value="${esc(x.id)}"
+     ${String(S.hostFilter)===String(x.id)?'selected':''}>${esc(x.name||x.address)}${x.is_primary?' (primary)':''}</option>`).join('')}
+   </select></label>`:'';
  el.innerHTML=`
-  <span>Home › Hosts › <b>${esc(h.address||'not configured')}</b> ›
-   ${esc((PAGES.find(p=>p[0]===S.page)||[])[1]||'')}</span>
+  <span>Home › Hosts › <b>${S.hostFilter==='all'&&hosts().length>1?'All hosts':esc(h.name||h.address||'not configured')}</b> ›
+   ${esc((PAGES.find(p=>p[0]===S.page)||[])[1]||'')}</span>${switcher}
   <span><span class="dot ${h.configured?dotCls:'grey'}"></span>
    SSH ${esc(state)}${h.auth_method?' ('+esc(h.auth_method)+')':''}
    ${h.ssh_user?'· '+esc(h.ssh_user):''}</span>
@@ -498,10 +528,16 @@ function renderTree(){const el=$('#tree');if(!el)return;const c=counts();
     `<span class="badge">${esc(c.pending_approvals)}</span>`:
     p==='tasks'&&c.running_tasks?`<span class="badge">${esc(c.running_tasks)}</span>`:''}
    </button>`).join('')}
-  <h4>Host</h4>
+  <h4>Hosts</h4>
+  ${hosts().length>1?`<button data-act="tree-host" data-id="all"
+    class="${S.hostFilter==='all'?'sel':''}"><span>All hosts (fleet)</span>
+    <span class="cnt">${esc(allVms().length)}</span></button>`:''}
+  ${hosts().map(h=>`<button data-act="tree-host" data-id="${esc(h.id)}"
+    class="${String(S.hostFilter)===String(h.id)?'sel':''}">
+    <span><span class="dot ${h.configured?(h.state==='disconnected'?'bad':''):'grey'}"></span>${esc(h.name||h.address||'Not configured')}${h.is_primary?' ★':''}</span>
+    <span class="cnt">${esc(h.vm_count??'')}</span></button>`).join('')}
   <div class="small" style="line-height:1.7;padding:0 9px">
-   <span class="dot ${host().configured?'':'grey'}"></span>${esc(host().address||'Not configured')}<br>
-   <span class="muted">Agentless SSH/vmrun — nothing installed on the host.</span></div>`;}
+   <span class="muted">Agentless SSH/vmrun — nothing installed on hosts.</span></div>`;}
 function gotoPage(p){S.page=p;S.menuFor=null;S.colMenu=false;
  renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
  window.scrollTo(0,0);}
@@ -587,9 +623,11 @@ function readHostForm(prefix){const form=$(`.hostForm[data-prefix="${prefix}"]`)
 function renderCentre(){const el=$('#centre');if(!el)return;
  const layout=$('#layout');
  if(layout)layout.classList.toggle('noinsp',S.page!=='vms');
- const fn={vms:viewVms,provision:viewProvision,snapshots:viewSnapshots,
-  reports:viewReports,logs:viewLogs,users:viewUsers,approvals:viewApprovals,
-  tasks:viewTasks,host:viewHost,help:viewHelp}[S.page]||viewVms;
+ const fn={vms:viewVms,hosts:viewHosts,provision:viewProvision,
+  snapshots:viewSnapshots,schedules:viewSchedules,policies:viewPolicies,
+  alerts:viewAlerts,reports:viewReports,logs:viewLogs,users:viewUsers,
+  approvals:viewApprovals,tasks:viewTasks,host:viewHost,
+  help:viewHelp}[S.page]||viewVms;
  el.innerHTML=fn();bindCentre();}
 function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='users'&&S.users===null)loadUsers();
@@ -598,7 +636,10 @@ function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='host'&&S.settings===null&&(can('host.manage')||can('settings.manage')))loadSettings();
  if(S.page==='logs'&&S.auditRows===null)loadAudit();
  if(S.page==='approvals'&&S.approvalsRows===null)loadApprovals();
- if(S.page==='tasks'&&S.tasksRows===null)loadTasks();}
+ if(S.page==='tasks'&&S.tasksRows===null)loadTasks();
+ if(S.page==='schedules'&&S.schedules===null)loadSchedules();
+ if(S.page==='policies'&&S.policies===null)loadPolicies();
+ if(S.page==='alerts'&&S.alertsData===null)loadAlerts();}
 function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
@@ -614,7 +655,7 @@ function filteredVms(){const f=S.filters,q=f.q.trim().toLowerCase();
     ||(f.tag==='TEMPLATE'&&v.template);
    if(!hit)return false;}
   if(q){const hay=[v.name,v.guest_os,v.ip,v.owner,v.folder,v.network,v.health,
-    ...(v.tags||[])].join(' ').toLowerCase();
+    hostName(v.host_id||1),...(v.tags||[])].join(' ').toLowerCase();
    if(!hay.includes(q))return false;}
   return true;});}
 function viewVms(){const h=host(),f=S.filters;
@@ -664,7 +705,7 @@ function viewVms(){const h=host(),f=S.filters;
    ${f.tag?`<button class="chip active" data-act="tree-tag" data-tag="${esc(f.tag)}">Tag: ${esc(f.tag)} ×</button>`:''}
   </div>`;
  html+=card('vm-list','Virtual Machines',
-  host().configured?`${counts().running??0} of ${counts().total??vms().length} running on ${host().address||''}`
+  host().configured?`${counts().running??0} of ${counts().total??vms().length} running ${S.hostFilter==='all'&&hosts().length>1?'across '+hosts().length+' hosts':'on '+(host().name||host().address||'')}`
    :'No host connected yet',
   bulk+views+filters+'<div id="vmTableWrap">'+vmTableHtml()+'</div>');
  return html;}
@@ -704,8 +745,8 @@ function vmTableHtml(){const list=filteredVms(),h=host();
     data-act="select-vm" data-id="${esc(v.id)}">
    <td><input type="checkbox" class="vmcheck" data-id="${esc(v.id)}"
      ${S.checked.has(String(v.id))?'checked':''} aria-label="Select ${esc(v.name)}"></td>
-   <td><b>${esc(v.name)}</b>
-    <div class="small muted">${esc(v.folder||'Unfiled')}${v.missing?' · .vmx missing':''}</div></td>
+   <td><b>${esc(v.name)}</b>${v.autostart?' <span class="tag lab" title="Autostart">AUTO</span>':''}
+    <div class="small muted">${esc(v.folder||'Unfiled')}${hosts().length>1?' · '+esc(hostName(v.host_id||1)):''}${v.missing?' · .vmx missing':''}</div></td>
    ${cols.map(([k])=>`<td>${cell(v,k)}</td>`).join('')}
    <td>${vmMenu(v)}</td></tr>`).join('')}</tbody></table></div>
   <p class="small muted" style="margin:9px 0 0">Showing ${list.length} of ${vms().length} VMs.
@@ -805,7 +846,9 @@ function summaryTab(v){const running=String(v.state).toLowerCase()==='running';
      ${v.disk_gb?'· '+esc(v.disk_gb)+' GB disk':''}</dd>
    <dt>Network</dt><dd>${esc(v.network||'—')}</dd>
    <dt>Firmware</dt><dd>${esc(v.firmware||'—')}</dd>
+   <dt>Host</dt><dd>${esc(hostName(v.host_id||1))}</dd>
    <dt>Folder</dt><dd>${esc(v.folder||'Unfiled')}</dd>
+   <dt>Autostart</dt><dd>${v.autostart?`On · order ${esc(v.boot_order||0)} · delay ${esc(v.boot_delay_s||0)}s`:'Off'}</dd>
    <dt>Owner</dt><dd>${esc(v.owner||'—')}</dd>
    <dt>Snapshots</dt><dd>${esc(v.snapshot_count??(v.snapshots?.length??0))}</dd>
    <dt>VNC console</dt><dd>${v.vnc_enabled?'Enabled on port '+esc(v.vnc_port||'—'):'Disabled'}</dd>
@@ -826,6 +869,14 @@ function summaryTab(v){const running=String(v.state).toLowerCase()==='running';
     Critical VM (extra care / approvals)</label>
    <label class="check"><input type="checkbox" name="template" ${v.template?'checked':''}>
     Template</label>
+   <label class="check"><input type="checkbox" name="autostart" ${v.autostart?'checked':''}>
+    Autostart with host (boot order below)</label>
+   <div class="formgrid">
+    <div><label>Boot order</label><input name="boot_order" type="number" min="0" max="999"
+      value="${esc(v.boot_order||0)}"></div>
+    <div><label>Boot delay (seconds)</label><input name="boot_delay_s" type="number" min="0" max="300"
+      value="${esc(v.boot_delay_s||0)}"></div>
+   </div>
    <label>Notes</label><textarea name="notes" style="min-height:56px">${esc(v.notes||'')}</textarea>
    <div class="actions"><button class="btn primary sm" type="submit">Save metadata</button></div>
   </form>
@@ -1154,6 +1205,10 @@ function viewProvision(){if(!can('vms.provision'))
    <button type="button" data-act="prov-mode" data-mode="blank" class="${mode==='blank'?'active':''}">Blank VM + ISO</button>
   </div>
   <form id="provForm">
+   ${hosts().length>1&&mode==='blank'?`<label>Host</label><select name="host_id">
+     ${hosts().map(h=>`<option value="${esc(h.id)}"
+       ${String(S.hostFilter)===String(h.id)||(S.hostFilter==='all'&&h.is_primary)?'selected':''}>${esc(h.name||h.address)}</option>`).join('')}
+    </select>`:''}
    ${mode==='clone'?`<div class="formgrid">
      <div><label>Source VM / template</label>
       <select name="source_vm_id" id="provSource" required>
@@ -1501,6 +1556,370 @@ async function loadHelp(){try{const d=await api('/api/help');
  catch(e){S.helpTopics=[];}
  if(S.page==='help')renderCentre();}
 
+
+/* ---------- hosts page (1.1.0) ---------- */
+function hostAdminForm(h){
+ const ro=!can('hosts.manage');
+ return `<form id="hostAdminForm" data-id="${h?esc(h.id):''}">
+  <div class="formgrid">
+   <div><label>Display name</label><input name="name" value="${esc(h?.name||'')}"
+     placeholder="e.g. Mint workstation" ${ro?'disabled':''}></div>
+   <div><label>Host address</label><input name="address" required
+     value="${esc(h?.address||'')}" placeholder="192.168.1.10" ${ro?'disabled':''}></div>
+   <div><label>SSH port</label><input name="port" type="number" min="1" max="65535"
+     value="${esc(h?.port||22)}" ${ro?'disabled':''}></div>
+   <div><label>SSH user</label><input name="ssh_user" required
+     value="${esc(h?.ssh_user||'')}" ${ro?'disabled':''}></div>
+   <div><label>Auth method</label><select name="auth_method" ${ro?'disabled':''}>
+     <option value="password" ${h?.auth_method!=='key'?'selected':''}>Password</option>
+     <option value="key" ${h?.auth_method==='key'?'selected':''}>Private key</option>
+    </select></div>
+   <div><label>Workstation version</label>
+     <input name="workstation_version" value="${esc(h?.workstation_version||'16.2.5')}" ${ro?'disabled':''}></div>
+  </div>
+  <label>SSH password ${h?.has_password?'(saved — leave blank to keep)':''}</label>
+  <input name="password" type="password" autocomplete="new-password" ${ro?'disabled':''}>
+  <label>SSH private key ${h?.has_key?'(saved — leave blank to keep)':''}</label>
+  <textarea name="private_key" autocomplete="off" spellcheck="false" ${ro?'disabled':''}></textarea>
+  <label>Key passphrase</label>
+  <input name="passphrase" type="password" autocomplete="new-password" ${ro?'disabled':''}>
+  <div class="formgrid">
+   <div><label>VM folder</label><input name="vm_folder" required
+     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}></div>
+   <div><label>ISO folder</label><input name="iso_folder"
+     value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}></div>
+   <div><label>vmrun path</label><input name="vmrun_path"
+     value="${esc(h?.vmrun_path||'')}" placeholder="Auto-detect" ${ro?'disabled':''}></div>
+  </div>
+  <label class="check"><input type="checkbox" name="autostart_on_boot"
+    ${h?.autostart_on_boot?'checked':''} ${ro?'disabled':''}>
+   Start autostart VMs when this host boots (uptime reset / offline→online detected)</label>
+  <label class="check"><input type="checkbox" name="is_primary"
+    ${h?.is_primary?'checked':''} ${ro?'disabled':''}> Primary host</label>
+  <p class="small muted">Secrets are write-only and stored encrypted. Nothing is installed on the host.</p>
+  <div class="actions">
+   <button class="btn primary" type="submit" ${ro?'disabled':''}>${h?'Save host':'Add host'}</button>
+   ${h?'<button class="btn" type="button" data-act="host-edit-cancel">Cancel edit</button>':''}
+  </div></form>`;}
+function viewHosts(){
+ const q=S.hostsQ.trim().toLowerCase();
+ const list=hosts().filter(h=>!q||[h.name,h.address,h.ssh_user,h.state]
+  .join(' ').toLowerCase().includes(q));
+ const fleet=card('fleet','Fleet',
+  `${hosts().length} host(s) · ${allVms().length} VM(s) · ${allVms().filter(v=>v.state==='running').length} running`,
+  `<div class="filters"><input type="search" id="hostsQ"
+     placeholder="Filter hosts by name, address, user, state…" value="${esc(S.hostsQ)}"></div>
+   <div style="overflow-x:auto"><table><thead><tr><th>Host</th><th>State</th>
+    <th>VMs</th><th>CPU</th><th>MEM</th><th>Disk</th><th>Uptime</th>
+    <th>Autostart on boot</th><th></th></tr></thead><tbody>
+   ${list.map(h=>`<tr><td><b>${esc(h.name||h.address)}</b>${h.is_primary?' ★':''}
+      <div class="small muted">${esc(h.address)}:${esc(h.port)} · ${esc(h.ssh_user)} (${esc(h.auth_method)})<br>
+      <span class="mono">${esc(h.vm_folder||'')}</span></div></td>
+     <td>${esc(h.state||'unknown')}${h.last_error?`<div class="small" style="color:var(--bad)">${esc(h.last_error)}</div>`:''}
+      <div class="small muted">${h.last_seen?'Seen '+esc(fmtDate(h.last_seen)):'Not contacted'}</div></td>
+     <td>${esc(h.running_count??0)}/${esc(h.vm_count??0)} running</td>
+     <td>${meter('',h.last_seen?h.cpu_pct:null)}</td>
+     <td>${meter('',h.last_seen?h.mem_pct:null)}</td>
+     <td>${meter('',h.last_seen?h.disk_pct:null)}
+      <div class="small muted">${esc(h.disk_free_gb??'—')} GB free</div></td>
+     <td>${esc(fmtUptime(h.uptime_s))}</td>
+     <td>${h.autostart_on_boot?'<span class="pill warn">ON</span>':'<span class="pill grey">off</span>'}</td>
+     <td><div class="row">
+      <button class="btn sm" data-act="host-refresh-one" data-id="${esc(h.id)}">Refresh</button>
+      ${can('vms.operate')?`<button class="btn sm" data-act="host-autostart-run" data-id="${esc(h.id)}">Start autostart VMs</button>`:''}
+      ${can('hosts.manage')?`<button class="btn sm" data-act="host-edit" data-id="${esc(h.id)}">Edit</button>
+      <button class="btn sm danger" data-act="host-delete" data-id="${esc(h.id)}"
+        data-name="${esc(h.name||h.address)}" data-vms="${esc(h.vm_count??0)}">Remove</button>`:''}
+     </div></td></tr>`).join('')}
+   </tbody></table></div>
+   ${can('hosts.manage')?'':'<p class="small muted">Host management is admin-only (hosts.manage).</p>'}`);
+ const form=can('hosts.manage')?card('host-form',
+   S.editingHost?'Edit host':'Add a host',
+   'Another VMware Workstation host, driven agentlessly over SSH/vmrun.',
+   hostAdminForm(S.editingHost)):'';
+ return fleet+form;}
+
+/* ---------- schedules & autostart (1.1.0) ---------- */
+async function loadSchedules(){
+ try{const d=await api('/api/schedules');S.schedules=d.schedules||[];
+  const r=await api('/api/schedules/runs');S.scheduleRuns=r.runs||[];}
+ catch(e){S.schedules=[];S.scheduleRuns=[];toast(e.message,'err');}
+ if(S.page==='schedules')renderCentre();}
+function targetOptions(sel){
+ const foldersList=folders().map(([f])=>f);
+ const tagsList=allTags().map(([t])=>t);
+ return {foldersList,tagsList};}
+function viewSchedules(){
+ if(S.schedules===null)return loadingCard('Schedules & autostart');
+ const q=S.schedQ.trim().toLowerCase();
+ const list=S.schedules.filter(x=>!q||[x.name,x.action,x.cron,x.target_value]
+  .join(' ').toLowerCase().includes(q));
+ const ro=!can('automation.manage');
+ const auto=allVms().filter(v=>v.autostart)
+  .sort((a,b)=>(a.boot_order-b.boot_order)||a.name.localeCompare(b.name));
+ const autoCard=card('autostart','Autostart',
+  'Per-VM flag, boot order and delay are set in the VM inspector (Summary). Host-boot triggering is per host and OFF by default.',
+  (auto.length?`<div style="overflow-x:auto"><table><thead><tr><th>Order</th>
+     <th>VM</th><th>Host</th><th>State</th><th>Delay</th></tr></thead><tbody>
+    ${auto.map(v=>`<tr><td>${esc(v.boot_order||0)}</td><td><b>${esc(v.name)}</b></td>
+     <td>${esc(hostName(v.host_id||1))}</td><td>${statePill(v)}</td>
+     <td>${esc(v.boot_delay_s||0)}s</td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No VMs are marked for autostart yet. Open a VM, tick “Autostart with host” in its Summary, and set boot order/delay.</p>')
+  +`<div class="actions">${hosts().map(h=>
+     `<button class="btn sm" data-act="host-autostart-run" data-id="${esc(h.id)}"
+       ${can('vms.operate')?'':'disabled'}>Start autostart VMs on ${esc(h.name||h.address)}</button>`).join('')}
+    <span class="small muted">Boot detection: ${hosts().map(h=>
+     esc(h.name||h.address)+' '+(h.autostart_on_boot?'ON':'off')).join(' · ')}</span></div>`);
+ const schedCard=card('schedules','Schedules',
+  'Power/snapshot actions per VM, folder or tag. Cron is 5-field local time; presets cover the common cases. Nothing runs until enabled.',
+  `<div class="filters"><input type="search" id="schedQ"
+     placeholder="Filter schedules…" value="${esc(S.schedQ)}"></div>`
+  +(list.length?`<div style="overflow-x:auto"><table><thead><tr><th>Name</th>
+     <th>Action</th><th>Target</th><th>When</th><th>Next run</th>
+     <th>Last run</th><th>Enabled</th><th></th></tr></thead><tbody>
+    ${list.map(x=>`<tr><td><b>${esc(x.name)}</b>
+       ${x.require_approval?'<div class="small muted">approval required</div>':''}</td>
+      <td>${esc(x.action)}</td>
+      <td>${esc(x.target_type)}: ${esc(x.target_type==='vm'?(vmById(x.vm_id)?.name||('#'+x.vm_id)):x.target_value)}${x.host_id?' · '+esc(hostName(x.host_id)):''}</td>
+      <td class="mono small">${esc(x.cron)}${x.preset?' ('+esc(x.preset)+')':''}</td>
+      <td>${esc(fmtDate(x.next_run_at))}</td>
+      <td>${esc(fmtDate(x.last_run_at))}<div class="small muted">${esc(x.last_status||'')}</div></td>
+      <td>${x.enabled?'<span class="pill">on</span>':'<span class="pill grey">off</span>'}</td>
+      <td><div class="row">
+       ${ro?'':`<button class="btn sm" data-act="sched-run" data-id="${esc(x.id)}">Run now</button>
+       <button class="btn sm" data-act="sched-toggle" data-id="${esc(x.id)}">${x.enabled?'Disable':'Enable'}</button>
+       <button class="btn sm" data-act="sched-edit" data-id="${esc(x.id)}">Edit</button>
+       <button class="btn sm danger" data-act="sched-delete" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Delete</button>`}
+      </div></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No schedules yet.</p>')
+  +(S.scheduleRuns?.length?`<h3 style="font-size:13px;margin:16px 0 6px">Run history</h3>
+    <div style="overflow-x:auto"><table><thead><tr><th>Started</th><th>Status</th>
+     <th>Trigger</th><th>Detail</th></tr></thead><tbody>
+    ${S.scheduleRuns.slice(0,15).map(r=>`<tr><td>${esc(fmtDate(r.started_at))}</td>
+     <td>${esc(r.status)}</td><td>${esc(r.trigger_kind)}</td>
+     <td class="small">${esc(r.detail||'')}</td></tr>`).join('')}
+    </tbody></table></div>`:''));
+ const e=S.editingSchedule;
+ const formCard=ro?'':card('sched-form',e?'Edit schedule':'New schedule','',
+  `<form id="schedForm" data-id="${e?esc(e.id):''}">
+   <div class="formgrid">
+    <div><label>Name</label><input name="name" required value="${esc(e?.name||'')}"
+      placeholder="e.g. Weekday lab start"></div>
+    <div><label>Action</label><select name="action">
+      ${['start','shutdown','restart','hard_off','snapshot'].map(a=>
+       `<option value="${a}" ${e?.action===a?'selected':''}>${a}</option>`).join('')}
+     </select></div>
+    <div><label>Target type</label><select name="target_type" id="schedTargetType">
+      ${['vm','folder','tag'].map(a=>
+       `<option value="${a}" ${e?.target_type===a?'selected':''}>${a}</option>`).join('')}
+     </select></div>
+    <div><label>VM (vm target)</label><select name="vm_id">
+      ${allVms().map(v=>`<option value="${esc(v.id)}"
+        ${String(e?.vm_id)===String(v.id)?'selected':''}>${esc(v.name)} · ${esc(hostName(v.host_id||1))}</option>`).join('')}
+     </select></div>
+    <div><label>Folder/tag value</label><input name="target_value"
+      value="${esc(e?.target_value||'')}" placeholder="e.g. Labs or PROD"></div>
+    <div><label>Host (optional)</label><select name="host_id">
+      <option value="">All hosts</option>
+      ${hosts().map(h=>`<option value="${esc(h.id)}"
+        ${String(e?.host_id)===String(h.id)?'selected':''}>${esc(h.name||h.address)}</option>`).join('')}
+     </select></div>
+    <div><label>Preset</label><select name="preset">
+      ${[['','Custom cron'],['hourly','Hourly'],['every_15m','Every 15 min'],
+         ['every_30m','Every 30 min'],['daily','Daily'],['weekdays','Weekdays'],
+         ['weekly','Weekly']].map(([v,l])=>
+       `<option value="${v}" ${e?.preset===v?'selected':''}>${l}</option>`).join('')}
+     </select></div>
+    <div><label>Time (presets)</label><input name="time" type="time" value="08:00"></div>
+    <div><label>Weekday (weekly)</label><select name="weekday">
+      ${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,i)=>
+       `<option value="${i}">${d}</option>`).join('')}</select></div>
+    <div><label>Cron (custom)</label><input name="cron" class="mono"
+      value="${esc(e&&!e.preset?e.cron:'')}" placeholder="0 8 * * 1-5"></div>
+    <div><label>Snapshot prefix</label><input name="snapshot_prefix"
+      value="${esc(e?.snapshot_prefix||'scheduled')}"></div>
+   </div>
+   <label class="check"><input type="checkbox" name="require_approval"
+     ${e?.require_approval?'checked':''}>
+    Destructive actions (shutdown/restart/hard-off) need approval first</label>
+   <label class="check"><input type="checkbox" name="enabled"
+     ${!e||e.enabled?'checked':''}> Enabled</label>
+   <div class="actions"><button class="btn primary" type="submit">${e?'Save schedule':'Create schedule'}</button>
+   ${e?'<button class="btn" type="button" data-act="sched-edit-cancel">Cancel edit</button>':''}</div>
+  </form>`);
+ return autoCard+schedCard+formCard;}
+
+/* ---------- snapshot policies (1.1.0) ---------- */
+async function loadPolicies(){
+ try{const d=await api('/api/snapshot-policies');S.policies=d.policies||[];
+  const r=await api('/api/snapshot-policies/runs');S.policyRuns=r.runs||[];}
+ catch(e){S.policies=[];S.policyRuns=[];toast(e.message,'err');}
+ if(S.page==='policies')renderCentre();}
+function viewPolicies(){
+ if(S.policies===null)return loadingCard('Snapshot policies');
+ const q=S.polQ.trim().toLowerCase();
+ const list=S.policies.filter(x=>!q||[x.name,x.target_value,x.name_prefix]
+  .join(' ').toLowerCase().includes(q));
+ const ro=!can('automation.manage');
+ const e=S.editingPolicy;
+ const main=card('policies','Snapshot policies',
+  'Daily/weekly snapshots with keep-N retention. Only snapshots the policy itself created are ever pruned — manual snapshots are never touched.',
+  `<div class="filters"><input type="search" id="polQ"
+     placeholder="Filter policies…" value="${esc(S.polQ)}"></div>`
+  +(list.length?`<div style="overflow-x:auto"><table><thead><tr><th>Name</th>
+     <th>Target</th><th>When</th><th>Keep</th><th>Prefix</th>
+     <th>Next run</th><th>Enabled</th><th></th></tr></thead><tbody>
+    ${list.map(x=>`<tr><td><b>${esc(x.name)}</b></td>
+      <td>${esc(x.target_type)}: ${esc(x.target_type==='vm'?(vmById(x.vm_id)?.name||('#'+x.vm_id)):x.target_value)}${x.host_id?' · '+esc(hostName(x.host_id)):''}</td>
+      <td>${esc(x.frequency)} ${esc(x.time_hhmm)}${x.frequency==='weekly'?' '+esc(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][x.weekday]||''):''}</td>
+      <td>${esc(x.keep_n)}</td><td class="mono">${esc(x.name_prefix)}</td>
+      <td>${esc(fmtDate(x.next_run_at))}</td>
+      <td>${x.enabled?'<span class="pill">on</span>':'<span class="pill grey">off</span>'}</td>
+      <td><div class="row">${ro?'':`
+       <button class="btn sm" data-act="pol-dry" data-id="${esc(x.id)}">Dry run</button>
+       <button class="btn sm" data-act="pol-run" data-id="${esc(x.id)}">Run now</button>
+       <button class="btn sm" data-act="pol-toggle" data-id="${esc(x.id)}">${x.enabled?'Disable':'Enable'}</button>
+       <button class="btn sm" data-act="pol-edit" data-id="${esc(x.id)}">Edit</button>
+       <button class="btn sm danger" data-act="pol-delete" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Delete</button>`}
+      </div></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No snapshot policies. None run until you create and enable one.</p>')
+  +(S.policyDry?`<div class="notice"><b>Dry run:</b> ${esc(S.policyDry.message||'')}
+     ${(S.policyDry.plan||[]).map(p=>`<div class="small">${esc(p.vm_name)}: create
+       <span class="mono">${esc(p.create)}</span>${p.prune?.length
+       ?' · prune '+p.prune.map(esc).join(', '):' · prune none'}</div>`).join('')}
+    </div>`:'')
+  +(S.policyRuns?.length?`<h3 style="font-size:13px;margin:16px 0 6px">Run history</h3>
+    <div style="overflow-x:auto"><table><thead><tr><th>Started</th><th>Status</th>
+     <th>Detail</th></tr></thead><tbody>
+    ${S.policyRuns.slice(0,15).map(r=>`<tr><td>${esc(fmtDate(r.started_at))}</td>
+     <td>${esc(r.status)}</td><td class="small">${esc(r.detail||'')}</td></tr>`).join('')}
+    </tbody></table></div>`:''));
+ const formCard=ro?'':card('pol-form',e?'Edit policy':'New snapshot policy','',
+  `<form id="polForm" data-id="${e?esc(e.id):''}">
+   <div class="formgrid">
+    <div><label>Name</label><input name="name" required value="${esc(e?.name||'')}"
+      placeholder="e.g. Nightly prod snapshots"></div>
+    <div><label>Target type</label><select name="target_type">
+      ${['vm','folder','tag'].map(a=>
+       `<option value="${a}" ${e?.target_type===a?'selected':''}>${a}</option>`).join('')}
+     </select></div>
+    <div><label>VM (vm target)</label><select name="vm_id">
+      ${allVms().map(v=>`<option value="${esc(v.id)}"
+        ${String(e?.vm_id)===String(v.id)?'selected':''}>${esc(v.name)} · ${esc(hostName(v.host_id||1))}</option>`).join('')}
+     </select></div>
+    <div><label>Folder/tag value</label><input name="target_value"
+      value="${esc(e?.target_value||'')}" placeholder="e.g. Active or PROD"></div>
+    <div><label>Host (optional)</label><select name="host_id">
+      <option value="">All hosts</option>
+      ${hosts().map(h=>`<option value="${esc(h.id)}"
+        ${String(e?.host_id)===String(h.id)?'selected':''}>${esc(h.name||h.address)}</option>`).join('')}
+     </select></div>
+    <div><label>Frequency</label><select name="frequency">
+      <option value="daily" ${e?.frequency!=='weekly'?'selected':''}>Daily</option>
+      <option value="weekly" ${e?.frequency==='weekly'?'selected':''}>Weekly</option>
+     </select></div>
+    <div><label>Time</label><input name="time" type="time"
+      value="${esc(e?.time_hhmm||'02:00')}"></div>
+    <div><label>Weekday (weekly)</label><select name="weekday">
+      ${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,i)=>
+       `<option value="${i}" ${e?.weekday===i?'selected':''}>${d}</option>`).join('')}
+     </select></div>
+    <div><label>Keep newest N</label><input name="keep_n" type="number"
+      min="1" max="365" value="${esc(e?.keep_n||7)}"></div>
+    <div><label>Name prefix</label><input name="name_prefix"
+      value="${esc(e?.name_prefix||'auto')}"></div>
+   </div>
+   <label class="check"><input type="checkbox" name="enabled"
+     ${!e||e.enabled?'checked':''}> Enabled</label>
+   <div class="actions"><button class="btn primary" type="submit">${e?'Save policy':'Create policy'}</button>
+   ${e?'<button class="btn" type="button" data-act="pol-edit-cancel">Cancel edit</button>':''}</div>
+  </form>`);
+ return main+formCard;}
+
+/* ---------- alerts (1.1.0) ---------- */
+async function loadAlerts(){
+ try{S.alertsData=await api('/api/alerts?status='+encodeURIComponent(S.alertStatus));}
+ catch(e){S.alertsData={alerts:[],settings:{}};toast(e.message,'err');}
+ if(S.page==='alerts')renderCentre();}
+function viewAlerts(){
+ if(S.alertsData===null)return loadingCard('Alerts');
+ const st=S.alertsData.settings||{};
+ const q=S.alertQ.trim().toLowerCase();
+ const list=(S.alertsData.alerts||[]).filter(a=>!q||
+  [a.title,a.detail,a.category,a.severity,a.status].join(' ')
+  .toLowerCase().includes(q));
+ const sevPill=s=>s==='critical'?'<span class="pill bad">critical</span>'
+  :s==='warning'?'<span class="pill warn">warning</span>'
+  :'<span class="pill grey">'+esc(s)+'</span>';
+ const main=card('alerts','Alerts centre',
+  'Deduplicated health alerts with cooldown. Email/webhook delivery only happens for channels you configure and enable below.',
+  `<div class="filters">
+    <input type="search" id="alertQ" placeholder="Filter alerts…" value="${esc(S.alertQ)}">
+    <select id="alertStatus">
+     ${[['open','Open'],['active','Active'],['acked','Acknowledged'],
+        ['snoozed','Snoozed'],['resolved','Resolved'],['all','All history']]
+       .map(([v,l])=>`<option value="${v}"
+        ${S.alertStatus===v?'selected':''}>${l}</option>`).join('')}
+    </select></div>`
+  +(list.length?`<div style="overflow-x:auto"><table><thead><tr><th>Severity</th>
+     <th>Alert</th><th>Status</th><th>First seen</th><th>Last seen</th>
+     <th>Count</th><th>Notified</th><th></th></tr></thead><tbody>
+    ${list.map(a=>`<tr><td>${sevPill(a.severity)}</td>
+      <td><b>${esc(a.title)}</b><div class="small muted">${esc(a.detail||'')}</div></td>
+      <td>${esc(a.status)}${a.acked_by?`<div class="small muted">by ${esc(a.acked_by)}</div>`:''}
+       ${a.snoozed_until&&a.status==='snoozed'?`<div class="small muted">until ${esc(fmtDate(a.snoozed_until))}</div>`:''}</td>
+      <td>${esc(fmtDate(a.first_seen))}</td><td>${esc(fmtDate(a.last_seen))}</td>
+      <td>${esc(a.occurrence_count)}</td>
+      <td class="small">${esc(a.notify_status||'—')}</td>
+      <td><div class="row">${a.status!=='resolved'?`
+       <button class="btn sm" data-act="alert-ack" data-id="${esc(a.id)}">Ack</button>
+       <button class="btn sm" data-act="alert-snooze" data-id="${esc(a.id)}">Snooze 4h</button>
+       <button class="btn sm" data-act="alert-resolve" data-id="${esc(a.id)}">Resolve</button>`:''}
+      </div></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No alerts in this view. Thresholds are checked on refresh and every scheduler tick.</p>'));
+ const ro=!can('alerts.manage');
+ const settings=card('alert-settings','Alert settings',
+  ro?'Read-only for your account (alerts.manage required to change).'
+    :'Thresholds, cooldown and delivery channels. Nothing is sent externally until a channel is configured AND enabled.',
+  `<form id="alertSettingsForm">
+   <div class="formgrid">
+    <div><label>CPU warn %</label><input name="cpu_warn" type="number" min="0" max="100" value="${esc(st.cpu_warn??85)}" ${ro?'disabled':''}></div>
+    <div><label>CPU crit %</label><input name="cpu_crit" type="number" min="0" max="100" value="${esc(st.cpu_crit??95)}" ${ro?'disabled':''}></div>
+    <div><label>Memory warn %</label><input name="mem_warn" type="number" min="0" max="100" value="${esc(st.mem_warn??85)}" ${ro?'disabled':''}></div>
+    <div><label>Memory crit %</label><input name="mem_crit" type="number" min="0" max="100" value="${esc(st.mem_crit??95)}" ${ro?'disabled':''}></div>
+    <div><label>Disk warn %</label><input name="disk_warn" type="number" min="0" max="100" value="${esc(st.disk_warn??90)}" ${ro?'disabled':''}></div>
+    <div><label>Disk crit %</label><input name="disk_crit" type="number" min="0" max="100" value="${esc(st.disk_crit??95)}" ${ro?'disabled':''}></div>
+    <div><label>Cooldown (minutes)</label><input name="cooldown_min" type="number" min="0" max="10080" value="${esc(st.cooldown_min??60)}" ${ro?'disabled':''}></div>
+   </div>
+   <h3 style="font-size:13px;margin:16px 0 4px">Email (SMTP)</h3>
+   <label class="check"><input type="checkbox" name="smtp_enabled" ${st.smtp_enabled?'checked':''} ${ro?'disabled':''}> Enable email delivery</label>
+   <div class="formgrid">
+    <div><label>SMTP host</label><input name="smtp_host" value="${esc(st.smtp_host||'')}" ${ro?'disabled':''}></div>
+    <div><label>SMTP port</label><input name="smtp_port" type="number" value="${esc(st.smtp_port||587)}" ${ro?'disabled':''}></div>
+    <div><label>SMTP user</label><input name="smtp_user" value="${esc(st.smtp_user||'')}" ${ro?'disabled':''}></div>
+    <div><label>SMTP password ${st.has_smtp_password?'(saved)':''}</label>
+     <input name="smtp_password" type="password" autocomplete="new-password" ${ro?'disabled':''}></div>
+    <div><label>From</label><input name="smtp_from" value="${esc(st.smtp_from||'')}" ${ro?'disabled':''}></div>
+    <div><label>To</label><input name="smtp_to" value="${esc(st.smtp_to||'')}" ${ro?'disabled':''}></div>
+   </div>
+   <label class="check"><input type="checkbox" name="smtp_tls" ${st.smtp_tls?'checked':''} ${ro?'disabled':''}> STARTTLS</label>
+   <h3 style="font-size:13px;margin:16px 0 4px">Webhook</h3>
+   <label class="check"><input type="checkbox" name="webhook_enabled" ${st.webhook_enabled?'checked':''} ${ro?'disabled':''}> Enable webhook delivery</label>
+   <div class="formgrid">
+    <div><label>Webhook URL</label><input name="webhook_url" value="${esc(st.webhook_url||'')}"
+      placeholder="https://…" ${ro?'disabled':''}></div>
+    <div><label>Authorization header ${st.has_webhook_auth?'(saved)':''}</label>
+     <input name="webhook_auth" type="password" autocomplete="new-password"
+      placeholder="e.g. Bearer …" ${ro?'disabled':''}></div>
+   </div>
+   <div class="actions">
+    <button class="btn primary" type="submit" ${ro?'disabled':''}>Save alert settings</button>
+    <button class="btn" type="button" data-act="alert-test-email" ${ro?'disabled':''}>Send test email</button>
+    <button class="btn" type="button" data-act="alert-test-webhook" ${ro?'disabled':''}>Send test webhook</button>
+   </div></form>`);
+ return main+settings;}
+
+
 /* ---------- actions ---------- */
 const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
  suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',power_cycle:'Power cycle',
@@ -1605,9 +2024,18 @@ document.addEventListener('click',async e=>{
   if(act==='collapse-all'){S.bottomCollapsed=true;}else{S.bottomCollapsed=false;}
   renderBottom();}
  else if(act==='refresh-host')await busy(el,async()=>{try{
-   const r=await post('/api/host/refresh',{});actionToast(r,'Inventory refreshed.');
+   if(S.hostFilter==='all'&&hosts().length>1){
+    for(const h of hosts()){if(!h.configured)continue;
+     const r=await post('/api/hosts/'+encodeURIComponent(h.id)+'/refresh',{});
+     actionToast(r,'Refreshed '+(h.name||h.address)+'.');}
+   }else{
+    const r=await post('/api/host/refresh',
+     S.hostFilter==='all'?{}:{host_id:+S.hostFilter});
+    actionToast(r,'Inventory refreshed.');}
    await refreshOverview(true);}catch(err){toast(err.message,'err');}});
  else if(act==='tree-all'){S.filters.folder='';S.filters.tag='';gotoPage('vms');}
+ else if(act==='tree-host'){S.hostFilter=el.dataset.id==='all'?'all':el.dataset.id;
+  S.checked.clear();gotoPage('vms');}
  else if(act==='tree-folder'){S.filters.folder=
    S.filters.folder===el.dataset.folder?'':el.dataset.folder;
   S.filters.tag='';gotoPage('vms');}
@@ -1748,6 +2176,8 @@ document.addEventListener('change',e=>{const el=e.target;
  else if(el.dataset?.col){S.columns[el.dataset.col]=el.checked;
   try{localStorage.setItem('mosvm-columns',JSON.stringify(S.columns));}catch(err){}
   refreshVmTable();}
+ else if(el.id==='hostFilter'){S.hostFilter=el.value;S.checked.clear();
+  renderStrip();renderTree();renderCentre();renderInspector();}
  else if(el.id==='fState'){S.filters.state=el.value;refreshVmTable();}
  else if(el.id==='fFolder'){S.filters.folder=el.value;renderTree();refreshVmTable();}
  else if(el.id==='fHealth'){S.filters.health=el.value;refreshVmTable();}
@@ -1768,9 +2198,12 @@ document.addEventListener('submit',async e=>{const form=e.target;
  if(form.classList.contains('hostForm')){e.preventDefault();
   const prefix=form.dataset.prefix;
   await busy(btn,async()=>{try{
-   const r=await post('/api/host',readHostForm(prefix));
+   const body=readHostForm(prefix);
+   if(S.hostFilter!=='all')body.host_id=+S.hostFilter;
+   const r=await post('/api/host',body);
    actionToast(r,'Host saved.');
-   const r2=await post('/api/host/refresh',{});
+   const r2=await post('/api/host/refresh',
+    body.host_id?{host_id:body.host_id}:{});
    actionToast(r2,'Inventory refreshed.');
    S.hostTest[prefix]=null;await refreshOverview(true);
   }catch(err){toast(err.message,'err');}});}
@@ -1781,7 +2214,9 @@ document.addEventListener('submit',async e=>{const form=e.target;
     folder:d.folder.trim(),owner:d.owner.trim(),
     tags:d.tags.split(',').map(t=>t.trim()).filter(Boolean),
     critical:!!form.elements.critical.checked,
-    template:!!form.elements.template.checked,notes:d.notes});
+    template:!!form.elements.template.checked,notes:d.notes,
+    autostart:!!form.elements.autostart.checked,
+    boot_order:+(d.boot_order||0),boot_delay_s:+(d.boot_delay_s||0)});
    actionToast(r,'Metadata saved.');S.detailFor=null;
    await refreshOverview(true).catch(()=>{});
   }catch(err){toast(err.message,'err');}});}
@@ -1835,7 +2270,8 @@ document.addEventListener('submit',async e=>{const form=e.target;
   if(d.disk_gb)body.disk_gb=+d.disk_gb;
   if(S.provMode==='clone'){body.source_vm_id=isNaN(+d.source_vm_id)?d.source_vm_id:+d.source_vm_id;
    body.clone_type=d.clone_type;if(d.snapshot)body.snapshot=d.snapshot;}
-  else{body.iso_path=(d.iso_path||'').trim();body.guest_os=(d.guest_os||'').trim();}
+  else{body.iso_path=(d.iso_path||'').trim();body.guest_os=(d.guest_os||'').trim();
+   if(d.host_id)body.host_id=+d.host_id;}
   await busy(btn,async()=>{try{
    const r=await post('/api/vms',body);actionToast(r,'Provisioning started.');
    const slot=$('#provResult');
@@ -1885,6 +2321,179 @@ document.addEventListener('submit',async e=>{const form=e.target;
    actionToast(r,'Settings saved.');S.settings=null;loadSettings();
   }catch(err){toast(err.message,'err');}});}
 });
+/* ---------- 1.1.0 page actions ---------- */
+document.addEventListener('click',async e=>{
+ const el=e.target.closest('[data-act]');if(!el)return;
+ const act=el.dataset.act,id=el.dataset.id;
+ const reload=async()=>{await refreshOverview(false).catch(()=>{});};
+ if(act==='host-refresh-one')await busy(el,async()=>{try{
+   const r=await post('/api/hosts/'+encodeURIComponent(id)+'/refresh',{});
+   actionToast(r,'Host refreshed.');await refreshOverview(true);
+  }catch(err){toast(err.message,'err');}});
+ else if(act==='host-autostart-run'){
+  const ok=await confirmModal({title:'Start autostart VMs?',
+   body:'Starts every VM marked autostart on this host, in boot order with their delays. Already-running VMs are skipped.',
+   confirmLabel:'Start autostart VMs'});if(!ok)return;
+  await busy(el,async()=>{try{
+   const r=await post('/api/hosts/'+encodeURIComponent(id)+'/autostart/run',{});
+   actionToast(r,'Autostart done.');await refreshOverview(true);
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='host-edit'){S.editingHost=hostById(id);renderCentre();
+  window.scrollTo(0,document.body.scrollHeight);}
+ else if(act==='host-edit-cancel'){S.editingHost=null;renderCentre();}
+ else if(act==='host-delete'){
+  const vmsN=+el.dataset.vms||0;
+  const ok=await confirmModal({title:'Remove host '+el.dataset.name+'?',
+   body:vmsN?('This host has '+vmsN+' VM record(s) in MosVM. Removing it deletes those metadata records only — VM files on the host are never touched.')
+    :'Remove this host from MosVM? VM files on the host are never touched.',
+   confirmLabel:'Remove host',danger:true});if(!ok)return;
+  await busy(el,async()=>{try{
+   const r=await del('/api/hosts/'+encodeURIComponent(id),{cascade:true});
+   actionToast(r,'Host removed.');S.editingHost=null;
+   if(String(S.hostFilter)===String(id))S.hostFilter='all';
+   await refreshOverview(true);
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='sched-run')await busy(el,async()=>{try{
+   const r=await post('/api/schedules/'+encodeURIComponent(id)+'/run',{});
+   actionToast(r,'Schedule run finished.');S.schedules=null;loadSchedules();reload();
+  }catch(err){toast(err.message,'err');}});
+ else if(act==='sched-toggle'){const x=S.schedules.find(y=>String(y.id)===String(id));
+  if(x)await busy(el,async()=>{try{
+   await patch('/api/schedules/'+encodeURIComponent(id),{enabled:!x.enabled});
+   toast(x.enabled?'Schedule disabled.':'Schedule enabled.');
+   S.schedules=null;loadSchedules();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='sched-edit'){S.editingSchedule=
+   S.schedules.find(y=>String(y.id)===String(id))||null;renderCentre();}
+ else if(act==='sched-edit-cancel'){S.editingSchedule=null;renderCentre();}
+ else if(act==='sched-delete'){
+  const ok=await confirmModal({title:'Delete schedule '+el.dataset.name+'?',
+   body:'The schedule and its future runs are removed. Run history is kept.',
+   confirmLabel:'Delete',danger:true});if(!ok)return;
+  try{await del('/api/schedules/'+encodeURIComponent(id));
+   toast('Schedule deleted.');S.schedules=null;loadSchedules();}
+  catch(err){toast(err.message,'err');}}
+ else if(act==='pol-dry')await busy(el,async()=>{try{
+   S.policyDry=await post('/api/snapshot-policies/'+encodeURIComponent(id)+'/dry-run',{});
+   renderCentre();
+  }catch(err){toast(err.message,'err');}});
+ else if(act==='pol-run'){
+  const ok=await confirmModal({title:'Run snapshot policy now?',
+   body:'Creates snapshots now and prunes old policy-created snapshots beyond keep-N. Manual snapshots are never pruned. Use Dry run first if unsure.',
+   confirmLabel:'Run policy'});if(!ok)return;
+  await busy(el,async()=>{try{
+   const r=await post('/api/snapshot-policies/'+encodeURIComponent(id)+'/run',{});
+   actionToast(r,'Policy run finished.');S.policies=null;S.policyDry=null;
+   loadPolicies();reload();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='pol-toggle'){const x=S.policies.find(y=>String(y.id)===String(id));
+  if(x)await busy(el,async()=>{try{
+   await patch('/api/snapshot-policies/'+encodeURIComponent(id),{enabled:!x.enabled});
+   toast(x.enabled?'Policy disabled.':'Policy enabled.');
+   S.policies=null;loadPolicies();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='pol-edit'){S.editingPolicy=
+   S.policies.find(y=>String(y.id)===String(id))||null;renderCentre();}
+ else if(act==='pol-edit-cancel'){S.editingPolicy=null;renderCentre();}
+ else if(act==='pol-delete'){
+  const ok=await confirmModal({title:'Delete policy '+el.dataset.name+'?',
+   body:'The policy stops running. Snapshots it already created are left in place.',
+   confirmLabel:'Delete',danger:true});if(!ok)return;
+  try{await del('/api/snapshot-policies/'+encodeURIComponent(id));
+   toast('Policy deleted.');S.policies=null;loadPolicies();}
+  catch(err){toast(err.message,'err');}}
+ else if(act==='alert-ack'||act==='alert-snooze'||act==='alert-resolve'){
+  const verb=act.replace('alert-','');
+  await busy(el,async()=>{try{
+   await post('/api/alerts/'+encodeURIComponent(id)+'/'+verb,
+    verb==='snooze'?{hours:4}:{});
+   toast('Alert '+verb+(verb==='ack'?'nowledged':verb==='snooze'?'d for 4h':'d')+'.');
+   S.alertsData=null;loadAlerts();reload();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='alert-test-email'||act==='alert-test-webhook'){
+  await busy(el,async()=>{try{
+   const r=await post('/api/alerts/test-'+(act.endsWith('email')?'email':'webhook'),{});
+   actionToast(r,'Test sent.');
+  }catch(err){toast(err.message,'err');}});}
+});
+document.addEventListener('input',e=>{const el=e.target;
+ const map={hostsQ:'hostsQ',schedQ:'schedQ',polQ:'polQ',alertQ:'alertQ'};
+ if(map[el.id]){S[map[el.id]]=el.value;
+  const pos=el.selectionStart;renderCentre();
+  const nq=document.getElementById(el.id);
+  if(nq){nq.focus();nq.setSelectionRange(pos,pos);}}});
+document.addEventListener('change',e=>{const el=e.target;
+ if(el.id==='alertStatus'){S.alertStatus=el.value;S.alertsData=null;
+  renderCentre();loadAlerts();}});
+document.addEventListener('submit',async e=>{const form=e.target;
+ const btn=form.querySelector('button[type=submit]');
+ const d=()=>Object.fromEntries(new FormData(form));
+ if(form.id==='hostAdminForm'){e.preventDefault();const f=d();
+  const body={name:f.name.trim(),address:f.address.trim(),port:+f.port||22,
+   ssh_user:f.ssh_user.trim(),auth_method:f.auth_method,
+   workstation_version:f.workstation_version.trim(),
+   vm_folder:f.vm_folder.trim(),iso_folder:f.iso_folder.trim(),
+   vmrun_path:f.vmrun_path.trim(),
+   autostart_on_boot:!!form.elements.autostart_on_boot.checked,
+   is_primary:!!form.elements.is_primary.checked};
+  if(f.password)body.password=f.password;
+  if(f.private_key&&f.private_key.trim())body.private_key=f.private_key;
+  if(f.passphrase)body.passphrase=f.passphrase;
+  await busy(btn,async()=>{try{
+   const r=form.dataset.id
+    ?await patch('/api/hosts/'+encodeURIComponent(form.dataset.id),body)
+    :await post('/api/hosts',body);
+   actionToast(r,'Host saved.');S.editingHost=null;
+   await refreshOverview(true);
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='schedForm'){e.preventDefault();const f=d();
+  const body={name:f.name.trim(),action:f.action,target_type:f.target_type,
+   vm_id:f.vm_id?+f.vm_id:null,target_value:f.target_value.trim(),
+   host_id:f.host_id?+f.host_id:null,preset:f.preset,time:f.time,
+   weekday:+f.weekday,cron:f.cron.trim(),
+   snapshot_prefix:f.snapshot_prefix.trim()||'scheduled',
+   require_approval:!!form.elements.require_approval.checked,
+   enabled:!!form.elements.enabled.checked};
+  await busy(btn,async()=>{try{
+   const r=form.dataset.id
+    ?await patch('/api/schedules/'+encodeURIComponent(form.dataset.id),body)
+    :await post('/api/schedules',body);
+   actionToast(r,'Schedule saved.');S.editingSchedule=null;
+   S.schedules=null;loadSchedules();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='polForm'){e.preventDefault();const f=d();
+  const body={name:f.name.trim(),target_type:f.target_type,
+   vm_id:f.vm_id?+f.vm_id:null,target_value:f.target_value.trim(),
+   host_id:f.host_id?+f.host_id:null,frequency:f.frequency,time:f.time,
+   weekday:+f.weekday,keep_n:+f.keep_n||7,
+   name_prefix:f.name_prefix.trim()||'auto',
+   enabled:!!form.elements.enabled.checked};
+  await busy(btn,async()=>{try{
+   const r=form.dataset.id
+    ?await patch('/api/snapshot-policies/'+encodeURIComponent(form.dataset.id),body)
+    :await post('/api/snapshot-policies',body);
+   actionToast(r,'Policy saved.');S.editingPolicy=null;
+   S.policies=null;loadPolicies();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='alertSettingsForm'){e.preventDefault();const f=d();
+  const body={cpu_warn:+f.cpu_warn,cpu_crit:+f.cpu_crit,
+   mem_warn:+f.mem_warn,mem_crit:+f.mem_crit,disk_warn:+f.disk_warn,
+   disk_crit:+f.disk_crit,cooldown_min:+f.cooldown_min,
+   smtp_enabled:!!form.elements.smtp_enabled.checked,
+   smtp_host:f.smtp_host.trim(),smtp_port:+f.smtp_port||587,
+   smtp_user:f.smtp_user.trim(),smtp_from:f.smtp_from.trim(),
+   smtp_to:f.smtp_to.trim(),smtp_tls:!!form.elements.smtp_tls.checked,
+   webhook_enabled:!!form.elements.webhook_enabled.checked,
+   webhook_url:f.webhook_url.trim()};
+  if(f.smtp_password)body.smtp_password=f.smtp_password;
+  if(f.webhook_auth)body.webhook_auth=f.webhook_auth;
+  await busy(btn,async()=>{try{
+   const r=await post('/api/alerts/settings',body);
+   actionToast(r,'Alert settings saved.');
+   S.alertsData=null;loadAlerts();
+  }catch(err){toast(err.message,'err');}});}
+});
+
 boot();
 </script>
 </body></html>

@@ -370,12 +370,499 @@ def test_console_preflight():
         app.ssh_connect, app.require_host = orig_connect, orig_host
     check("power_cycle action registered", "power_cycle" in app.VM_ACTIONS)
 
+# ------------------------------------------------------------- 1.1.0 tests
+def _fresh_db(prefix):
+    old = app.DB_PATH
+    app.DB_PATH = Path(tempfile.mkdtemp(prefix=prefix)) / "mosvm.db"
+    app.init_db()
+    return old
+
+def test_migration_from_102():
+    """A 1.0.2-shaped DB migrates losslessly: host, secret, user, VMs."""
+    import sqlite3 as _sq
+    old_db = app.DB_PATH
+    tmp = Path(tempfile.mkdtemp(prefix="mosvm-mig-"))
+    app.DB_PATH = tmp / "mosvm.db"
+    try:
+        raw = _sq.connect(app.DB_PATH)
+        raw.executescript("""
+        CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '');
+        CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
+          display_name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+          password_hash TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'Read-only',
+          active INTEGER NOT NULL DEFAULT 1, failed_logins INTEGER NOT NULL DEFAULT 0,
+          locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '',
+          last_login TEXT NOT NULL DEFAULT '');
+        CREATE TABLE host_config(id INTEGER PRIMARY KEY CHECK(id=1),
+          address TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 22,
+          ssh_user TEXT NOT NULL DEFAULT '', auth_method TEXT NOT NULL DEFAULT 'password',
+          password_enc TEXT NOT NULL DEFAULT '', key_enc TEXT NOT NULL DEFAULT '',
+          key_pass_enc TEXT NOT NULL DEFAULT '', vm_folder TEXT NOT NULL DEFAULT '',
+          iso_folder TEXT NOT NULL DEFAULT '', vmrun_path TEXT NOT NULL DEFAULT '',
+          workstation_version TEXT NOT NULL DEFAULT '',
+          host_key_fingerprint TEXT NOT NULL DEFAULT '',
+          state TEXT NOT NULL DEFAULT 'unknown', last_seen TEXT NOT NULL DEFAULT '',
+          last_error TEXT NOT NULL DEFAULT '', cpu_pct REAL NOT NULL DEFAULT 0,
+          mem_pct REAL NOT NULL DEFAULT 0, mem_total_mb INTEGER NOT NULL DEFAULT 0,
+          mem_used_mb INTEGER NOT NULL DEFAULT 0, disk_pct REAL NOT NULL DEFAULT 0,
+          disk_total_gb REAL NOT NULL DEFAULT 0, disk_free_gb REAL NOT NULL DEFAULT 0,
+          uptime_s INTEGER NOT NULL DEFAULT 0, configured INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE vms(id INTEGER PRIMARY KEY, vmx_path TEXT UNIQUE NOT NULL,
+          name TEXT NOT NULL DEFAULT '', guest_os TEXT NOT NULL DEFAULT '',
+          state TEXT NOT NULL DEFAULT 'stopped', ip TEXT NOT NULL DEFAULT '',
+          ip_state TEXT NOT NULL DEFAULT '', vcpus INTEGER NOT NULL DEFAULT 0,
+          ram_mb INTEGER NOT NULL DEFAULT 0, disk_gb REAL NOT NULL DEFAULT 0,
+          network TEXT NOT NULL DEFAULT '', firmware TEXT NOT NULL DEFAULT 'bios',
+          folder TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]',
+          owner TEXT NOT NULL DEFAULT '', critical INTEGER NOT NULL DEFAULT 0,
+          template INTEGER NOT NULL DEFAULT 0, health TEXT NOT NULL DEFAULT 'unknown',
+          snapshot_count INTEGER NOT NULL DEFAULT 0,
+          snapshots_json TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
+          vnc_enabled INTEGER NOT NULL DEFAULT 0, vnc_port INTEGER,
+          vnc_password_enc TEXT NOT NULL DEFAULT '', last_seen TEXT NOT NULL DEFAULT '',
+          missing INTEGER NOT NULL DEFAULT 0);
+        """)
+        secret = app.encrypt_secret("host-password-xyz")
+        raw.execute("INSERT INTO users(username,role,password_hash) "
+                    "VALUES('mo','Super Admin','hash')")
+        raw.execute(
+            "INSERT INTO host_config(id,address,port,ssh_user,auth_method,"
+            "password_enc,vm_folder,iso_folder,workstation_version,state,"
+            "disk_pct,uptime_s,configured) VALUES(1,'192.168.1.10',22,"
+            "'youruser','password',?,'/home/you/vmware',"
+            "'/home/you/vmware','16.2.5','connected',95,"
+            "123456,1)", (secret,))
+        for n in range(16):
+            raw.execute(
+                "INSERT INTO vms(vmx_path,name,state,folder) VALUES(?,?,?,?)",
+                (f"/home/you/vmware/VM{n}/VM{n}.vmx",
+                 f"VM{n}", "running" if n < 5 else "stopped", "Active"))
+        raw.commit(); raw.close()
+        app.init_db()
+        app.init_db()  # idempotent
+        with app.connect() as c:
+            host = app.get_host(c)
+            check("migration host seeded", host["id"] == 1
+                  and host["address"] == "192.168.1.10"
+                  and host["configured"] == 1 and host["is_primary"] == 1)
+            check("migration secret preserved",
+                  host["password_enc"] == secret)
+            check("migration autostart off by default",
+                  host["autostart_on_boot"] == 0)
+            check("migration prev_uptime seeded (no false boot)",
+                  host["prev_uptime_s"] == 123456)
+            vms = c.execute("SELECT * FROM vms").fetchall()
+            check("migration 16 VMs on host 1",
+                  len(vms) == 16 and all(v["host_id"] == 1 for v in vms))
+            check("migration VM autostart off",
+                  all(v["autostart"] == 0 for v in vms))
+            check("migration user preserved",
+                  c.execute("SELECT role FROM users WHERE username='mo'")
+                  .fetchone()[0] == "Super Admin")
+            check("migration no schedules/policies by default",
+                  c.execute("SELECT COUNT(*) FROM schedules").fetchone()[0] == 0
+                  and c.execute("SELECT COUNT(*) FROM snapshot_policies")
+                  .fetchone()[0] == 0)
+            # Same vmx_path on a second host must now be allowed.
+            c.execute("INSERT INTO hosts(name,address,ssh_user,configured) "
+                      "VALUES('Host B','192.0.2.20','bob',1)")
+            c.execute("INSERT INTO vms(host_id,vmx_path,name) VALUES(2,?,?)",
+                      ("/home/you/vmware/VM0/VM0.vmx", "VM0-B"))
+            c.commit()
+            check("multi-host same path allowed",
+                  app.counts(c)["total"] == 17
+                  and app.counts(c, 1)["total"] == 16
+                  and app.counts(c, 2)["total"] == 1)
+            # Disk at 95% must raise a critical alert on evaluation.
+            app.evaluate_alerts(c)
+            alert = c.execute("SELECT * FROM alerts WHERE alert_key="
+                              "'host_disk_pct:1'").fetchone()
+            check("disk 95% critical alert",
+                  alert is not None and alert["severity"] == "critical"
+                  and alert["status"] == "active")
+    finally:
+        app.DB_PATH = old_db
+
+def test_cron():
+    from datetime import datetime as _dt
+    check("cron daily next",
+          app.cron_next_run("30 2 * * *", _dt(2026, 12, 15, 1, 0))
+          == _dt(2026, 12, 15, 2, 30))
+    check("cron daily rolls over",
+          app.cron_next_run("30 2 * * *", _dt(2026, 12, 15, 3, 0))
+          == _dt(2026, 12, 16, 2, 30))
+    check("cron weekdays skips weekend",
+          app.cron_next_run("0 9 * * 1-5", _dt(2026, 12, 18, 10, 0))
+          == _dt(2026, 12, 21, 9, 0))  # Fri -> Mon
+    check("cron step", app.cron_next_run("*/15 * * * *",
+          _dt(2026, 12, 15, 10, 7)) == _dt(2026, 12, 15, 10, 15))
+    check("cron sunday 0 and 7",
+          app.cron_matches("0 9 * * 0", _dt(2026, 12, 20, 9, 0))
+          and app.cron_matches("0 9 * * 7", _dt(2026, 12, 20, 9, 0)))
+    check("cron preset daily",
+          app.cron_from_preset("daily", "02:30") == "30 2 * * *")
+    check("cron preset weekly mon",
+          app.cron_from_preset("weekly", "02:00", 0) == "0 2 * * 1")
+    for bad in ("61 * * * *", "* * * *", "x * * * *", "0 25 * * *"):
+        try:
+            app.parse_cron(bad)
+            check(f"cron rejects {bad}", False)
+        except app.ApiError:
+            check(f"cron rejects {bad}", True)
+
+def test_scheduler_claim_no_double_run():
+    old_db = _fresh_db("mosvm-sched-")
+    try:
+        with app.connect() as c:
+            cur = c.execute(
+                "INSERT INTO schedules(name,action,target_type,vm_id,cron,"
+                "enabled) VALUES('s','start','vm',1,'0 9 * * *',1)")
+            sid = cur.lastrowid
+            c.commit()
+            check("claim first wins", app.claim_schedule(c, sid, "2026-12-15T09:00"))
+            check("claim second loses (no double-run)",
+                  not app.claim_schedule(c, sid, "2026-12-15T09:00"))
+            check("claim next minute wins",
+                  app.claim_schedule(c, sid, "2026-12-15T09:01"))
+    finally:
+        app.DB_PATH = old_db
+
+def test_retention_safety():
+    check("prune candidates keep-N",
+          app.prune_candidates(["a", "b", "c", "d"], 2) == ["a", "b", "c"])
+    check("prune candidates none needed",
+          app.prune_candidates(["a"], 7) == [])
+    old_db = _fresh_db("mosvm-policy-")
+    orig = app.execute_snapshot_op
+    deleted, created = [], []
+    def fake_op(c, user, vm, op, name, ip=""):
+        (created if op == "create" else deleted).append(name)
+        return {"ok": True, "message": "fake"}
+    try:
+        app.execute_snapshot_op = fake_op
+        with app.connect() as c:
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state,"
+                      "snapshots_json,snapshot_count) VALUES(1,'/vm/a.vmx',"
+                      "'A','stopped',?,4)",
+                      (json.dumps([{"name": n} for n in
+                                   ("auto-1", "auto-2", "auto-3",
+                                    "auto-manual-keep")]),))
+            vm_id = c.execute("SELECT id FROM vms").fetchone()[0]
+            cur = c.execute(
+                "INSERT INTO snapshot_policies(name,target_type,vm_id,"
+                "frequency,time_hhmm,keep_n,name_prefix,enabled) VALUES"
+                "('nightly','vm',?,'daily','02:00',2,'auto',1)", (vm_id,))
+            pid = cur.lastrowid
+            for n in ("auto-1", "auto-2", "auto-3"):
+                c.execute("INSERT INTO policy_snapshots(policy_id,vm_id,"
+                          "snapshot_name,created_at) VALUES(?,?,?,?)",
+                          (pid, vm_id, n, f"2026-12-1{n[-1]}T02:00:00"))
+            c.commit()
+            policy = c.execute("SELECT * FROM snapshot_policies WHERE id=?",
+                               (pid,)).fetchone()
+            dry = app.run_snapshot_policy(
+                c, policy, {"username": "admin"}, dry_run=True)
+            check("policy dry-run creates nothing",
+                  created == [] and deleted == [] and dry["dry_run"])
+            check("policy dry-run prune preview",
+                  dry["plan"][0]["prune"] == ["auto-1", "auto-2"])
+            result = app.run_snapshot_policy(
+                c, policy, {"username": "admin"})
+            check("policy created one snapshot", len(created) == 1)
+            check("policy pruned only tracked oldest",
+                  deleted == ["auto-1", "auto-2"], str(deleted))
+            check("manual snapshot never pruned",
+                  "auto-manual-keep" not in deleted
+                  and "auto-3" not in deleted)
+            active = [r[0] for r in c.execute(
+                "SELECT snapshot_name FROM policy_snapshots WHERE "
+                "status='active' ORDER BY id").fetchall()]
+            check("policy tracked active = keep_n",
+                  len(active) == 2 and "auto-3" in active)
+            check("policy run recorded",
+                  c.execute("SELECT COUNT(*) FROM policy_runs")
+                  .fetchone()[0] == 1)
+    finally:
+        app.execute_snapshot_op = orig
+        app.DB_PATH = old_db
+
+def test_alert_dedupe_cooldown():
+    old_db = _fresh_db("mosvm-alerts-")
+    sent = []
+    orig_dispatch = app.dispatch_alert_notification
+    try:
+        app.dispatch_alert_notification = lambda aid: sent.append(aid)
+        with app.connect() as c:
+            # No channel configured: dispatch itself must be a no-op.
+            app.dispatch_alert_notification = orig_dispatch
+            aid = app.raise_alert(c, "host_disk_pct:1", "warning",
+                                  "host_threshold", "Disk high", "91%",
+                                  host_id=1)
+            time.sleep(0.3)
+            row = c.execute("SELECT * FROM alerts WHERE id=?",
+                            (aid,)).fetchone()
+            check("no external send without configured channel",
+                  not row["notified_at"] and not row["notify_status"])
+            app.dispatch_alert_notification = lambda a: sent.append(a)
+            app.raise_alert(c, "host_disk_pct:1", "warning",
+                            "host_threshold", "Disk high", "91%", host_id=1)
+            time.sleep(0.3)
+            rows = c.execute("SELECT * FROM alerts WHERE alert_key="
+                             "'host_disk_pct:1'").fetchall()
+            check("alert deduped to one open row", len(rows) == 1
+                  and rows[0]["occurrence_count"] == 2)
+            check("no re-notify within cooldown (already notified path)",
+                  len(sent) <= 1, str(sent))
+            # Ack suppresses notification even on escalation-free re-raise.
+            c.execute("UPDATE alerts SET status='acked' WHERE id=?", (aid,))
+            c.commit()
+            sent.clear()
+            app.raise_alert(c, "host_disk_pct:1", "warning",
+                            "host_threshold", "Disk high", "92%", host_id=1)
+            time.sleep(0.3)
+            check("acked alert does not re-notify", sent == [])
+            # Escalation notifies.
+            app.raise_alert(c, "host_disk_pct:1", "critical",
+                            "host_threshold", "Disk critical", "96%",
+                            host_id=1)
+            time.sleep(0.3)
+            row = c.execute("SELECT * FROM alerts WHERE id=?",
+                            (aid,)).fetchone()
+            check("escalation updates severity",
+                  row["severity"] == "critical")
+            # Resolve then re-raise creates a fresh row.
+            app.resolve_alert(c, "host_disk_pct:1")
+            c.commit()
+            app.raise_alert(c, "host_disk_pct:1", "warning",
+                            "host_threshold", "Disk high", "91%", host_id=1)
+            check("resolved then re-raised is new row",
+                  c.execute("SELECT COUNT(*) FROM alerts WHERE alert_key="
+                            "'host_disk_pct:1'").fetchone()[0] == 2)
+            # Fake SMTP/webhook senders are only called when configured.
+            calls = []
+            orig_email, orig_hook = app.send_alert_email, app.send_alert_webhook
+            app.send_alert_email = lambda cc, a: calls.append("email")
+            app.send_alert_webhook = lambda cc, a: calls.append("webhook")
+            try:
+                app.dispatch_alert_notification = orig_dispatch
+                new_id = c.execute(
+                    "SELECT id FROM alerts WHERE status='active' "
+                    "ORDER BY id DESC LIMIT 1").fetchone()[0]
+                app.dispatch_alert_notification(new_id)
+                check("unconfigured channels never called", calls == [])
+                app.set_setting(c, "smtp_enabled", "1")
+                app.set_setting(c, "smtp_host", "smtp.example.invalid")
+                app.set_setting(c, "smtp_to", "mo@example.invalid")
+                app.set_setting(c, "webhook_enabled", "1")
+                app.set_setting(c, "webhook_url",
+                                "https://example.invalid/hook")
+                c.commit()
+                app.dispatch_alert_notification(new_id)
+                check("configured fake channels called",
+                      calls == ["email", "webhook"], str(calls))
+            finally:
+                app.send_alert_email, app.send_alert_webhook = \
+                    orig_email, orig_hook
+    finally:
+        app.dispatch_alert_notification = orig_dispatch
+        app.DB_PATH = old_db
+
+def test_autostart_order_and_boot_detect():
+    check("boot detect uptime reset",
+          app.detect_host_boot(100000, "connected", 300))
+    check("boot detect normal refresh",
+          not app.detect_host_boot(100000, "connected", 100600))
+    check("boot detect offline->online small uptime",
+          app.detect_host_boot(100000, "disconnected", 600))
+    check("boot detect first sight",
+          not app.detect_host_boot(0, "unknown", 300))
+    old_db = _fresh_db("mosvm-autostart-")
+    orig = app.execute_vm_action
+    started = []
+    try:
+        app.execute_vm_action = lambda c, u, vm, a, ip="": (
+            started.append(vm["name"]), {"ok": True, "message": "ok"})[1]
+        with app.connect() as c:
+            for name, order, state in (("second", 2, "stopped"),
+                                       ("first", 1, "stopped"),
+                                       ("already", 0, "running"),
+                                       ("manual", 0, "stopped")):
+                c.execute("INSERT INTO vms(host_id,vmx_path,name,state,"
+                          "autostart,boot_order) VALUES(1,?,?,?,?,?)",
+                          (f"/vm/{name}.vmx", name, state,
+                           0 if name == "manual" else 1, order))
+            c.commit()
+            result = app.start_autostart_vms(
+                c, {"username": "admin"}, 1, sleep_fn=lambda s: None)
+            check("autostart order respected",
+                  started == ["first", "second"], str(started))
+            check("autostart skips running and non-autostart",
+                  result["ok"] and len(result["results"]) == 3)
+    finally:
+        app.execute_vm_action = orig
+        app.DB_PATH = old_db
+
+def test_multihost_scoping():
+    old_db = _fresh_db("mosvm-multihost-")
+    try:
+        with app.connect() as c:
+            c.execute("INSERT INTO hosts(name,address,ssh_user,configured,"
+                      "vm_folder) VALUES('Host B','192.0.2.20','bob',1,"
+                      "'/home/bob/vmware')")
+            for hid, name, folder in ((1, "A1", "Active"), (1, "A2", "Labs"),
+                                      (2, "B1", "Active")):
+                c.execute("INSERT INTO vms(host_id,vmx_path,name,state,"
+                          "folder,tags) VALUES(?,?,?,'stopped',?,?)",
+                          (hid, f"/vm/{name}.vmx", name, folder,
+                           json.dumps(["PROD"])))
+            c.commit()
+            check("resolve folder target scoped by host",
+                  [v["name"] for v in app.resolve_targets(
+                      c, "folder", "Active", None, 2)] == ["B1"])
+            check("resolve tag target across hosts",
+                  len(app.resolve_targets(c, "tag", "prod", None, None)) == 3)
+            hosts = app.public_hosts(c)
+            check("public hosts counts",
+                  hosts[0]["vm_count"] == 2 and hosts[1]["vm_count"] == 1)
+            check("host secrets not in public host",
+                  "password_enc" not in json.dumps(hosts))
+            report = app.build_report(
+                "inventory",
+                vms=[app.public_vm(c, None, r) for r in
+                     c.execute("SELECT * FROM vms").fetchall()],
+                host=hosts[0], hosts=hosts, filters={"host_id": "2"})
+            check("report host filter", len(report["rows"]) == 1
+                  and report["rows"][0][1] == "Host B")
+            cap = app.build_report(
+                "host_capacity",
+                vms=[app.public_vm(c, None, r) for r in
+                     c.execute("SELECT * FROM vms").fetchall()],
+                host=hosts[0], hosts=hosts)
+            check("capacity report covers all hosts",
+                  any("Host B" in str(r[0]) for r in cap["rows"]))
+    finally:
+        app.DB_PATH = old_db
+
+
+def test_api_110():
+    """API smoke for hosts/schedules/policies/alerts on a throwaway DB."""
+    old_db = _fresh_db("mosvm-api110-")
+    from http.server import ThreadingHTTPServer
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True); t.start()
+    base = f"http://127.0.0.1:{port}"
+    def req(method, path, body=None, cookie=None):
+        r = urllib.request.Request(base + path, method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json",
+                     **({"Cookie": cookie} if cookie else {})})
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status, json.loads(resp.read() or b"{}"), resp.headers
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}"), e.headers
+    try:
+        s, b, h = req("POST", "/api/setup", {"username": "admin",
+                       "password": "test-password-123"})
+        cookie = h.get("Set-Cookie", "").split(";")[0]
+        if not cookie:
+            s, b, h = req("POST", "/api/login", {"username": "admin",
+                           "password": "test-password-123"})
+            cookie = h.get("Set-Cookie", "").split(";")[0]
+        s, b, _ = req("GET", "/api/hosts", cookie=cookie)
+        check("api hosts list", s == 200 and len(b["hosts"]) == 1)
+        s, b, _ = req("POST", "/api/hosts", {"name": "Host B",
+            "address": "192.0.2.20", "ssh_user": "bob",
+            "auth_method": "password", "password": "secret-pw-123",
+            "vm_folder": "/home/bob/vmware"}, cookie=cookie)
+        check("api host create", s == 200 and b["host"]["name"] == "Host B",
+              str(b))
+        check("api host secret not returned",
+              "secret-pw-123" not in json.dumps(b))
+        host_b = b["host"]["id"]
+        # VM metadata on host B blocks removal without cascade.
+        with app.connect() as c:
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state) "
+                      "VALUES(?,'/home/bob/vmware/X/X.vmx','X','stopped')",
+                      (host_b,))
+            c.commit()
+        s, b, _ = req("DELETE", f"/api/hosts/{host_b}", {}, cookie=cookie)
+        check("api host delete guarded", s == 409, str(b))
+        s, b, _ = req("DELETE", f"/api/hosts/{host_b}",
+                      {"cascade": True}, cookie=cookie)
+        check("api host delete cascade", s == 200, str(b))
+        # Schedules: invalid cron rejected, preset accepted.
+        with app.connect() as c:
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state) "
+                      "VALUES(1,'/vm/Y/Y.vmx','Y','stopped')")
+            vm_id = c.execute("SELECT id FROM vms").fetchone()[0]
+            c.commit()
+        s, b, _ = req("POST", "/api/schedules", {"name": "bad",
+            "action": "start", "target_type": "vm", "vm_id": vm_id,
+            "cron": "99 * * * *"}, cookie=cookie)
+        check("api schedule bad cron rejected", s == 400, str(b))
+        s, b, _ = req("POST", "/api/schedules", {"name": "morning start",
+            "action": "start", "target_type": "vm", "vm_id": vm_id,
+            "preset": "weekdays", "time": "08:00"}, cookie=cookie)
+        check("api schedule preset", s == 200
+              and b["schedule"]["cron"] == "0 8 * * 1-5"
+              and b["schedule"]["next_run_at"], str(b))
+        # Policies + dry-run.
+        s, b, _ = req("POST", "/api/snapshot-policies", {"name": "nightly",
+            "target_type": "vm", "vm_id": vm_id, "frequency": "daily",
+            "time": "02:00", "keep_n": 3, "name_prefix": "auto"},
+            cookie=cookie)
+        check("api policy create", s == 200, str(b))
+        pid = b["policy"]["id"]
+        s, b, _ = req("POST", f"/api/snapshot-policies/{pid}/dry-run", {},
+                      cookie=cookie)
+        check("api policy dry-run", s == 200 and b["dry_run"]
+              and b["plan"][0]["vm_name"] == "Y", str(b))
+        # Alerts centre + ack.
+        with app.connect() as c:
+            app.update_host_fields(c, 1, {"configured": 1,
+                "state": "connected", "last_seen": app.now_iso(),
+                "disk_pct": 96.0})
+            c.commit()
+        s, b, _ = req("GET", "/api/alerts", cookie=cookie)
+        crit = [a for a in b["alerts"] if a["severity"] == "critical"]
+        check("api alerts disk crit", s == 200 and crit, str(b)[:300])
+        s, b, _ = req("POST", f"/api/alerts/{crit[0]['id']}/ack", {},
+                      cookie=cookie)
+        check("api alert ack", s == 200 and b["alert"]["status"] == "acked")
+        s, b, _ = req("GET", "/api/overview", cookie=cookie)
+        check("api overview hosts+alerts badge",
+              s == 200 and "hosts" in b and "active_alerts" in b["counts"])
+        # RBAC: read-only cannot manage hosts/schedules.
+        s, b, _ = req("POST", "/api/users", {"username": "reader",
+            "password": "test-password-123", "role": "Read-only"},
+            cookie=cookie)
+        s, b, h = req("POST", "/api/login", {"username": "reader",
+                       "password": "test-password-123"})
+        rcookie = h.get("Set-Cookie", "").split(";")[0]
+        s, b, _ = req("POST", "/api/hosts", {"address": "192.0.2.30",
+            "ssh_user": "x", "vm_folder": "/vm"}, cookie=rcookie)
+        check("api readonly cannot add host", s == 403, str(b))
+        s, b, _ = req("POST", "/api/schedules", {"name": "x",
+            "action": "start", "target_type": "vm", "vm_id": vm_id,
+            "preset": "daily", "time": "08:00"}, cookie=rcookie)
+        check("api readonly cannot add schedule", s == 403, str(b))
+    finally:
+        server.shutdown()
+        app.DB_PATH = old_db
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
     test_rbac(); test_api_smoke(); test_folders()
     test_refresh_enrichment_isolation(); test_console_ws_rfb()
     test_console_preflight()
+    test_migration_from_102(); test_cron()
+    test_scheduler_claim_no_double_run(); test_retention_safety()
+    test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
+    test_multihost_scoping(); test_api_110()
     failed = [n for n, ok in PASS if not ok]
     print(f"\n{len(PASS) - len(failed)}/{len(PASS)} checks passed")
     sys.exit(1 if failed else 0)

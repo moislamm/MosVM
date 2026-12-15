@@ -12,7 +12,7 @@ MosVM fills that gap. It runs in Docker anywhere on your network and drives
 your Workstation host **agentlessly over SSH** using the already-installed
 `vmrun` — **nothing is installed on the Workstation host itself.**
 
-> Current version: **1.0.2**. See [CHANGELOG.md](CHANGELOG.md).
+> Current version: **1.1.0**. See [CHANGELOG.md](CHANGELOG.md).
 
 ![MosVM Enterprise Ops console in dark mode with demo data](docs/screenshots/console-dark.png)
 
@@ -82,6 +82,26 @@ power-event reports with CSV/PDF export.
 
 ![MosVM reports in dark mode](docs/screenshots/reports-dark.png)
 
+**Multi-host fleet** — several Workstation hosts, host switcher and
+All-hosts view, per-host refresh/stats and admin-only host management.
+
+![MosVM hosts page in dark mode with demo data](docs/screenshots/hosts-dark.png)
+
+**Schedules & autostart** — per-VM autostart order/delay, host-boot
+detection (off by default) and cron/preset power & snapshot schedules.
+
+![MosVM schedules page in dark mode with demo data](docs/screenshots/schedules-dark.png)
+
+**Snapshot policies** — daily/weekly snapshots with keep-N retention;
+only policy-created snapshots are ever pruned, with a dry-run preview.
+
+![MosVM snapshot policies page in dark mode with demo data](docs/screenshots/policies-dark.png)
+
+**Alerts centre** — threshold/unreachable/missing-VM alerts with
+dedupe, cooldown, ack/snooze, and optional SMTP/webhook delivery.
+
+![MosVM alerts page in dark mode with demo data](docs/screenshots/alerts-dark.png)
+
 **Login** — MosSuite login card, first-run Super Admin, no default
 credentials.
 
@@ -124,6 +144,24 @@ credentials.
 - **Reporting**: VM inventory & status, host capacity/utilisation, snapshot
   age, user activity/audit, power events — preview, CSV and PDF export,
   saved definitions and daily/weekly schedules.
+- **Multi-host**: several Workstation hosts with a host switcher,
+  All-hosts fleet view, per-host refresh/stats/folders and admin-only
+  host add/edit/remove (removal is guarded and never touches host
+  files). Reports span all hosts.
+- **Autostart & schedules**: per-VM autostart flag, boot order and
+  delay; Start autostart VMs; optional host-boot detection (uptime
+  reset / offline-to-online, OFF by default); cron expressions and
+  presets for power/snapshot actions per VM, folder or tag, with
+  optional approval for destructive actions and full run history.
+- **Snapshot policies**: daily/weekly per VM, folder or tag with
+  keep-N retention. Auto-prune only deletes snapshots the policy
+  itself created and recorded — manual snapshots are never pruned.
+  Dry-run preview included; no policies by default.
+- **Health alerts**: CPU/RAM/disk thresholds (disk warn 90% / crit
+  95%), host unreachable, repeated refresh failures, missing VMs and
+  unexpected stops. Alerts centre with dedupe/cooldown, ack/snooze
+  and history; SMTP email and generic webhook delivery only after
+  you configure and enable a channel.
 - **Logs & audit**: filter and CSV export across tasks and audit events.
 
 ## Architecture
@@ -214,13 +252,15 @@ volume (users, host config, inventory metadata) is preserved.
 
 ## Honest limits
 
-- **Single host.** MosVM manages one Workstation host. It is not vCenter,
-  has no clustering, HA, DRS or live migration — Workstation itself does
-  not offer those.
+- **Not vCenter.** MosVM manages Workstation hosts (one or several)
+  but has no clustering, HA, DRS or live migration — Workstation itself
+  does not offer those. Schedules and policies run in MosVM's own
+  scheduler, so MosVM must be running for them to fire.
 - Workstation, not ESXi: it drives `vmrun -T ws` over SSH. Encrypted VMs
   and VMs outside the configured VM folder are not managed.
-- Browser console needs VNC enabled per VM, which takes effect at next
-  VM power-on (restart required after first enabling).
+- Browser console needs VNC enabled per VM, which takes effect only
+  after a full power off/on (a guest restart does not reload the .vmx;
+  use the guarded Power cycle action in the Console tab).
 - Guest IP needs VMware Tools running in the guest; otherwise MosVM says
   so rather than guessing.
 - `vmrun` does not expose snapshot creation dates, so snapshot reporting

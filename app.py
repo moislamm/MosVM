@@ -15,14 +15,16 @@ pure helpers unit-test on a bare Python 3.12:
 Secrets are encrypted at rest and never logged, audited or returned.
 """
 import base64, csv, hashlib, hmac, io, ipaddress, json, os, posixpath, re
-import secrets, select, shlex, socket, sqlite3, ssl, struct, threading, time
+import secrets, select, shlex, smtplib, socket, sqlite3, ssl, struct
+import threading, time, urllib.request
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -34,6 +36,7 @@ _db_lock = threading.RLock()
 PERMISSIONS = [
     "dashboard.view", "vms.view", "vms.operate", "vms.provision",
     "vms.delete", "vms.manage", "snapshots.manage", "host.manage",
+    "hosts.manage", "automation.manage", "alerts.view", "alerts.manage",
     "users.manage", "approvals.view", "approvals.approve",
     "reports.view", "reports.export", "audit.view", "settings.manage",
 ]
@@ -42,7 +45,8 @@ ROLES = {
     "VM Admin": [p for p in PERMISSIONS
                  if p not in ("users.manage", "settings.manage")],
     "Operator": ["dashboard.view", "vms.view", "vms.operate",
-                 "snapshots.manage", "approvals.view", "reports.view"],
+                 "snapshots.manage", "approvals.view", "reports.view",
+                 "alerts.view"],
     "Read-only": ["dashboard.view", "vms.view", "reports.view"],
 }
 REPORT_TEMPLATES = {
@@ -66,6 +70,10 @@ HELP = {
     "Approvals": "Deletes, hard power-off of critical VMs and snapshot deletes on critical VMs wait for approval. With two-person mode on, the requester cannot approve their own request while another approver exists.",
     "Reports": "Inventory, host capacity, snapshots, user activity and power events — preview, CSV/PDF export, saved definitions and daily/weekly scheduled runs (recorded in-app; no email is sent).",
     "Audit": "Logins, host changes, power/clone/snapshot/delete, approvals, users, reports and settings are audited with user, object, detail and IP. Secrets are never written to the audit log.",
+    "Hosts (multi-host)": "MosVM can manage several VMware Workstation hosts. Each VM belongs to one host; use the host switcher in the status strip for a single host or the All hosts fleet view. Adding, editing or removing hosts is admin-only (hosts.manage). Removing a host never deletes VM files on that host — with cascade confirmed it only removes MosVM's metadata records.",
+    "Autostart & schedules": "Per-VM autostart flag, boot order and delay (VM inspector), a Start autostart VMs action per host, and optional host-boot detection (uptime reset or offline-to-online) that starts autostart VMs — OFF by default per host. Schedules run power on/off/restart/hard-off or snapshot actions per VM, folder or tag on a cron expression or preset; destructive scheduled actions can be set to need approval first. Nothing is scheduled or autostarted until you create and enable it.",
+    "Snapshot policies": "Daily/weekly snapshot policies per VM, folder or tag with keep-N retention. MosVM only ever prunes snapshots that the same policy created and recorded in its own database — manual snapshots are never pruned, whatever their name. Use Dry run to preview creates/prunes. No policies exist by default.",
+    "Alerts": "Health alerts for host CPU/RAM/disk thresholds (disk warn 90% / crit 95% by default), host unreachable, refresh failures, missing VMs and VMs that stop unexpectedly. Alerts are deduplicated with a cooldown, can be acknowledged or snoozed, and are kept in history. Email (SMTP) and webhook delivery only happen after you configure and enable a channel in Alerts settings — nothing is sent externally by default.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
 
@@ -418,6 +426,8 @@ def _vm_matches(vm, filters):
         return False
     if f.get("tag") and f["tag"] not in (vm.get("tags") or []):
         return False
+    if f.get("host_id") and str(vm.get("host_id") or 1) != str(f["host_id"]):
+        return False
     if f.get("q"):
         hay = " ".join(str(vm.get(k, "")) for k in
                        ("name", "guest_os", "ip", "owner", "folder", "vmx_path"))
@@ -426,17 +436,22 @@ def _vm_matches(vm, filters):
             return False
     return True
 
-def build_report(template, vms=None, host=None, audit=None, filters=None):
+def build_report(template, vms=None, host=None, audit=None, filters=None,
+                 hosts=None):
     """Pure report builder from already-loaded rows (dicts)."""
     vms = [v for v in (vms or []) if _vm_matches(v, filters)]
     host = host or {}
     audit = audit or []
     title = REPORT_TEMPLATES.get(template, template)
     if template == "inventory":
-        columns = ["Name", "State", "Guest OS", "IP", "vCPUs", "RAM MB",
-                   "Disk GB", "Network", "Folder", "Owner", "Tags",
+        columns = ["Name", "Host", "State", "Guest OS", "IP", "vCPUs",
+                   "RAM MB", "Disk GB", "Network", "Folder", "Owner", "Tags",
                    "Critical", "Template", "Snapshots", "Health", "Missing"]
-        rows = [[v["name"], v["state"], v.get("guest_os", ""), v.get("ip", ""),
+        host_names = {h.get("id"): (h.get("name") or h.get("address", ""))
+                      for h in (hosts or ([host] if host else []))}
+        rows = [[v["name"],
+                 host_names.get(v.get("host_id") or 1, v.get("host_id") or 1),
+                 v["state"], v.get("guest_os", ""), v.get("ip", ""),
                  v.get("vcpus", 0), v.get("ram_mb", 0), v.get("disk_gb", 0),
                  v.get("network", ""), v.get("folder", ""), v.get("owner", ""),
                  ",".join(v.get("tags") or []),
@@ -453,8 +468,26 @@ def build_report(template, vms=None, host=None, audit=None, filters=None):
     elif template == "host_capacity":
         columns = ["Metric", "Value"]
         running = [v for v in vms if v["state"] == "running"]
-        rows = [
-            ["Host", host.get("address", "")],
+        rows = []
+        for h in (hosts or [host]):
+            hvms = [v for v in vms
+                    if str(v.get("host_id") or 1) == str(h.get("id") or 1)]
+            rows += [
+                [f"Host {h.get('name') or h.get('address','')}",
+                 h.get("address", "")],
+                ["  State", h.get("state", "")],
+                ["  Workstation version", h.get("workstation_version", "")],
+                ["  CPU %", h.get("cpu_pct", 0)],
+                ["  Memory %", h.get("mem_pct", 0)],
+                ["  Disk %", h.get("disk_pct", 0)],
+                ["  Disk free GB", h.get("disk_free_gb", 0)],
+                ["  Uptime seconds", h.get("uptime_s", 0)],
+                ["  VMs", len(hvms)],
+                ["  VMs running",
+                 sum(1 for v in hvms if v["state"] == "running")],
+            ]
+        rows += [
+            ["Host (primary)", host.get("address", "")],
             ["State", host.get("state", "")],
             ["Workstation version", host.get("workstation_version", "")],
             ["CPU %", host.get("cpu_pct", 0)],
@@ -595,7 +628,9 @@ CREATE TABLE IF NOT EXISTS host_config(id INTEGER PRIMARY KEY CHECK(id=1),
   mem_used_mb INTEGER NOT NULL DEFAULT 0, disk_pct REAL NOT NULL DEFAULT 0,
   disk_total_gb REAL NOT NULL DEFAULT 0, disk_free_gb REAL NOT NULL DEFAULT 0,
   uptime_s INTEGER NOT NULL DEFAULT 0, configured INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT UNIQUE NOT NULL,
+CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT NOT NULL,
+  host_id INTEGER NOT NULL DEFAULT 1, autostart INTEGER NOT NULL DEFAULT 0,
+  boot_order INTEGER NOT NULL DEFAULT 0, boot_delay_s INTEGER NOT NULL DEFAULT 0,
   name TEXT NOT NULL DEFAULT '', guest_os TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'stopped', ip TEXT NOT NULL DEFAULT '',
   ip_state TEXT NOT NULL DEFAULT '', vcpus INTEGER NOT NULL DEFAULT 0,
@@ -608,7 +643,8 @@ CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT UNIQUE NOT 
   snapshots_json TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
   vnc_enabled INTEGER NOT NULL DEFAULT 0, vnc_port INTEGER,
   vnc_password_enc TEXT NOT NULL DEFAULT '', last_seen TEXT NOT NULL DEFAULT '',
-  missing INTEGER NOT NULL DEFAULT 0);
+  missing INTEGER NOT NULL DEFAULT 0, prev_state TEXT NOT NULL DEFAULT '');
+
 CREATE TABLE IF NOT EXISTS vm_permissions(vm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
   operate INTEGER NOT NULL DEFAULT 1, delete_perm INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(vm_id, user_id));
@@ -639,8 +675,80 @@ CREATE TABLE IF NOT EXISTS report_runs(id INTEGER PRIMARY KEY, definition_id INT
   template TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'success',
   rows INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS hosts(id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '',
+  port INTEGER NOT NULL DEFAULT 22, ssh_user TEXT NOT NULL DEFAULT '',
+  auth_method TEXT NOT NULL DEFAULT 'password',
+  password_enc TEXT NOT NULL DEFAULT '', key_enc TEXT NOT NULL DEFAULT '',
+  key_pass_enc TEXT NOT NULL DEFAULT '', vm_folder TEXT NOT NULL DEFAULT '',
+  iso_folder TEXT NOT NULL DEFAULT '', vmrun_path TEXT NOT NULL DEFAULT '',
+  workstation_version TEXT NOT NULL DEFAULT '',
+  host_key_fingerprint TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'unknown', last_seen TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '', cpu_pct REAL NOT NULL DEFAULT 0,
+  mem_pct REAL NOT NULL DEFAULT 0, mem_total_mb INTEGER NOT NULL DEFAULT 0,
+  mem_used_mb INTEGER NOT NULL DEFAULT 0, disk_pct REAL NOT NULL DEFAULT 0,
+  disk_total_gb REAL NOT NULL DEFAULT 0, disk_free_gb REAL NOT NULL DEFAULT 0,
+  uptime_s INTEGER NOT NULL DEFAULT 0, configured INTEGER NOT NULL DEFAULT 0,
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  autostart_on_boot INTEGER NOT NULL DEFAULT 0,
+  prev_uptime_s INTEGER NOT NULL DEFAULT 0, prev_state TEXT NOT NULL DEFAULT '',
+  refresh_failures INTEGER NOT NULL DEFAULT 0,
+  last_refresh_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT 'start',
+  target_type TEXT NOT NULL DEFAULT 'vm', target_value TEXT NOT NULL DEFAULT '',
+  vm_id INTEGER, host_id INTEGER, cron TEXT NOT NULL DEFAULT '',
+  preset TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+  require_approval INTEGER NOT NULL DEFAULT 0,
+  snapshot_prefix TEXT NOT NULL DEFAULT 'scheduled',
+  created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+  last_run_at TEXT NOT NULL DEFAULT '', last_status TEXT NOT NULL DEFAULT '',
+  last_fired_key TEXT NOT NULL DEFAULT '', next_run_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS schedule_runs(id INTEGER PRIMARY KEY,
+  schedule_id INTEGER, started_at TEXT NOT NULL DEFAULT '',
+  finished_at TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running',
+  detail TEXT NOT NULL DEFAULT '', trigger_kind TEXT NOT NULL DEFAULT 'scheduled',
+  created_by TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS snapshot_policies(id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '', target_type TEXT NOT NULL DEFAULT 'vm',
+  target_value TEXT NOT NULL DEFAULT '', vm_id INTEGER, host_id INTEGER,
+  frequency TEXT NOT NULL DEFAULT 'daily', time_hhmm TEXT NOT NULL DEFAULT '02:00',
+  weekday INTEGER NOT NULL DEFAULT 0, keep_n INTEGER NOT NULL DEFAULT 7,
+  name_prefix TEXT NOT NULL DEFAULT 'auto', enabled INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+  last_run_at TEXT NOT NULL DEFAULT '', last_fired_key TEXT NOT NULL DEFAULT '',
+  next_run_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS policy_snapshots(id INTEGER PRIMARY KEY,
+  policy_id INTEGER NOT NULL, vm_id INTEGER NOT NULL,
+  snapshot_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+  pruned_at TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active');
+CREATE TABLE IF NOT EXISTS policy_runs(id INTEGER PRIMARY KEY,
+  policy_id INTEGER, started_at TEXT NOT NULL DEFAULT '',
+  finished_at TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running',
+  detail TEXT NOT NULL DEFAULT '', dry_run INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY,
+  alert_key TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT 'warning',
+  category TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '', host_id INTEGER, vm_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'active',
+  first_seen TEXT NOT NULL DEFAULT '', last_seen TEXT NOT NULL DEFAULT '',
+  occurrence_count INTEGER NOT NULL DEFAULT 1,
+  acked_by TEXT NOT NULL DEFAULT '', acked_at TEXT NOT NULL DEFAULT '',
+  snoozed_until TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '',
+  notified_at TEXT NOT NULL DEFAULT '', notify_status TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS alerts_key_status ON alerts(alert_key, status);
 """
-DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12"}
+DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
+    "alert_cpu_warn": "85", "alert_cpu_crit": "95",
+    "alert_mem_warn": "85", "alert_mem_crit": "95",
+    "alert_disk_warn": "90", "alert_disk_crit": "95",
+    "alert_cooldown_min": "60",
+    "smtp_enabled": "0", "smtp_host": "", "smtp_port": "587",
+    "smtp_user": "", "smtp_password_enc": "", "smtp_from": "",
+    "smtp_to": "", "smtp_tls": "1",
+    "webhook_enabled": "0", "webhook_url": "", "webhook_auth_enc": ""}
 
 class DBConnection(sqlite3.Connection):
     def __exit__(self, *args):
@@ -657,6 +765,84 @@ def connect():
     c.execute("PRAGMA busy_timeout=30000")
     return c
 
+HOST_COLUMNS = ("name", "address", "port", "ssh_user", "auth_method",
+    "password_enc", "key_enc", "key_pass_enc", "vm_folder", "iso_folder",
+    "vmrun_path", "workstation_version", "host_key_fingerprint", "state",
+    "last_seen", "last_error", "cpu_pct", "mem_pct", "mem_total_mb",
+    "mem_used_mb", "disk_pct", "disk_total_gb", "disk_free_gb", "uptime_s",
+    "configured")
+# Connection fields mirrored between legacy host_config (id=1) and hosts id=1
+# so pre-1.1.0 code paths and direct host_config writes keep working.
+_HOST_MIRROR = ("address", "port", "ssh_user", "auth_method", "password_enc",
+    "key_enc", "key_pass_enc", "vm_folder", "iso_folder", "vmrun_path",
+    "workstation_version", "host_key_fingerprint", "configured")
+
+def _table_columns(c, table):
+    return [r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()]
+
+def migrate_db(c):
+    """1.0.x -> 1.1.0 migration. Lossless and idempotent.
+
+    * vms gains host_id (existing VMs -> host 1), autostart/boot columns.
+    * The vmx_path-only UNIQUE is replaced by UNIQUE(host_id, vmx_path)
+      via a table rebuild that copies every column.
+    * hosts is seeded from the existing host_config row (secrets copied
+      as the same encrypted blobs — never decrypted here).
+    """
+    cols = _table_columns(c, "vms")
+    for col, ddl in (("host_id", "INTEGER NOT NULL DEFAULT 1"),
+                     ("autostart", "INTEGER NOT NULL DEFAULT 0"),
+                     ("boot_order", "INTEGER NOT NULL DEFAULT 0"),
+                     ("boot_delay_s", "INTEGER NOT NULL DEFAULT 0"),
+                     ("prev_state", "TEXT NOT NULL DEFAULT ''")):
+        if col not in cols:
+            c.execute(f"ALTER TABLE vms ADD COLUMN {col} {ddl}")
+    c.execute("UPDATE vms SET host_id=1 WHERE host_id IS NULL OR host_id=0")
+    row = c.execute("SELECT sql FROM sqlite_master WHERE type='table' "
+                    "AND name='vms'").fetchone()
+    if row and "vmx_path TEXT UNIQUE" in (row[0] or ""):
+        cols = _table_columns(c, "vms")
+        collist = ",".join(cols)
+        c.execute("ALTER TABLE vms RENAME TO vms_pre110")
+        # Recreate vms with the current definition, then copy all data.
+        vms_ddl = [stmt for stmt in SCHEMA.split(";")
+                   if "CREATE TABLE IF NOT EXISTS vms(" in stmt][0]
+        c.execute(vms_ddl.replace("CREATE TABLE IF NOT EXISTS vms",
+                                  "CREATE TABLE vms", 1))
+        c.execute(f"INSERT INTO vms({collist}) SELECT {collist} "
+                  "FROM vms_pre110")
+        c.execute("DROP TABLE vms_pre110")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS vms_host_path "
+              "ON vms(host_id, vmx_path)")
+    # Seed hosts from legacy host_config exactly once.
+    if c.execute("SELECT COUNT(*) FROM hosts").fetchone()[0] == 0:
+        legacy = c.execute("SELECT * FROM host_config WHERE id=1").fetchone()
+        if legacy:
+            d = dict(legacy)
+            name = d.get("address") or "Primary host"
+            c.execute(
+                "INSERT INTO hosts(id,name,address,port,ssh_user,auth_method,"
+                "password_enc,key_enc,key_pass_enc,vm_folder,iso_folder,"
+                "vmrun_path,workstation_version,host_key_fingerprint,state,"
+                "last_seen,last_error,cpu_pct,mem_pct,mem_total_mb,"
+                "mem_used_mb,disk_pct,disk_total_gb,disk_free_gb,uptime_s,"
+                "configured,is_primary,autostart_on_boot,prev_uptime_s,"
+                "prev_state,created_at) VALUES(1,"
+                + ",".join("?" * 25) + ",1,0,?,?,?)",
+                (name, d["address"], d["port"], d["ssh_user"],
+                 d["auth_method"], d["password_enc"], d["key_enc"],
+                 d["key_pass_enc"], d["vm_folder"], d["iso_folder"],
+                 d["vmrun_path"], d["workstation_version"],
+                 d["host_key_fingerprint"], d["state"], d["last_seen"],
+                 d["last_error"], d["cpu_pct"], d["mem_pct"],
+                 d["mem_total_mb"], d["mem_used_mb"], d["disk_pct"],
+                 d["disk_total_gb"], d["disk_free_gb"], d["uptime_s"],
+                 d["configured"], d["uptime_s"], d["state"], now_iso()))
+    if not c.execute("SELECT id FROM hosts WHERE is_primary=1").fetchone():
+        first = c.execute("SELECT id FROM hosts ORDER BY id LIMIT 1").fetchone()
+        if first:
+            c.execute("UPDATE hosts SET is_primary=1 WHERE id=?", (first[0],))
+
 def init_db():
     with _db_lock, connect() as c:
         c.executescript(SCHEMA)
@@ -668,6 +854,7 @@ def init_db():
             "configured) VALUES(1,'192.168.1.10',22,'youruser','password',"
             "'/home/you/vmware',"
             "'/home/you/vmware','','16.2.5',0)")
+        migrate_db(c)
         c.commit()
 
 def get_setting(c, key, default=""):
@@ -687,16 +874,80 @@ def audit(c, username, action, obj="", detail="", ip=""):
 def setup_required(c):
     return c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
 
-def get_host(c):
-    return c.execute("SELECT * FROM host_config WHERE id=1").fetchone()
+def _sync_legacy_host(c):
+    """Mirror legacy host_config connection fields into hosts id=1.
 
-def public_host(row):
+    Keeps pre-1.1.0 behaviour (and anything writing host_config directly)
+    working: host_config remains the compat record for host 1. Stats/state
+    are written to both tables by the code that updates them.
+    """
+    try:
+        legacy = c.execute("SELECT * FROM host_config WHERE id=1").fetchone()
+        current = c.execute("SELECT * FROM hosts WHERE id=1").fetchone()
+    except Exception:
+        return
+    if not legacy or not current:
+        return
+    diffs = {k: legacy[k] for k in _HOST_MIRROR
+             if str(legacy[k]) != str(current[k])}
+    if diffs:
+        sets = ",".join(f"{k}=?" for k in diffs)
+        c.execute(f"UPDATE hosts SET {sets} WHERE id=1",
+                  tuple(diffs.values()))
+
+def get_host(c, host_id=None):
+    """Host row by id, or the primary host when host_id is None."""
+    _sync_legacy_host(c)
+    if host_id:
+        row = c.execute("SELECT * FROM hosts WHERE id=?",
+                        (int(host_id),)).fetchone()
+        if row:
+            return row
+        raise ApiError(404, f"Host {host_id} not found")
+    row = c.execute("SELECT * FROM hosts WHERE is_primary=1 "
+                    "ORDER BY id LIMIT 1").fetchone()
+    if row:
+        return row
+    return c.execute("SELECT * FROM hosts ORDER BY id LIMIT 1").fetchone()
+
+def list_hosts(c):
+    _sync_legacy_host(c)
+    return c.execute("SELECT * FROM hosts ORDER BY is_primary DESC, "
+                     "name COLLATE NOCASE, id").fetchall()
+
+def update_host_fields(c, host_id, fields):
+    """Update a hosts row; mirror connection/stats fields to host_config
+    when it is host 1 (legacy compat)."""
+    if not fields:
+        return
+    sets = ",".join(f"{k}=?" for k in fields)
+    c.execute(f"UPDATE hosts SET {sets} WHERE id=?",
+              (*fields.values(), int(host_id)))
+    if int(host_id) == 1:
+        mirror = {k: v for k, v in fields.items()
+                  if k in _HOST_MIRROR or k in
+                  ("state", "last_seen", "last_error", "cpu_pct", "mem_pct",
+                   "mem_total_mb", "mem_used_mb", "disk_pct",
+                   "disk_total_gb", "disk_free_gb", "uptime_s")}
+        if mirror:
+            sets = ",".join(f"{k}=?" for k in mirror)
+            c.execute(f"UPDATE host_config SET {sets} WHERE id=1",
+                      tuple(mirror.values()))
+
+def vm_host_id(vm):
+    try:
+        return int(vm["host_id"] or 1)
+    except Exception:
+        return 1
+
+def public_host(row, vm_count=None, running_count=None):
     if not row:
         return {"configured": False, "state": "unknown",
                 "has_password": False, "has_key": False}
     d = dict(row)
     return {
-        "id": d["id"], "address": d["address"], "port": d["port"],
+        "id": d["id"], "name": d.get("name") or d["address"],
+        "address": d["address"], "port": d["port"],
         "ssh_user": d["ssh_user"], "auth_method": d["auth_method"],
         "vm_folder": d["vm_folder"], "iso_folder": d["iso_folder"],
         "vmrun_path": d["vmrun_path"],
@@ -708,10 +959,25 @@ def public_host(row):
         "mem_used_mb": d["mem_used_mb"], "disk_pct": d["disk_pct"],
         "disk_total_gb": d["disk_total_gb"], "disk_free_gb": d["disk_free_gb"],
         "uptime_s": d["uptime_s"], "configured": bool(d["configured"]),
+        "is_primary": bool(d.get("is_primary")),
+        "autostart_on_boot": bool(d.get("autostart_on_boot")),
+        "refresh_failures": d.get("refresh_failures", 0),
+        "last_refresh_at": d.get("last_refresh_at", ""),
+        "vm_count": vm_count, "running_count": running_count,
         "has_password": bool(d["password_enc"]),
         "has_key": bool(d["key_enc"]),
         "has_key_passphrase": bool(d["key_pass_enc"]),
     }
+
+def public_hosts(c):
+    out = []
+    for row in list_hosts(c):
+        total, running = c.execute(
+            "SELECT COUNT(*), COALESCE(SUM(state IN ('running','paused')),0) "
+            "FROM vms WHERE host_id=?", (row["id"],)).fetchone()
+        out.append(public_host(row, vm_count=total,
+                               running_count=int(running or 0)))
+    return out
 
 def public_user(user):
     return {"id": user["id"], "username": user["username"],
@@ -754,6 +1020,10 @@ def public_vm(c, user, row):
         "health": d["health"], "snapshot_count": d["snapshot_count"],
         "snapshots": _json_list(d["snapshots_json"]), "notes": d["notes"],
         "vnc_enabled": bool(d["vnc_enabled"]), "vnc_port": d["vnc_port"],
+        "host_id": d.get("host_id") or 1,
+        "autostart": bool(d.get("autostart")),
+        "boot_order": d.get("boot_order") or 0,
+        "boot_delay_s": d.get("boot_delay_s") or 0,
         "last_seen": d["last_seen"], "missing": bool(d["missing"]),
         "perms": vm_perms(c, user, d["id"]) if user else
                  {"operate": False, "delete": False},
@@ -782,8 +1052,12 @@ def approval_public(row):
             "decided_by": d["decided_by"], "reason": d["reason"],
             "created_at": d["created_at"], "decided_at": d["decided_at"]}
 
-def counts(c):
-    vms = c.execute("SELECT state,critical,template,snapshot_count FROM vms").fetchall()
+def counts(c, host_id=None):
+    if host_id:
+        vms = c.execute("SELECT state,critical,template,snapshot_count "
+                        "FROM vms WHERE host_id=?", (int(host_id),)).fetchall()
+    else:
+        vms = c.execute("SELECT state,critical,template,snapshot_count FROM vms").fetchall()
     return {
         "total": len(vms),
         "running": sum(1 for v in vms if v["state"] == "running"),
@@ -799,6 +1073,11 @@ def counts(c):
             "SELECT COUNT(*) FROM tasks WHERE status IN ('running','queued')").fetchone()[0],
         "failed_tasks": c.execute(
             "SELECT COUNT(*) FROM tasks WHERE status='failed'").fetchone()[0],
+        "active_alerts": c.execute(
+            "SELECT COUNT(*) FROM alerts WHERE status='active'").fetchone()[0]
+            if _table_columns(c, "alerts") else 0,
+        "hosts": c.execute("SELECT COUNT(*) FROM hosts").fetchone()[0]
+            if _table_columns(c, "hosts") else 1,
     }
 
 def create_task(c, kind, vm, action, username, message=""):
@@ -864,6 +1143,8 @@ def host_cfg(row, overrides=None):
         "key_passphrase": o.get("key_passphrase") or
                           (decrypt_secret(row["key_pass_enc"]) if row else ""),
         "stored_fingerprint": row["host_key_fingerprint"] if row else "",
+        "host_id": (dict(row).get("id") if row else None) or 1,
+        "host_name": (dict(row).get("name") if row else "") or "",
     }
     return cfg
 
@@ -977,14 +1258,14 @@ def sftp_write(client, path, text):
     finally:
         sftp.close()
 
-def note_fingerprint(c, cfg, fingerprint):
+def note_fingerprint(c, cfg, fingerprint, host_id=None):
     """Record fingerprint if none stored; return True if it changed."""
     stored = cfg.get("stored_fingerprint") or ""
     if fingerprint and stored and fingerprint != stored:
         return True
     if fingerprint and not stored:
-        c.execute("UPDATE host_config SET host_key_fingerprint=? WHERE id=1",
-                  (fingerprint,))
+        hid = host_id or cfg.get("host_id") or 1
+        update_host_fields(c, hid, {"host_key_fingerprint": fingerprint})
         c.commit()
     return False
 
@@ -1003,8 +1284,8 @@ def resolve_vmrun(client, cfg):
                        "Workstation installed there?")
     return path
 
-def require_host(c):
-    row = get_host(c)
+def require_host(c, host_id=None):
+    row = get_host(c, host_id)
     if not row or not row["configured"]:
         raise ApiError(400, "Host is not configured yet — save the host & SSH "
                             "settings first")
@@ -1084,28 +1365,37 @@ def collect_host_stats(client, vm_folder):
                 pass
     return stats
 
-def persist_host_stats(c, stats, vmrun=""):
-    c.execute(
-        "UPDATE host_config SET state='connected',last_seen=?,last_error='',"
-        "cpu_pct=?,mem_pct=?,mem_total_mb=?,mem_used_mb=?,disk_pct=?,"
-        "disk_total_gb=?,disk_free_gb=?,uptime_s=?,"
-        "vmrun_path=CASE WHEN vmrun_path='' AND ?<>'' THEN ? "
-        "ELSE vmrun_path END WHERE id=1",
-        (now_iso(), stats["cpu_pct"], stats["mem_pct"],
-         stats["mem_total_mb"], stats["mem_used_mb"], stats["disk_pct"],
-         stats["disk_total_gb"], stats["disk_free_gb"], stats["uptime_s"],
-         vmrun, vmrun))
+def persist_host_stats(c, stats, vmrun="", host_id=1):
+    fields = {"state": "connected", "last_seen": now_iso(), "last_error": "",
+              "cpu_pct": stats["cpu_pct"], "mem_pct": stats["mem_pct"],
+              "mem_total_mb": stats["mem_total_mb"],
+              "mem_used_mb": stats["mem_used_mb"],
+              "disk_pct": stats["disk_pct"],
+              "disk_total_gb": stats["disk_total_gb"],
+              "disk_free_gb": stats["disk_free_gb"],
+              "uptime_s": stats["uptime_s"],
+              "prev_uptime_s": stats["uptime_s"],
+              "prev_state": "connected", "refresh_failures": 0,
+              "last_refresh_at": now_iso()}
+    if vmrun:
+        row = get_host(c, host_id)
+        if row and not row["vmrun_path"]:
+            fields["vmrun_path"] = vmrun
+    update_host_fields(c, host_id, fields)
     c.commit()
 
-def refresh_host(c, user, ip=""):
-    row, cfg = require_host(c)
+def refresh_host(c, user, ip="", host_id=None):
+    row, cfg = require_host(c, host_id)
+    host_id = row["id"]
+    prev_uptime = row["uptime_s"] or 0
+    prev_state = row["state"] or ""
     if not cfg["vm_folder"] or not posixpath.isabs(cfg["vm_folder"]):
         raise ApiError(400, "VM folder must be an absolute path on the Mint host")
     c.commit()
     client = None
     try:
         client, fingerprint = ssh_connect(cfg)
-        changed = note_fingerprint(c, cfg, fingerprint)
+        changed = note_fingerprint(c, cfg, fingerprint, host_id)
         vmrun = resolve_vmrun(client, cfg)
         folder_q = shlex.quote(cfg["vm_folder"])
         # Host stats FIRST and persisted immediately, so the status strip
@@ -1113,7 +1403,7 @@ def refresh_host(c, user, ip=""):
         warnings = []
         try:
             stats = collect_host_stats(client, cfg["vm_folder"])
-            persist_host_stats(c, stats, vmrun)
+            persist_host_stats(c, stats, vmrun, host_id)
         except Exception as exc:
             stats = None
             warnings.append(f"host stats failed ({exc})")
@@ -1154,7 +1444,8 @@ def refresh_host(c, user, ip=""):
             except Exception:
                 continue
         existing = {r["vmx_path"]: r for r in
-                    c.execute("SELECT * FROM vms").fetchall()}
+                    c.execute("SELECT * FROM vms WHERE host_id=?",
+                              (host_id,)).fetchall()}
         seen = set()
         imported = []  # (id, vmx_path, name, state) for phase 2
         # Phase 1: import/update EVERY discovered VM and commit. No slow
@@ -1218,6 +1509,29 @@ def refresh_host(c, user, ip=""):
                 "last_seen": now_iso(), "missing": 0,
             }
             if old:
+                if old["state"] != state:
+                    fields["prev_state"] = old["state"]
+                    if old["state"] in ("running", "paused") and \
+                            state == "stopped" and not old["missing"]:
+                        recent = c.execute(
+                            "SELECT COUNT(*) FROM audit WHERE obj=? AND "
+                            "action IN ('vm.shutdown','vm.hard_off',"
+                            "'vm.suspend','vm.power_cycle') AND ts>?",
+                            (old["name"],
+                             (datetime.now(timezone.utc)
+                              - timedelta(minutes=15)).isoformat(
+                                  timespec="seconds"))).fetchone()[0]
+                        if not recent:
+                            raise_alert(
+                                c, f"vm_down:{old['id']}", "warning",
+                                "vm_down",
+                                f"VM stopped unexpectedly: {old['name']}",
+                                "Was running at the previous refresh and is "
+                                "now stopped, with no MosVM shutdown action "
+                                "recorded.", host_id=host_id,
+                                vm_id=old["id"])
+                if state in ("running", "paused"):
+                    resolve_alert(c, f"vm_down:{old['id']}")
                 # Backfill folder only when unset/Unfiled; never clobber
                 # a folder Mo edited himself.
                 if not (old["folder"] or "").strip() or \
@@ -1235,11 +1549,11 @@ def refresh_host(c, user, ip=""):
             else:
                 fields["health"] = health_for(state, 0, False)
                 cur = c.execute(
-                    "INSERT INTO vms(vmx_path,name,guest_os,state,ip,ip_state,"
-                    "vcpus,ram_mb,disk_gb,network,firmware,folder,health,"
-                    "vnc_enabled,vnc_port,vnc_password_enc,last_seen,missing) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
-                    (vmx_path, fields["name"], fields["guest_os"], state,
+                    "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,ip,"
+                    "ip_state,vcpus,ram_mb,disk_gb,network,firmware,folder,"
+                    "health,vnc_enabled,vnc_port,vnc_password_enc,last_seen,"
+                    "missing) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                    (host_id, vmx_path, fields["name"], fields["guest_os"], state,
                      ip_addr, ip_state, fields["vcpus"], fields["ram_mb"],
                      fields["disk_gb"], network, fields["firmware"],
                      derived_folder, fields["health"], fields["vnc_enabled"],
@@ -1255,6 +1569,13 @@ def refresh_host(c, user, ip=""):
                           "WHERE id=?",
                           ("stopped" if old["state"] in ("running", "paused")
                            else old["state"], old["id"]))
+                raise_alert(c, f"vm_missing:{old['id']}", "critical",
+                            "vm_missing",
+                            f"VM .vmx missing: {old['name']}",
+                            f"{path} was not found on the host at refresh.",
+                            host_id=host_id, vm_id=old["id"])
+            elif path in seen:
+                resolve_alert(c, f"vm_missing:{old['id']}")
         c.commit()
         # Phase 2: best-effort enrichment, isolated per VM. A timeout or
         # error here is a warning only — it never aborts the refresh and
@@ -1288,7 +1609,7 @@ def refresh_host(c, user, ip=""):
             except Exception as exc:
                 warnings.append(f"{name}: snapshot check failed ({exc})")
         if stats is not None:
-            persist_host_stats(c, stats, vmrun)
+            persist_host_stats(c, stats, vmrun, host_id)
         running_count = sum(1 for _i, _p, _n, s in imported
                             if s in ("running", "paused"))
         warn_text = (f" ({len(warnings)} enrichment warning(s))"
@@ -1296,22 +1617,60 @@ def refresh_host(c, user, ip=""):
         audit(c, user["username"], "host.refresh", cfg["address"],
               f"{len(seen)} VM(s) found, {running_count} running{warn_text}"
               + (": " + "; ".join(warnings[:5]) if warnings else ""), ip)
+        resolve_alert(c, f"host_unreachable:{host_id}")
+        resolve_alert(c, f"refresh_failed:{host_id}")
+        evaluate_alerts(c)
+        boot = detect_host_boot(prev_uptime, prev_state,
+                                stats["uptime_s"] if stats else 0)
+        autostart_triggered = False
+        fresh_host = get_host(c, host_id)
+        if boot and fresh_host["autostart_on_boot"]:
+            audit(c, "system", "host.boot_detected", cfg["address"],
+                  f"uptime reset/offline-to-online detected "
+                  f"(was {prev_uptime}s/{prev_state}, now "
+                  f"{stats['uptime_s'] if stats else 0}s); starting "
+                  "autostart VMs", ip)
+            autostart_triggered = True
+            threading.Thread(target=_autostart_thread,
+                             args=(host_id, "host-boot"),
+                             daemon=True).start()
+        elif boot:
+            audit(c, "system", "host.boot_detected", cfg["address"],
+                  "uptime reset/offline-to-online detected; autostart "
+                  "on boot is OFF for this host, nothing started", ip)
         c.commit()
-        result = {"ok": True,
+        result = {"ok": True, "host_id": host_id,
+                  "boot_detected": boot,
+                  "autostart_triggered": autostart_triggered,
                   "message": f"Refreshed: {len(seen)} VM(s) found, "
                              f"{running_count} running{warn_text}",
                   "found": len(seen), "running": running_count,
                   "warnings": warnings,
-                  "counts": counts(c), "host_key_changed": changed}
+                  "counts": counts(c, host_id), "fleet_counts": counts(c), "host_key_changed": changed}
         if changed:
             result["message"] += (" — WARNING: SSH host key fingerprint has "
                                   "changed; verify before trusting this host")
         return result
     except SSHError as exc:
-        c.execute("UPDATE host_config SET state='disconnected',last_error=? "
-                  "WHERE id=1", (str(exc)[:500],))
+        failures = (row["refresh_failures"] or 0) + 1
+        update_host_fields(c, host_id,
+                           {"state": "disconnected",
+                            "last_error": str(exc)[:500],
+                            "refresh_failures": failures,
+                            "last_refresh_at": now_iso()})
         audit(c, user["username"], "host.refresh", cfg["address"],
               f"failed: {exc}", ip)
+        raise_alert(c, f"host_unreachable:{host_id}", "critical",
+                    "host_unreachable",
+                    f"Host unreachable: {row['name'] or cfg['address']}",
+                    str(exc)[:400], host_id=host_id)
+        if failures >= 3:
+            raise_alert(c, f"refresh_failed:{host_id}", "warning",
+                        "refresh_failed",
+                        f"Refresh failing repeatedly: "
+                        f"{row['name'] or cfg['address']}",
+                        f"{failures} consecutive refresh failures.",
+                        host_id=host_id)
         c.commit()
         raise ApiError(502, str(exc))
     finally:
@@ -1379,14 +1738,14 @@ def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
 
 def execute_vm_action(c, user, vm, action, ip=""):
     """Run a power action via vmrun. Returns result dict; raises ApiError."""
-    row, cfg = require_host(c)
+    row, cfg = require_host(c, vm_host_id(vm))
     check_vmx_path(cfg, vm["vmx_path"])
     task_id = create_task(c, "power", vm, action, user["username"],
                           f"{action} {vm['name']}")
     client = None
     try:
         client, fingerprint = ssh_connect(cfg)
-        changed = note_fingerprint(c, cfg, fingerprint)
+        changed = note_fingerprint(c, cfg, fingerprint, cfg.get('host_id'))
         vmrun = resolve_vmrun(client, cfg)
         if action == "power_cycle":
             return _power_cycle(c, client, vmrun, vm, user, task_id,
@@ -1440,7 +1799,7 @@ def execute_snapshot_op(c, user, vm, op, snap_name, ip=""):
     """op: create|revert|delete. Returns result dict; raises ApiError."""
     if not valid_snapshot_name(snap_name or ""):
         raise ApiError(400, "Invalid snapshot name")
-    row, cfg = require_host(c)
+    row, cfg = require_host(c, vm_host_id(vm))
     check_vmx_path(cfg, vm["vmx_path"])
     vmrun_op = {"create": "snapshot", "revert": "revertToSnapshot",
                 "delete": "deleteSnapshot"}[op]
@@ -1449,7 +1808,7 @@ def execute_snapshot_op(c, user, vm, op, snap_name, ip=""):
     client = None
     try:
         client, fingerprint = ssh_connect(cfg)
-        note_fingerprint(c, cfg, fingerprint)
+        note_fingerprint(c, cfg, fingerprint, cfg.get('host_id'))
         vmrun = resolve_vmrun(client, cfg)
         cmd = " ".join(shlex.quote(x) for x in
                        [vmrun, "-T", "ws", vmrun_op, vm["vmx_path"], snap_name])
@@ -1484,7 +1843,7 @@ def execute_snapshot_op(c, user, vm, op, snap_name, ip=""):
                 pass
 
 def execute_delete_vm(c, user, vm, ip=""):
-    row, cfg = require_host(c)
+    row, cfg = require_host(c, vm_host_id(vm))
     check_vmx_path(cfg, vm["vmx_path"])
     task_id = create_task(c, "delete", vm, "delete", user["username"],
                           f"delete {vm['name']}")
@@ -1493,7 +1852,7 @@ def execute_delete_vm(c, user, vm, ip=""):
         if vm["state"] in ("running", "paused"):
             raise SSHError(f"{vm['name']} is {vm['state']}; stop it before deleting")
         client, fingerprint = ssh_connect(cfg)
-        note_fingerprint(c, cfg, fingerprint)
+        note_fingerprint(c, cfg, fingerprint, cfg.get('host_id'))
         vmrun = resolve_vmrun(client, cfg)
         cmd = " ".join(shlex.quote(x) for x in
                        [vmrun, "-T", "ws", "deleteVM", vm["vmx_path"]])
@@ -1538,18 +1897,19 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
         raise ApiError(400, "Clone mode must be full or linked")
     if snapshot and not valid_snapshot_name(snapshot):
         raise ApiError(400, "Invalid snapshot name")
-    row, cfg = require_host(c)
+    row, cfg = require_host(c, vm_host_id(source))
     check_vmx_path(cfg, source["vmx_path"])
     dest_dir = posixpath.join(cfg["vm_folder"], name)
     dest_vmx = posixpath.join(dest_dir, name + ".vmx")
-    if c.execute("SELECT id FROM vms WHERE vmx_path=?", (dest_vmx,)).fetchone():
+    if c.execute("SELECT id FROM vms WHERE host_id=? AND vmx_path=?",
+                 (row["id"], dest_vmx)).fetchone():
         raise ApiError(409, f"A VM already exists at {dest_vmx}")
     task_id = create_task(c, "clone", source, "clone", user["username"],
                           f"clone {source['name']} -> {name} ({mode})")
     client = None
     try:
         client, fingerprint = ssh_connect(cfg)
-        note_fingerprint(c, cfg, fingerprint)
+        note_fingerprint(c, cfg, fingerprint, cfg.get('host_id'))
         vmrun = resolve_vmrun(client, cfg)
         rc, _o, _e = ssh_exec(client, f"test -e {shlex.quote(dest_dir)}")
         if rc == 0:
@@ -1564,10 +1924,10 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
             raise SSHError((err or out).strip()[:500] or
                            f"vmrun clone failed (exit {rc})")
         cur = c.execute(
-            "INSERT INTO vms(vmx_path,name,guest_os,state,vcpus,ram_mb,disk_gb,"
-            "network,firmware,folder,tags,owner,health,last_seen) "
-            "VALUES(?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?)",
-            (dest_vmx, name, source["guest_os"], source["vcpus"],
+            "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,vcpus,"
+            "ram_mb,disk_gb,network,firmware,folder,tags,owner,health,"
+            "last_seen) VALUES(?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?)",
+            (row["id"], dest_vmx, name, source["guest_os"], source["vcpus"],
              source["ram_mb"], source["disk_gb"], source["network"],
              source["firmware"],
              folder if folder is not None else source["folder"],
@@ -1643,7 +2003,8 @@ def console_preflight(c, vm):
     if vm["state"] not in ("running", "paused"):
         return False, ("VM is not running — start it first; VNC takes "
                        "effect at power-on")
-    _row, cfg = require_host(c)
+    _hid = vm.get("host_id") if isinstance(vm, dict) else vm_host_id(vm)
+    _row, cfg = require_host(c, _hid) if _hid else require_host(c)
     client = channel = None
     try:
         client, _fp = ssh_connect(cfg)
@@ -1879,6 +2240,682 @@ def rfb_server_handshake(sock, password):
         raise SSHError(f"VNC authentication failed: {reason}")
     return banner.decode("ascii", "replace").strip(), security
 
+# ------------------------------------------------- automation (1.1.0)
+# Multi-host helpers, autostart, cron schedules, snapshot policies and
+# health alerts. Safety defaults: nothing here runs until Mo creates and
+# enables it; host-boot autostart is OFF per host; alert email/webhook
+# delivery only happens for channels Mo configured and enabled.
+
+SCHEDULE_ACTIONS = ("start", "shutdown", "restart", "hard_off", "snapshot")
+DESTRUCTIVE_SCHEDULE_ACTIONS = ("shutdown", "restart", "hard_off")
+
+# ------------------------------------------------------------------ cron
+def _cron_field(spec, lo, hi, label):
+    values = set()
+    for part in str(spec).split(","):
+        part = part.strip()
+        if not part:
+            raise ApiError(400, f"Invalid cron {label} field: {spec!r}")
+        step = 1
+        if "/" in part:
+            part, step_s = part.split("/", 1)
+            if not step_s.isdigit() or int(step_s) < 1:
+                raise ApiError(400, f"Invalid cron step in {label}: {spec!r}")
+            step = int(step_s)
+        if part == "*":
+            start, end = lo, hi
+        elif "-" in part:
+            a, b = part.split("-", 1)
+            if not (a.isdigit() and b.isdigit()):
+                raise ApiError(400, f"Invalid cron {label} range: {spec!r}")
+            start, end = int(a), int(b)
+        elif part.isdigit():
+            start = end = int(part)
+        else:
+            raise ApiError(400, f"Invalid cron {label} field: {spec!r}")
+        if start < lo or end > hi or start > end:
+            raise ApiError(400, f"Cron {label} out of range ({lo}-{hi}): "
+                                f"{spec!r}")
+        values.update(range(start, end + 1, step))
+    return values
+
+def parse_cron(expr):
+    """Parse a 5-field cron expression -> (minutes,hours,dom,months,dows).
+
+    Supports *, */n, a, a-b, a-b/n and comma lists. Day-of-week 0-7
+    (0 and 7 are Sunday). Raises ApiError on anything else.
+    """
+    parts = str(expr or "").split()
+    if len(parts) != 5:
+        raise ApiError(400, "Cron must have 5 fields: minute hour "
+                            "day-of-month month day-of-week")
+    minutes = _cron_field(parts[0], 0, 59, "minute")
+    hours = _cron_field(parts[1], 0, 23, "hour")
+    dom = _cron_field(parts[2], 1, 31, "day-of-month")
+    months = _cron_field(parts[3], 1, 12, "month")
+    dows = {0 if d == 7 else d for d in _cron_field(parts[4], 0, 7,
+                                                    "day-of-week")}
+    return minutes, hours, dom, months, dows
+
+def cron_matches(expr, dt):
+    """True if naive local datetime `dt` matches cron `expr` (minute)."""
+    minutes, hours, dom, months, dows = parse_cron(expr)
+    if dt.minute not in minutes or dt.hour not in hours \
+            or dt.month not in months:
+        return False
+    # Standard cron: when both dom and dow are restricted, either matches.
+    dom_restricted = len(dom) < 31
+    dow_restricted = len(dows) < 7
+    cron_dow = (dt.weekday() + 1) % 7  # Mon=1 .. Sun=0
+    if dom_restricted and dow_restricted:
+        return dt.day in dom or cron_dow in dows
+    return dt.day in dom and cron_dow in dows
+
+def cron_next_run(expr, after=None):
+    """Next naive local datetime matching `expr` strictly after `after`."""
+    parse_cron(expr)  # validate
+    dt = (after or datetime.now()).replace(second=0, microsecond=0) \
+        + timedelta(minutes=1)
+    for _ in range(366 * 24 * 60):
+        if cron_matches(expr, dt):
+            return dt
+        dt += timedelta(minutes=1)
+    raise ApiError(400, "Cron expression has no run time in the next year")
+
+def cron_from_preset(preset, time_hhmm="02:00", weekday=0):
+    """Preset name -> cron expression. Weekday: 0=Mon .. 6=Sun."""
+    preset = str(preset or "").strip().lower()
+    if preset in ("", "custom"):
+        return ""
+    if preset == "hourly":
+        return "0 * * * *"
+    if preset == "every_15m":
+        return "*/15 * * * *"
+    if preset == "every_30m":
+        return "*/30 * * * *"
+    if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(time_hhmm or "")):
+        raise ApiError(400, "time must be HH:MM")
+    hh, mm = int(time_hhmm[:2]), int(time_hhmm[3:5])
+    if preset == "daily":
+        return f"{mm} {hh} * * *"
+    if preset == "weekdays":
+        return f"{mm} {hh} * * 1-5"
+    if preset == "weekly":
+        wd = _int_range(weekday, 0, 6, "weekday")
+        return f"{mm} {hh} * * {(wd + 1) % 7}"
+    raise ApiError(400, "preset must be hourly, every_15m, every_30m, "
+                        "daily, weekdays, weekly or custom")
+
+# ---------------------------------------------------------------- alerts
+def alert_settings(c):
+    def num(key, default):
+        try:
+            return float(get_setting(c, key, str(default)))
+        except ValueError:
+            return float(default)
+    return {
+        "cpu_warn": num("alert_cpu_warn", 85),
+        "cpu_crit": num("alert_cpu_crit", 95),
+        "mem_warn": num("alert_mem_warn", 85),
+        "mem_crit": num("alert_mem_crit", 95),
+        "disk_warn": num("alert_disk_warn", 90),
+        "disk_crit": num("alert_disk_crit", 95),
+        "cooldown_min": num("alert_cooldown_min", 60),
+        "smtp_enabled": get_setting(c, "smtp_enabled", "0") == "1",
+        "smtp_host": get_setting(c, "smtp_host", ""),
+        "smtp_port": int(num("smtp_port", 587)),
+        "smtp_user": get_setting(c, "smtp_user", ""),
+        "has_smtp_password": bool(get_setting(c, "smtp_password_enc", "")),
+        "smtp_from": get_setting(c, "smtp_from", ""),
+        "smtp_to": get_setting(c, "smtp_to", ""),
+        "smtp_tls": get_setting(c, "smtp_tls", "1") == "1",
+        "webhook_enabled": get_setting(c, "webhook_enabled", "0") == "1",
+        "webhook_url": get_setting(c, "webhook_url", ""),
+        "has_webhook_auth": bool(get_setting(c, "webhook_auth_enc", "")),
+    }
+
+def send_alert_email(c, alert):
+    """Send one alert email via configured SMTP. Raises on failure."""
+    cfg = alert_settings(c)
+    msg = EmailMessage()
+    msg["Subject"] = (f"[MosVM {alert['severity'].upper()}] "
+                      f"{alert['title']}")
+    msg["From"] = cfg["smtp_from"] or cfg["smtp_user"]
+    msg["To"] = cfg["smtp_to"]
+    msg.set_content(f"{alert['title']}\n\n{alert['detail']}\n\n"
+                    f"Severity: {alert['severity']}\n"
+                    f"First seen: {alert['first_seen']}\n"
+                    f"Last seen: {alert['last_seen']}\n")
+    with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=15) as srv:
+        if cfg["smtp_tls"]:
+            srv.starttls()
+        if cfg["smtp_user"]:
+            srv.login(cfg["smtp_user"],
+                      decrypt_secret(get_setting(c, "smtp_password_enc", "")))
+        srv.send_message(msg)
+
+def send_alert_webhook(c, alert):
+    """POST one alert as JSON to the configured webhook. Raises on failure."""
+    cfg = alert_settings(c)
+    body = json.dumps({"source": "MosVM", "version": VERSION,
+                       "alert": {k: alert.get(k) for k in
+                                 ("id", "alert_key", "severity", "category",
+                                  "title", "detail", "host_id", "vm_id",
+                                  "status", "first_seen", "last_seen",
+                                  "occurrence_count")}}).encode()
+    req = urllib.request.Request(
+        cfg["webhook_url"], data=body, method="POST",
+        headers={"Content-Type": "application/json",
+                 "User-Agent": f"MosVM/{VERSION}"})
+    auth = decrypt_secret(get_setting(c, "webhook_auth_enc", ""))
+    if auth:
+        req.add_header("Authorization", auth)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        resp.read(4096)
+
+def dispatch_alert_notification(alert_id):
+    """Deliver an alert on configured channels (own DB connection).
+
+    No-op unless Mo configured AND enabled SMTP and/or webhook.
+    """
+    try:
+        with connect() as c:
+            row = c.execute("SELECT * FROM alerts WHERE id=?",
+                            (alert_id,)).fetchone()
+            if not row:
+                return
+            alert = dict(row)
+            cfg = alert_settings(c)
+            sent, errors = [], []
+            if cfg["smtp_enabled"] and cfg["smtp_host"] and cfg["smtp_to"]:
+                try:
+                    send_alert_email(c, alert)
+                    sent.append("email")
+                except Exception as exc:
+                    errors.append(f"email: {exc}")
+            if cfg["webhook_enabled"] and cfg["webhook_url"]:
+                try:
+                    send_alert_webhook(c, alert)
+                    sent.append("webhook")
+                except Exception as exc:
+                    errors.append(f"webhook: {exc}")
+            if sent or errors:
+                c.execute(
+                    "UPDATE alerts SET notified_at=?,notify_status=? "
+                    "WHERE id=?",
+                    (now_iso(), ("sent via " + ",".join(sent) if sent else "")
+                     + (("; " if sent and errors else "")
+                        + "; ".join(errors))[:400], alert_id))
+                audit(c, "system", "alert.notify", alert["title"],
+                      f"sent={','.join(sent) or 'none'} "
+                      f"errors={'; '.join(errors) or 'none'}")
+                c.commit()
+    except Exception:
+        pass  # notification failure must never break the caller
+
+_SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
+
+def raise_alert(c, key, severity, category, title, detail,
+                host_id=None, vm_id=None, notify=True):
+    """Create/update an alert with dedupe + cooldown. Returns alert id.
+
+    One open (active/acked/snoozed) alert per key. Re-raising updates
+    last_seen/occurrence_count; notification only on first raise,
+    severity escalation, or after the cooldown since last notification
+    (and never while acked or snoozed).
+    """
+    now = now_iso()
+    existing = c.execute(
+        "SELECT * FROM alerts WHERE alert_key=? AND status IN "
+        "('active','acked','snoozed') ORDER BY id DESC LIMIT 1",
+        (key,)).fetchone()
+    if existing:
+        escalated = (_SEVERITY_RANK.get(severity, 1)
+                     > _SEVERITY_RANK.get(existing["severity"], 1))
+        status = existing["status"]
+        if status == "snoozed" and existing["snoozed_until"] \
+                and existing["snoozed_until"] <= now:
+            status = "active"
+        c.execute(
+            "UPDATE alerts SET severity=?,title=?,detail=?,last_seen=?,"
+            "occurrence_count=occurrence_count+1,status=? WHERE id=?",
+            (severity if escalated else existing["severity"], title,
+             detail, now, status, existing["id"]))
+        c.commit()
+        should_notify = notify and status == "active" and (
+            escalated or _cooldown_passed(c, existing))
+        if should_notify:
+            threading.Thread(target=dispatch_alert_notification,
+                             args=(existing["id"],), daemon=True).start()
+        return existing["id"]
+    cur = c.execute(
+        "INSERT INTO alerts(alert_key,severity,category,title,detail,"
+        "host_id,vm_id,status,first_seen,last_seen) "
+        "VALUES(?,?,?,?,?,?,?,'active',?,?)",
+        (key, severity, category, title, detail, host_id, vm_id, now, now))
+    audit(c, "system", "alert.raise", title, f"{severity}: {detail}"[:400])
+    c.commit()
+    # Cooldown across resolved instances of the same key: if we notified
+    # recently for this key, stay quiet this time.
+    last = c.execute(
+        "SELECT notified_at FROM alerts WHERE alert_key=? AND id<>? AND "
+        "notified_at<>'' ORDER BY id DESC LIMIT 1",
+        (key, cur.lastrowid)).fetchone()
+    if notify and not (last and not _cooldown_passed(
+            c, {"notified_at": last[0]})):
+        threading.Thread(target=dispatch_alert_notification,
+                         args=(cur.lastrowid,), daemon=True).start()
+    return cur.lastrowid
+
+def _cooldown_passed(c, alert_row):
+    notified = alert_row["notified_at"] if not isinstance(alert_row, dict) \
+        else alert_row.get("notified_at", "")
+    if not notified:
+        return True
+    try:
+        when = datetime.fromisoformat(notified)
+    except ValueError:
+        return True
+    cooldown = alert_settings(c)["cooldown_min"] * 60
+    return (datetime.now(timezone.utc) - when).total_seconds() >= cooldown
+
+def resolve_alert(c, key):
+    cur = c.execute(
+        "UPDATE alerts SET status='resolved',resolved_at=? WHERE "
+        "alert_key=? AND status IN ('active','acked','snoozed')",
+        (now_iso(), key))
+    if cur.rowcount:
+        audit(c, "system", "alert.resolve", key, "condition cleared")
+    return cur.rowcount
+
+def evaluate_alerts(c):
+    """Threshold checks from persisted host stats + VM state. Idempotent."""
+    cfg = alert_settings(c)
+    for host in list_hosts(c):
+        if not host["configured"]:
+            continue
+        if not host["last_seen"] and not (host["disk_pct"]
+                                          or host["mem_pct"]
+                                          or host["cpu_pct"]):
+            continue  # never contacted and no persisted stats yet
+        name = host["name"] or host["address"]
+        for metric, warn, crit, label in (
+                ("cpu_pct", cfg["cpu_warn"], cfg["cpu_crit"], "CPU"),
+                ("mem_pct", cfg["mem_warn"], cfg["mem_crit"], "memory"),
+                ("disk_pct", cfg["disk_warn"], cfg["disk_crit"], "disk")):
+            value = host[metric] or 0
+            key = f"host_{metric}:{host['id']}"
+            if value >= crit:
+                raise_alert(c, key, "critical", "host_threshold",
+                            f"Host {label} critical: {name}",
+                            f"{label} at {value:.0f}% "
+                            f"(critical threshold {crit:.0f}%).",
+                            host_id=host["id"])
+            elif value >= warn:
+                raise_alert(c, key, "warning", "host_threshold",
+                            f"Host {label} high: {name}",
+                            f"{label} at {value:.0f}% "
+                            f"(warning threshold {warn:.0f}%).",
+                            host_id=host["id"])
+            else:
+                resolve_alert(c, key)
+        if host["state"] == "disconnected":
+            raise_alert(c, f"host_unreachable:{host['id']}", "critical",
+                        "host_unreachable", f"Host unreachable: {name}",
+                        host["last_error"] or "SSH connection failed.",
+                        host_id=host["id"])
+    for vm in c.execute("SELECT * FROM vms WHERE missing=1").fetchall():
+        raise_alert(c, f"vm_missing:{vm['id']}", "critical", "vm_missing",
+                    f"VM .vmx missing: {vm['name']}",
+                    f"{vm['vmx_path']} was not found on the host.",
+                    host_id=vm["host_id"], vm_id=vm["id"])
+    c.commit()
+
+def alert_public(row):
+    d = dict(row)
+    return {k: d.get(k) for k in
+            ("id", "alert_key", "severity", "category", "title", "detail",
+             "host_id", "vm_id", "status", "first_seen", "last_seen",
+             "occurrence_count", "acked_by", "acked_at", "snoozed_until",
+             "resolved_at", "notified_at", "notify_status")}
+
+# -------------------------------------------------------------- autostart
+def detect_host_boot(prev_uptime, prev_state, new_uptime):
+    """Host rebooted if uptime went backwards, or it came back online
+    with a small uptime after being disconnected."""
+    if not new_uptime:
+        return False
+    if prev_uptime and new_uptime < prev_uptime - 60:
+        return True
+    if prev_state == "disconnected" and new_uptime < 900 \
+            and prev_uptime > new_uptime:
+        return True
+    return False
+
+def autostart_vms(c, host_id):
+    return c.execute(
+        "SELECT * FROM vms WHERE host_id=? AND autostart=1 AND missing=0 "
+        "AND template=0 ORDER BY boot_order, name COLLATE NOCASE",
+        (int(host_id),)).fetchall()
+
+def start_autostart_vms(c, user, host_id, ip="", sleep_fn=time.sleep):
+    """Start autostart VMs for a host in boot order with delays."""
+    results = []
+    for vm in autostart_vms(c, host_id):
+        if vm["state"] in ("running", "paused"):
+            results.append({"id": vm["id"], "name": vm["name"], "ok": True,
+                            "message": "already running"})
+            continue
+        delay = max(0, min(300, vm["boot_delay_s"] or 0))
+        if delay:
+            sleep_fn(delay)
+        try:
+            res = execute_vm_action(c, user, vm, "start", ip)
+            results.append({"id": vm["id"], "name": vm["name"], "ok": True,
+                            "message": res["message"]})
+        except ApiError as exc:
+            results.append({"id": vm["id"], "name": vm["name"], "ok": False,
+                            "message": exc.message})
+    audit(c, user["username"], "host.autostart", str(host_id),
+          f"{sum(1 for r in results if r['ok'])}/{len(results)} autostart "
+          "VM(s) started", ip)
+    c.commit()
+    return {"ok": all(r["ok"] for r in results), "host_id": int(host_id),
+            "results": results,
+            "message": f"Autostart: {sum(1 for r in results if r['ok'])}"
+                       f"/{len(results)} VM(s) started"}
+
+def _autostart_thread(host_id, reason):
+    try:
+        with connect() as c:
+            start_autostart_vms(
+                c, {"username": "system", "role": "Super Admin"}, host_id)
+    except Exception:
+        pass
+
+# ------------------------------------------------------ target resolution
+def resolve_targets(c, target_type, target_value, vm_id, host_id):
+    """VM rows for a schedule/policy target (vm | folder | tag)."""
+    if target_type == "vm":
+        rows = c.execute("SELECT * FROM vms WHERE id=?",
+                         (vm_id,)).fetchall() if vm_id else []
+    elif target_type == "folder":
+        rows = c.execute("SELECT * FROM vms WHERE folder=?",
+                         (target_value,)).fetchall()
+    elif target_type == "tag":
+        rows = [r for r in c.execute("SELECT * FROM vms").fetchall()
+                if str(target_value).upper() in
+                [str(t).upper() for t in _json_list(r["tags"])]]
+    else:
+        raise ApiError(400, "target_type must be vm, folder or tag")
+    rows = [r for r in rows if not r["missing"] and not r["template"]]
+    if host_id:
+        rows = [r for r in rows if r["host_id"] == int(host_id)]
+    return sorted(rows, key=lambda r: (r["host_id"],
+                                       r["name"].lower()))
+
+def schedule_public(row):
+    d = dict(row)
+    return {k: d.get(k) for k in
+            ("id", "name", "action", "target_type", "target_value", "vm_id",
+             "host_id", "cron", "preset", "enabled", "require_approval",
+             "snapshot_prefix", "created_by", "created_at", "last_run_at",
+             "last_status", "next_run_at")}
+
+def run_schedule(c, schedule, user, trigger="scheduled", ip=""):
+    """Execute one schedule now. Records a schedule_runs row."""
+    cur = c.execute(
+        "INSERT INTO schedule_runs(schedule_id,started_at,status,"
+        "trigger_kind,created_by) VALUES(?,?,'running',?,?)",
+        (schedule["id"], now_iso(), trigger, user["username"]))
+    run_id = cur.lastrowid
+    c.commit()
+    details, ok = [], True
+    try:
+        targets = resolve_targets(c, schedule["target_type"],
+                                  schedule["target_value"],
+                                  schedule["vm_id"], schedule["host_id"])
+        if not targets:
+            details.append("no matching VMs")
+        for vm in targets:
+            action = schedule["action"]
+            if schedule["require_approval"] and \
+                    action in DESTRUCTIVE_SCHEDULE_ACTIONS:
+                approval_id, _new = create_approval(
+                    c, user, "schedule_action", vm, action,
+                    {"schedule_id": schedule["id"], "vm_id": vm["id"],
+                     "action": action}, ip)
+                details.append(f"{vm['name']}: approval #{approval_id} "
+                               "requested")
+                continue
+            try:
+                if action == "snapshot":
+                    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+                    name = f"{schedule['snapshot_prefix']}-{stamp}"
+                    if not valid_snapshot_name(name):
+                        name = f"scheduled-{stamp}"
+                    execute_snapshot_op(c, user, vm, "create", name, ip)
+                    details.append(f"{vm['name']}: snapshot {name}")
+                else:
+                    execute_vm_action(c, user, vm, action, ip)
+                    details.append(f"{vm['name']}: {action} done")
+            except ApiError as exc:
+                ok = False
+                details.append(f"{vm['name']}: FAILED {exc.message}")
+    except ApiError as exc:
+        ok = False
+        details.append(exc.message)
+    status = "success" if ok else "failed"
+    c.execute("UPDATE schedule_runs SET finished_at=?,status=?,detail=? "
+              "WHERE id=?", (now_iso(), status, "; ".join(details)[:2000],
+                             run_id))
+    c.execute("UPDATE schedules SET last_run_at=?,last_status=?,"
+              "next_run_at=? WHERE id=?",
+              (now_iso(), status,
+               cron_next_run(schedule["cron"]).isoformat(timespec="seconds")
+               if schedule["enabled"] else "", schedule["id"]))
+    audit(c, user["username"], "schedule.run", schedule["name"],
+          f"{trigger}: {status} — " + "; ".join(details)[:500], ip)
+    c.commit()
+    return {"ok": ok, "run_id": run_id, "status": status,
+            "detail": "; ".join(details)}
+
+def claim_schedule(c, schedule_id, fired_key):
+    """Atomically claim a schedule firing; False if already claimed."""
+    cur = c.execute(
+        "UPDATE schedules SET last_fired_key=? WHERE id=? AND "
+        "last_fired_key<>?", (fired_key, schedule_id, fired_key))
+    c.commit()
+    return cur.rowcount == 1
+
+def claim_policy(c, policy_id, fired_key):
+    cur = c.execute(
+        "UPDATE snapshot_policies SET last_fired_key=? WHERE id=? AND "
+        "last_fired_key<>?", (fired_key, policy_id, fired_key))
+    c.commit()
+    return cur.rowcount == 1
+
+# ------------------------------------------------------- snapshot policies
+def policy_public(row):
+    d = dict(row)
+    return {k: d.get(k) for k in
+            ("id", "name", "target_type", "target_value", "vm_id", "host_id",
+             "frequency", "time_hhmm", "weekday", "keep_n", "name_prefix",
+             "enabled", "created_by", "created_at", "last_run_at",
+             "next_run_at")}
+
+def policy_next_run(policy, after=None):
+    """Next run datetime for a daily/weekly policy (local time)."""
+    hh, mm = int(policy["time_hhmm"][:2]), int(policy["time_hhmm"][3:5])
+    now = after or datetime.now()
+    candidate = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if policy["frequency"] == "weekly":
+        days = (int(policy["weekday"]) - now.weekday()) % 7
+        candidate += timedelta(days=days)
+        if candidate <= now:
+            candidate += timedelta(days=7)
+    elif candidate <= now:
+        candidate += timedelta(days=1)
+    return candidate
+
+def prune_candidates(tracked_oldest_first, keep_n, creating=1):
+    """Names to prune so at most keep_n tracked snapshots remain.
+
+    `tracked_oldest_first` must ONLY contain policy-created snapshot
+    names (from policy_snapshots) — manual snapshots are never in it.
+    """
+    excess = len(tracked_oldest_first) + creating - max(1, int(keep_n))
+    if excess <= 0:
+        return []
+    return list(tracked_oldest_first[:excess])
+
+def run_snapshot_policy(c, policy, user, dry_run=False, ip=""):
+    """Create policy snapshots and prune old policy-created ones.
+
+    Pruning safety: only names recorded in policy_snapshots for this
+    policy+VM are ever deleted. A snapshot a human created manually —
+    even with the same prefix — is never touched.
+    """
+    targets = resolve_targets(c, policy["target_type"],
+                              policy["target_value"], policy["vm_id"],
+                              policy["host_id"])
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    snap_name = f"{policy['name_prefix']}-{stamp}"
+    if not valid_snapshot_name(snap_name):
+        raise ApiError(400, "Policy name prefix produces an invalid "
+                            "snapshot name")
+    plan = []
+    for vm in targets:
+        tracked = [r["snapshot_name"] for r in c.execute(
+            "SELECT snapshot_name FROM policy_snapshots WHERE policy_id=? "
+            "AND vm_id=? AND status='active' ORDER BY created_at, id",
+            (policy["id"], vm["id"])).fetchall()]
+        plan.append({"vm_id": vm["id"], "vm_name": vm["name"],
+                     "host_id": vm["host_id"], "create": snap_name,
+                     "prune": prune_candidates(tracked, policy["keep_n"])})
+    if dry_run:
+        return {"ok": True, "dry_run": True, "policy_id": policy["id"],
+                "plan": plan,
+                "message": f"Dry run: would create {len(plan)} snapshot(s) "
+                           f"named {snap_name}, prune "
+                           f"{sum(len(p['prune']) for p in plan)} "
+                           "policy-created snapshot(s). Manual snapshots "
+                           "are never pruned."}
+    cur = c.execute(
+        "INSERT INTO policy_runs(policy_id,started_at,status,dry_run,"
+        "created_by) VALUES(?,?,'running',0,?)",
+        (policy["id"], now_iso(), user["username"]))
+    run_id = cur.lastrowid
+    c.commit()
+    details, ok = [], True
+    for item in plan:
+        vm = c.execute("SELECT * FROM vms WHERE id=?",
+                       (item["vm_id"],)).fetchone()
+        try:
+            execute_snapshot_op(c, user, vm, "create", snap_name, ip)
+        except ApiError as exc:
+            ok = False
+            details.append(f"{vm['name']}: create FAILED {exc.message} "
+                           "(nothing pruned)")
+            continue
+        c.execute(
+            "INSERT INTO policy_snapshots(policy_id,vm_id,snapshot_name,"
+            "created_at,status) VALUES(?,?,?,?,'active')",
+            (policy["id"], vm["id"], snap_name, now_iso()))
+        c.commit()
+        details.append(f"{vm['name']}: created {snap_name}")
+        for old_name in item["prune"]:
+            # Re-verify this exact name is policy-tracked before deleting.
+            tracked_row = c.execute(
+                "SELECT id FROM policy_snapshots WHERE policy_id=? AND "
+                "vm_id=? AND snapshot_name=? AND status='active'",
+                (policy["id"], vm["id"], old_name)).fetchone()
+            if not tracked_row:
+                details.append(f"{vm['name']}: skipped prune of "
+                               f"{old_name} (not policy-tracked)")
+                continue
+            try:
+                fresh = c.execute("SELECT * FROM vms WHERE id=?",
+                                  (vm["id"],)).fetchone()
+                execute_snapshot_op(c, user, fresh, "delete", old_name, ip)
+                c.execute("UPDATE policy_snapshots SET status='pruned',"
+                          "pruned_at=? WHERE id=?",
+                          (now_iso(), tracked_row["id"]))
+                c.commit()
+                details.append(f"{vm['name']}: pruned {old_name}")
+            except ApiError as exc:
+                ok = False
+                details.append(f"{vm['name']}: prune {old_name} FAILED "
+                               f"{exc.message}")
+    status = "success" if ok else "failed"
+    c.execute("UPDATE policy_runs SET finished_at=?,status=?,detail=? "
+              "WHERE id=?", (now_iso(), status, "; ".join(details)[:2000],
+                             run_id))
+    c.execute("UPDATE snapshot_policies SET last_run_at=?,next_run_at=? "
+              "WHERE id=?",
+              (now_iso(),
+               policy_next_run(policy).isoformat(timespec="seconds")
+               if policy["enabled"] else "", policy["id"]))
+    audit(c, user["username"], "policy.run", policy["name"],
+          f"{status} — " + "; ".join(details)[:500], ip)
+    c.commit()
+    return {"ok": ok, "dry_run": False, "run_id": run_id, "plan": plan,
+            "status": status, "detail": "; ".join(details),
+            "message": f"Snapshot policy {policy['name']}: {status}"}
+
+# ------------------------------------------------------------- scheduler
+_scheduler_lock = threading.Lock()
+
+def automation_tick(now_local=None):
+    """One scheduler pass: due schedules, due policies, alert evaluation.
+
+    Firing is claimed in the DB (last_fired_key) so overlapping ticks or
+    restarts cannot double-run the same minute.
+    """
+    if not _scheduler_lock.acquire(blocking=False):
+        return {"skipped": True}
+    try:
+        now_local = now_local or datetime.now()
+        minute_key = now_local.strftime("%Y-%m-%dT%H:%M")
+        system = {"username": "system", "role": "Super Admin"}
+        with connect() as c:
+            schedules = c.execute(
+                "SELECT * FROM schedules WHERE enabled=1").fetchall()
+            for sched in schedules:
+                try:
+                    due = cron_matches(sched["cron"], now_local)
+                except ApiError:
+                    due = False
+                if due and claim_schedule(c, sched["id"], minute_key):
+                    fresh = c.execute("SELECT * FROM schedules WHERE id=?",
+                                      (sched["id"],)).fetchone()
+                    run_schedule(c, fresh, system, trigger="scheduled")
+            policies = c.execute(
+                "SELECT * FROM snapshot_policies WHERE enabled=1").fetchall()
+            for policy in policies:
+                hh, mm = (int(policy["time_hhmm"][:2]),
+                          int(policy["time_hhmm"][3:5]))
+                due = (now_local.hour == hh and now_local.minute == mm
+                       and (policy["frequency"] == "daily"
+                            or now_local.weekday() == int(policy["weekday"])))
+                if due and claim_policy(c, policy["id"], minute_key):
+                    fresh = c.execute(
+                        "SELECT * FROM snapshot_policies WHERE id=?",
+                        (policy["id"],)).fetchone()
+                    run_snapshot_policy(c, fresh, system)
+            evaluate_alerts(c)
+        return {"ok": True}
+    finally:
+        _scheduler_lock.release()
+
+def automation_scheduler():
+    while True:
+        try:
+            time.sleep(20)
+            automation_tick()
+        except Exception:
+            pass  # scheduler must never take the app down
+
 # -------------------------------------------------------------------- HTTP
 def static_file(name):
     for base in (APP_DIR, Path("/app")):
@@ -2000,7 +3037,7 @@ class Handler(BaseHTTPRequestHandler):
             if vm["state"] not in ("running", "paused"):
                 return self.error(409, "VM is not running — start it first; "
                                        "VNC takes effect at power-on")
-            _row, cfg = require_host(c)
+            _row, cfg = require_host(c, vm_host_id(vm))
             vm_name, port = vm["name"], int(vm["vnc_port"])
             password = decrypt_secret(vm["vnc_password_enc"]) \
                 if vm["vnc_password_enc"] else ""
@@ -2132,7 +3169,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET" and ws_match:
                 self.console_ws(int(ws_match.group(1)), params)
                 return
-            body = self.read_json() if self.command in ("POST", "PATCH") else {}
+            body = self.read_json() if self.command in ("POST", "PATCH", "DELETE") else {}
             with connect() as c:
                 self.dispatch(c, path, params, body)
                 c.commit()
@@ -2228,7 +3265,194 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "folder": folder, "isos": isos})
         if path == "/api/host/refresh" and m == "POST":
             self.require_perm(c, "vms.view")
-            return self.send_json(200, refresh_host(c, user, self.client_ip()))
+            return self.send_json(200, refresh_host(
+                c, user, self.client_ip(),
+                host_id=body.get("host_id") or None))
+        # ---- multi-host (1.1.0)
+        if path == "/api/hosts" and m == "GET":
+            self.require_perm(c, "vms.view")
+            return self.send_json(200, {"hosts": public_hosts(c)})
+        if path == "/api/hosts" and m == "POST":
+            self.require_perm(c, "hosts.manage")
+            return self.api_host_create(c, user, body)
+        host_match = re.match(r"^/api/hosts/(\d+)(/.*)?$", path)
+        if host_match:
+            hid, rest = int(host_match.group(1)), host_match.group(2) or ""
+            if rest == "" and m == "PATCH":
+                self.require_perm(c, "hosts.manage")
+                return self.api_host_update(c, user, hid, body)
+            if rest == "" and m == "DELETE":
+                self.require_perm(c, "hosts.manage")
+                return self.api_host_delete(c, user, hid, body, params)
+            if rest == "/refresh" and m == "POST":
+                self.require_perm(c, "vms.view")
+                return self.send_json(200, refresh_host(
+                    c, user, self.client_ip(), host_id=hid))
+            if rest == "/test" and m == "POST":
+                self.require_perm(c, "hosts.manage")
+                return self.api_host_test(c, user, body, host_id=hid)
+            if rest == "/autostart/run" and m == "POST":
+                self.require_perm(c, "vms.operate")
+                return self.send_json(200, start_autostart_vms(
+                    c, user, hid, self.client_ip()))
+            if rest == "/isos" and m == "GET":
+                self.require_perm(c, "vms.view")
+                return self.api_host_isos(c, hid)
+            raise ApiError(404, "Not found")
+        if path == "/api/autostart" and m == "GET":
+            self.require_perm(c, "vms.view")
+            out = []
+            for h in list_hosts(c):
+                out.append({"host_id": h["id"],
+                            "host_name": h["name"] or h["address"],
+                            "autostart_on_boot": bool(h["autostart_on_boot"]),
+                            "vms": [public_vm(c, user, v) for v in
+                                    autostart_vms(c, h["id"])]})
+            return self.send_json(200, {"autostart": out})
+
+        # ---- schedules (1.1.0)
+        if path == "/api/schedules" and m == "GET":
+            self.require_perm(c, "vms.view")
+            rows = c.execute("SELECT * FROM schedules ORDER BY name "
+                             "COLLATE NOCASE").fetchall()
+            return self.send_json(200, {"schedules":
+                                        [schedule_public(r) for r in rows]})
+        if path == "/api/schedules" and m == "POST":
+            self.require_perm(c, "automation.manage")
+            return self.api_schedule_create(c, user, body)
+        if path == "/api/schedules/runs" and m == "GET":
+            self.require_perm(c, "vms.view")
+            rows = c.execute("SELECT * FROM schedule_runs ORDER BY id DESC "
+                             "LIMIT 100").fetchall()
+            return self.send_json(200, {"runs": [dict(r) for r in rows]})
+        sched_match = re.match(r"^/api/schedules/(\d+)(/run)?$", path)
+        if sched_match:
+            sid = int(sched_match.group(1))
+            if sched_match.group(2) and m == "POST":
+                self.require_perm(c, "automation.manage")
+                row = c.execute("SELECT * FROM schedules WHERE id=?",
+                                (sid,)).fetchone()
+                if not row:
+                    raise ApiError(404, "Schedule not found")
+                return self.send_json(200, run_schedule(
+                    c, row, user, trigger="manual", ip=self.client_ip()))
+            if m == "PATCH":
+                self.require_perm(c, "automation.manage")
+                return self.api_schedule_update(c, user, sid, body)
+            if m == "DELETE":
+                self.require_perm(c, "automation.manage")
+                row = c.execute("SELECT * FROM schedules WHERE id=?",
+                                (sid,)).fetchone()
+                c.execute("DELETE FROM schedules WHERE id=?", (sid,))
+                audit(c, user["username"], "schedule.delete",
+                      row["name"] if row else str(sid), "",
+                      self.client_ip())
+                c.commit()
+                return self.send_json(200, {"ok": True})
+
+        # ---- snapshot policies (1.1.0)
+        if path == "/api/snapshot-policies" and m == "GET":
+            self.require_perm(c, "vms.view")
+            rows = c.execute("SELECT * FROM snapshot_policies ORDER BY name "
+                             "COLLATE NOCASE").fetchall()
+            return self.send_json(200, {"policies":
+                                        [policy_public(r) for r in rows]})
+        if path == "/api/snapshot-policies" and m == "POST":
+            self.require_perm(c, "automation.manage")
+            return self.api_policy_create(c, user, body)
+        if path == "/api/snapshot-policies/runs" and m == "GET":
+            self.require_perm(c, "vms.view")
+            rows = c.execute("SELECT * FROM policy_runs ORDER BY id DESC "
+                             "LIMIT 100").fetchall()
+            return self.send_json(200, {"runs": [dict(r) for r in rows]})
+        pol_match = re.match(r"^/api/snapshot-policies/(\d+)(/(run|dry-run))?$",
+                             path)
+        if pol_match:
+            pid = int(pol_match.group(1))
+            if pol_match.group(2) and m == "POST":
+                self.require_perm(c, "automation.manage")
+                row = c.execute("SELECT * FROM snapshot_policies WHERE id=?",
+                                (pid,)).fetchone()
+                if not row:
+                    raise ApiError(404, "Snapshot policy not found")
+                dry = pol_match.group(3) == "dry-run" or bool(body.get("dry_run"))
+                return self.send_json(200, run_snapshot_policy(
+                    c, row, user, dry_run=dry, ip=self.client_ip()))
+            if m == "PATCH":
+                self.require_perm(c, "automation.manage")
+                return self.api_policy_update(c, user, pid, body)
+            if m == "DELETE":
+                self.require_perm(c, "automation.manage")
+                row = c.execute("SELECT * FROM snapshot_policies WHERE id=?",
+                                (pid,)).fetchone()
+                c.execute("DELETE FROM snapshot_policies WHERE id=?", (pid,))
+                audit(c, user["username"], "policy.delete",
+                      row["name"] if row else str(pid),
+                      "policy removed; its snapshots are left in place",
+                      self.client_ip())
+                c.commit()
+                return self.send_json(200, {"ok": True})
+
+        # ---- alerts (1.1.0)
+        if path == "/api/alerts" and m == "GET":
+            self.require_perm(c, "alerts.view")
+            evaluate_alerts(c)
+            status = params.get("status", "open")
+            if status == "all":
+                rows = c.execute("SELECT * FROM alerts ORDER BY id DESC "
+                                 "LIMIT 300").fetchall()
+            elif status == "open":
+                rows = c.execute(
+                    "SELECT * FROM alerts WHERE status IN "
+                    "('active','acked','snoozed') ORDER BY "
+                    "CASE severity WHEN 'critical' THEN 0 ELSE 1 END, "
+                    "id DESC LIMIT 300").fetchall()
+            else:
+                rows = c.execute("SELECT * FROM alerts WHERE status=? "
+                                 "ORDER BY id DESC LIMIT 300",
+                                 (status,)).fetchall()
+            return self.send_json(200, {
+                "alerts": [alert_public(r) for r in rows],
+                "settings": alert_settings(c)})
+        if path == "/api/alerts/settings" and m == "POST":
+            self.require_perm(c, "alerts.manage")
+            return self.api_alert_settings_save(c, user, body)
+        if path in ("/api/alerts/test-email", "/api/alerts/test-webhook") \
+                and m == "POST":
+            self.require_perm(c, "alerts.manage")
+            return self.api_alert_test(c, user, path.endswith("test-email"))
+        alert_match = re.match(r"^/api/alerts/(\d+)/(ack|snooze|resolve)$",
+                               path)
+        if alert_match and m == "POST":
+            self.require_perm(c, "alerts.view")
+            aid, verb = int(alert_match.group(1)), alert_match.group(2)
+            row = c.execute("SELECT * FROM alerts WHERE id=?",
+                            (aid,)).fetchone()
+            if not row:
+                raise ApiError(404, "Alert not found")
+            if verb == "ack":
+                c.execute("UPDATE alerts SET status='acked',acked_by=?,"
+                          "acked_at=? WHERE id=?",
+                          (user["username"], now_iso(), aid))
+            elif verb == "snooze":
+                hours = _int_range(body.get("hours", 4), 1, 720, "hours")
+                until = (datetime.now(timezone.utc)
+                         + timedelta(hours=hours)).isoformat(
+                             timespec="seconds")
+                c.execute("UPDATE alerts SET status='snoozed',"
+                          "snoozed_until=? WHERE id=?", (until, aid))
+            else:
+                c.execute("UPDATE alerts SET status='resolved',"
+                          "resolved_at=? WHERE id=?", (now_iso(), aid))
+            audit(c, user["username"], f"alert.{verb}", row["title"], "",
+                  self.client_ip())
+            c.commit()
+            fresh = c.execute("SELECT * FROM alerts WHERE id=?",
+                              (aid,)).fetchone()
+            return self.send_json(200, {"ok": True,
+                                        "alert": alert_public(fresh)})
+
+
         if path == "/api/vms" and m == "POST":
             self.require_perm(c, "vms.provision")
             return self.api_vm_create(c, user, body)
@@ -2430,8 +3654,11 @@ class Handler(BaseHTTPRequestHandler):
         approvals = [approval_public(r) for r in c.execute(
             "SELECT * FROM approvals WHERE status='pending' ORDER BY id DESC"
         ).fetchall()]
+        hosts = public_hosts(c)
+        primary = next((h for h in hosts if h["is_primary"]),
+                       hosts[0] if hosts else public_host(get_host(c)))
         return self.send_json(200, {
-            "host": public_host(get_host(c)), "counts": counts(c),
+            "host": primary, "hosts": hosts, "counts": counts(c),
             "vms": vms, "tasks": tasks, "audit": audit_rows,
             "approvals": approvals})
 
@@ -2448,7 +3675,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_host_save(self, c, user, body):
         self._validate_host_body(body)
-        row = get_host(c)
+        row = get_host(c, body.get("host_id") or None)
         address = str(body.get("address") or row["address"]).strip()
         ssh_user = str(body.get("ssh_user") or row["ssh_user"]).strip()
         if not address or not ssh_user:
@@ -2456,43 +3683,55 @@ class Handler(BaseHTTPRequestHandler):
         port = int(body.get("port") or row["port"] or 22)
         changed_target = (address != row["address"] or port != row["port"])
         clear_fp = changed_target or bool(body.get("accept_host_key"))
-        c.execute(
-            "UPDATE host_config SET address=?,port=?,ssh_user=?,auth_method=?,"
-            "password_enc=CASE WHEN ?<>'' THEN ? ELSE password_enc END,"
-            "key_enc=CASE WHEN ?<>'' THEN ? ELSE key_enc END,"
-            "key_pass_enc=CASE WHEN ?<>'' THEN ? ELSE key_pass_enc END,"
-            "vm_folder=?,iso_folder=?,vmrun_path=?,workstation_version=?,"
-            "host_key_fingerprint=CASE WHEN ? THEN '' ELSE host_key_fingerprint END,"
-            "state=CASE WHEN ? THEN 'unknown' ELSE state END,configured=1 "
-            "WHERE id=1",
-            (address, port, ssh_user,
-             body.get("auth_method") or row["auth_method"],
-             body.get("password") or "", encrypt_secret(body.get("password") or ""),
-             body.get("private_key") or "", encrypt_secret(body.get("private_key") or ""),
-             (body.get("key_passphrase") or body.get("passphrase")) or "",
-             encrypt_secret((body.get("key_passphrase") or body.get("passphrase")) or ""),
-             str(body.get("vm_folder") if body.get("vm_folder") is not None
-                 else row["vm_folder"]),
-             str(body.get("iso_folder") if body.get("iso_folder") is not None
-                 else row["iso_folder"]),
-             str(body.get("vmrun_path") if body.get("vmrun_path") is not None
-                 else row["vmrun_path"]),
-             str(body.get("workstation_version")
-                 if body.get("workstation_version") is not None
-                 else row["workstation_version"]),
-             1 if clear_fp else 0, 1 if changed_target else 0))
+        fields = {
+            "address": address, "port": port, "ssh_user": ssh_user,
+            "auth_method": body.get("auth_method") or row["auth_method"],
+            "vm_folder": str(body.get("vm_folder")
+                             if body.get("vm_folder") is not None
+                             else row["vm_folder"]),
+            "iso_folder": str(body.get("iso_folder")
+                              if body.get("iso_folder") is not None
+                              else row["iso_folder"]),
+            "vmrun_path": str(body.get("vmrun_path")
+                              if body.get("vmrun_path") is not None
+                              else row["vmrun_path"]),
+            "workstation_version": str(
+                body.get("workstation_version")
+                if body.get("workstation_version") is not None
+                else row["workstation_version"]),
+            "configured": 1,
+        }
+        if body.get("name"):
+            fields["name"] = str(body["name"]).strip()[:80]
+        if body.get("password"):
+            fields["password_enc"] = encrypt_secret(body["password"])
+        if body.get("private_key"):
+            fields["key_enc"] = encrypt_secret(body["private_key"])
+        passphrase = body.get("key_passphrase") or body.get("passphrase")
+        if passphrase:
+            fields["key_pass_enc"] = encrypt_secret(passphrase)
+        if clear_fp:
+            fields["host_key_fingerprint"] = ""
+        if changed_target:
+            fields["state"] = "unknown"
+        if body.get("autostart_on_boot") is not None:
+            fields["autostart_on_boot"] = \
+                1 if body["autostart_on_boot"] else 0
+        update_host_fields(c, row["id"], fields)
         audit(c, user["username"], "host.save", address,
               f"ssh_user={ssh_user} auth={body.get('auth_method') or row['auth_method']} "
               f"vm_folder={body.get('vm_folder') or row['vm_folder']}"
               + (" (host key re-trust accepted)" if body.get("accept_host_key") else ""),
               self.client_ip())
         c.commit()
-        return self.send_json(200, {"ok": True, "host": public_host(get_host(c)),
-                                    "message": "Host settings saved"})
+        return self.send_json(200, {"ok": True,
+            "host": public_host(get_host(c, row["id"])),
+            "hosts": public_hosts(c),
+            "message": "Host settings saved"})
 
-    def api_host_test(self, c, user, body):
+    def api_host_test(self, c, user, body, host_id=None):
         self._validate_host_body(body, partial=True)
-        row = get_host(c)
+        row = get_host(c, host_id or body.get("host_id") or None)
         cfg = host_cfg(row, body)
         result = {"ok": False, "message": "", "hostname": "",
                   "vmrun_path": "", "workstation_version": cfg["workstation_version"],
@@ -2510,8 +3749,8 @@ class Handler(BaseHTTPRequestHandler):
             same_target = (cfg["address"] == row["address"]
                            and int(cfg["port"]) == int(row["port"]))
             if fingerprint and not stored and same_target:
-                c.execute("UPDATE host_config SET host_key_fingerprint=? WHERE id=1",
-                          (fingerprint,))
+                update_host_fields(c, row["id"],
+                                   {"host_key_fingerprint": fingerprint})
                 c.commit()
             _rc, out, _e = ssh_exec(client, "hostname")
             result["hostname"] = out.strip().splitlines()[0] if out.strip() else ""
@@ -2564,11 +3803,13 @@ class Handler(BaseHTTPRequestHandler):
             if same_target:
                 try:
                     persist_host_stats(
-                        c, collect_host_stats(client, cfg["vm_folder"]), vmrun)
+                        c, collect_host_stats(client, cfg["vm_folder"]),
+                        vmrun, row["id"])
                 except Exception:
-                    c.execute("UPDATE host_config SET state='connected',"
-                              "last_seen=?,last_error='' WHERE id=1",
-                              (now_iso(),))
+                    update_host_fields(c, row["id"],
+                                       {"state": "connected",
+                                        "last_seen": now_iso(),
+                                        "last_error": ""})
             audit(c, user["username"], "host.test", cfg["address"],
                   result["message"], self.client_ip())
             c.commit()
@@ -2576,8 +3817,9 @@ class Handler(BaseHTTPRequestHandler):
         except SSHError as exc:
             result["message"] = str(exc)
             if cfg["address"] == row["address"]:
-                c.execute("UPDATE host_config SET state='disconnected',"
-                          "last_error=? WHERE id=1", (str(exc)[:500],))
+                update_host_fields(c, row["id"],
+                                   {"state": "disconnected",
+                                    "last_error": str(exc)[:500]})
             audit(c, user["username"], "host.test", cfg["address"],
                   f"failed: {exc}", self.client_ip())
             c.commit()
@@ -2623,7 +3865,8 @@ class Handler(BaseHTTPRequestHandler):
                 tags = [t.strip() for t in tags.split(",") if t.strip()]
             c.execute(
                 "UPDATE vms SET folder=?,tags=?,owner=?,critical=?,template=?,"
-                "notes=?,health=? WHERE id=?",
+                "notes=?,health=?,autostart=?,boot_order=?,boot_delay_s=? "
+                "WHERE id=?",
                 (str(body.get("folder", vm["folder"])),
                  json.dumps([str(t) for t in tags]),
                  str(body.get("owner", vm["owner"])),
@@ -2632,6 +3875,11 @@ class Handler(BaseHTTPRequestHandler):
                  str(body.get("notes", vm["notes"])),
                  health_for(vm["state"],
                             body.get("critical", vm["critical"]), vm["missing"]),
+                 1 if body.get("autostart", vm["autostart"]) else 0,
+                 _int_range(body.get("boot_order", vm["boot_order"]),
+                            0, 999, "boot_order"),
+                 _int_range(body.get("boot_delay_s", vm["boot_delay_s"]),
+                            0, 300, "boot_delay_s"),
                  vm_id))
             audit(c, user["username"], "vm.update", vm["name"],
                   "metadata updated", self.client_ip())
@@ -2851,13 +4099,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _edit_vmx(self, c, user, vm, updates, audit_action, detail):
         """Backup + SFTP-edit .vmx keys; returns backup path."""
-        row, cfg = require_host(c)
+        row, cfg = require_host(c, vm_host_id(vm))
         check_vmx_path(cfg, vm["vmx_path"])
         c.commit()
         client = None
         try:
             client, fingerprint = ssh_connect(cfg)
-            note_fingerprint(c, cfg, fingerprint)
+            note_fingerprint(c, cfg, fingerprint, cfg.get('host_id'))
             backup = backup_vmx(client, vm["vmx_path"])
             text = sftp_read(client, vm["vmx_path"])
             sftp_write(client, vm["vmx_path"], set_vmx_keys(text, updates))
@@ -3001,11 +4249,11 @@ class Handler(BaseHTTPRequestHandler):
         guest_os = str(body.get("guest_os") or "ubuntu-64")
         if not re.match(r"^[A-Za-z0-9._-]{1,64}$", guest_os):
             raise ApiError(400, "Invalid guest_os")
-        row, cfg = require_host(c)
+        row, cfg = require_host(c, body.get("host_id") or None)
         dest_dir = posixpath.join(cfg["vm_folder"], name)
         dest_vmx = posixpath.join(dest_dir, name + ".vmx")
-        if c.execute("SELECT id FROM vms WHERE vmx_path=?",
-                     (dest_vmx,)).fetchone():
+        if c.execute("SELECT id FROM vms WHERE host_id=? AND vmx_path=?",
+                     (row["id"], dest_vmx)).fetchone():
             raise ApiError(409, f"A VM already exists at {dest_vmx}")
         vnc_enabled = bool(body.get("vnc_enabled") or body.get("enable_vnc"))
         vnc_port = allocate_vnc_port(c) if vnc_enabled else None
@@ -3017,7 +4265,7 @@ class Handler(BaseHTTPRequestHandler):
         client = None
         try:
             client, fingerprint = ssh_connect(cfg)
-            note_fingerprint(c, cfg, fingerprint)
+            note_fingerprint(c, cfg, fingerprint, cfg.get('host_id'))
             rc, _o, _e = ssh_exec(client, f"test -e {shlex.quote(dest_dir)}")
             if rc == 0:
                 raise SSHError(f"Destination already exists on host: {dest_dir}")
@@ -3053,11 +4301,12 @@ class Handler(BaseHTTPRequestHandler):
             sftp_write(client, dest_vmx, vmx_text)
             display_network = f"custom ({vmnet})" if network == "custom" else network
             cur = c.execute(
-                "INSERT INTO vms(vmx_path,name,guest_os,state,vcpus,ram_mb,"
-                "disk_gb,network,firmware,folder,tags,health,vnc_enabled,"
-                "vnc_port,vnc_password_enc,last_seen) "
-                "VALUES(?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?)",
-                (dest_vmx, name, guest_os, vcpus, ram_mb, float(disk_gb),
+                "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,vcpus,"
+                "ram_mb,disk_gb,network,firmware,folder,tags,health,"
+                "vnc_enabled,vnc_port,vnc_password_enc,last_seen) "
+                "VALUES(?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?)",
+                (row["id"], dest_vmx, name, guest_os, vcpus, ram_mb,
+                 float(disk_gb),
                  display_network, firmware, str(body.get("folder") or ""),
                  json.dumps([str(t) for t in tags]), "ok",
                  1 if vnc_enabled else 0, vnc_port,
@@ -3095,6 +4344,379 @@ class Handler(BaseHTTPRequestHandler):
                     client.close()
                 except Exception:
                     pass
+
+    # ------------------------------------------------- multi-host APIs
+    def api_host_isos(self, c, host_id):
+        row = get_host(c, host_id)
+        cfg = host_cfg(row)
+        folder = cfg.get("iso_folder") or cfg.get("vm_folder") or ""
+        if not row["configured"]:
+            return self.send_json(200, {"ok": False, "isos": [],
+                "folder": folder,
+                "message": "Host not configured yet; ISO listing needs SSH"})
+        client, _fp = ssh_connect(cfg)
+        try:
+            cmd = ("find " + shlex.quote(folder) +
+                   " -maxdepth 2 -type f -iname '*.iso' -printf '%s\\t%p\\n' 2>/dev/null | head -200")
+            _rc, out, _err = ssh_exec(client, cmd, timeout=30)
+        finally:
+            client.close()
+        isos = []
+        for line in out.splitlines():
+            parts = line.split("\t", 1)
+            if len(parts) == 2 and parts[1].lower().endswith(".iso"):
+                isos.append({"path": parts[1],
+                             "name": posixpath.basename(parts[1]),
+                             "size_bytes": int(parts[0])
+                             if parts[0].isdigit() else 0})
+        isos.sort(key=lambda x: x["name"].lower())
+        return self.send_json(200, {"ok": True, "folder": folder,
+                                    "isos": isos})
+
+    def _host_fields_from_body(self, c, user, body, existing=None):
+        self._validate_host_body(body)
+        base = dict(existing) if existing else {}
+        def pick(key, default=""):
+            v = body.get(key)
+            return base.get(key, default) if v is None else v
+        address = str(pick("address")).strip()
+        ssh_user = str(pick("ssh_user")).strip()
+        if not address or not ssh_user:
+            raise ApiError(400, "Host address and SSH user are required")
+        fields = {
+            "name": str(pick("name") or address).strip()[:80],
+            "address": address,
+            "port": int(body.get("port") or base.get("port") or 22),
+            "ssh_user": ssh_user,
+            "auth_method": body.get("auth_method")
+                           or base.get("auth_method") or "password",
+            "vm_folder": str(pick("vm_folder")),
+            "iso_folder": str(pick("iso_folder")),
+            "vmrun_path": str(pick("vmrun_path")),
+            "workstation_version": str(pick("workstation_version")),
+            "configured": 1,
+        }
+        if body.get("password"):
+            fields["password_enc"] = encrypt_secret(body["password"])
+        if body.get("private_key"):
+            fields["key_enc"] = encrypt_secret(body["private_key"])
+        passphrase = body.get("key_passphrase") or body.get("passphrase")
+        if passphrase:
+            fields["key_pass_enc"] = encrypt_secret(passphrase)
+        if existing:
+            changed_target = (address != base["address"]
+                              or fields["port"] != base["port"])
+            if changed_target or body.get("accept_host_key"):
+                fields["host_key_fingerprint"] = ""
+            if changed_target:
+                fields["state"] = "unknown"
+        if body.get("autostart_on_boot") is not None:
+            fields["autostart_on_boot"] = \
+                1 if body["autostart_on_boot"] else 0
+        return fields
+
+    def api_host_create(self, c, user, body):
+        fields = self._host_fields_from_body(c, user, body)
+        fields["created_at"] = now_iso()
+        cols = ",".join(fields)
+        marks = ",".join("?" * len(fields))
+        cur = c.execute(f"INSERT INTO hosts({cols}) VALUES({marks})",
+                        tuple(fields.values()))
+        if body.get("is_primary"):
+            c.execute("UPDATE hosts SET is_primary=0")
+            c.execute("UPDATE hosts SET is_primary=1 WHERE id=?",
+                      (cur.lastrowid,))
+        audit(c, user["username"], "host.create", fields["address"],
+              f"name={fields['name']} ssh_user={fields['ssh_user']} "
+              f"auth={fields['auth_method']}", self.client_ip())
+        c.commit()
+        return self.send_json(200, {"ok": True,
+            "host": public_host(get_host(c, cur.lastrowid)),
+            "hosts": public_hosts(c),
+            "message": f"Host {fields['name']} added"})
+
+    def api_host_update(self, c, user, host_id, body):
+        row = get_host(c, host_id)
+        fields = self._host_fields_from_body(c, user, body, existing=row)
+        update_host_fields(c, host_id, fields)
+        if body.get("is_primary"):
+            c.execute("UPDATE hosts SET is_primary=0")
+            c.execute("UPDATE hosts SET is_primary=1 WHERE id=?",
+                      (host_id,))
+        audit(c, user["username"], "host.update", fields["address"],
+              f"name={fields['name']} autostart_on_boot="
+              f"{fields.get('autostart_on_boot', row['autostart_on_boot'])}",
+              self.client_ip())
+        c.commit()
+        return self.send_json(200, {"ok": True,
+            "host": public_host(get_host(c, host_id)),
+            "hosts": public_hosts(c), "message": "Host saved"})
+
+    def api_host_delete(self, c, user, host_id, body, params):
+        row = get_host(c, host_id)
+        if c.execute("SELECT COUNT(*) FROM hosts").fetchone()[0] <= 1:
+            raise ApiError(409, "Cannot remove the only host")
+        vm_count = c.execute("SELECT COUNT(*) FROM vms WHERE host_id=?",
+                             (host_id,)).fetchone()[0]
+        cascade = bool((body or {}).get("cascade")
+                       or params.get("cascade") in ("1", "true"))
+        if vm_count and not cascade:
+            raise ApiError(409,
+                f"Host has {vm_count} VM record(s). Removing it would "
+                "delete MosVM's metadata for them (VM files on the host "
+                "are never touched). Re-send with cascade=true to confirm.")
+        if vm_count:
+            c.execute("DELETE FROM vm_permissions WHERE vm_id IN "
+                      "(SELECT id FROM vms WHERE host_id=?)", (host_id,))
+            c.execute("DELETE FROM vms WHERE host_id=?", (host_id,))
+        was_primary = bool(row["is_primary"])
+        c.execute("DELETE FROM hosts WHERE id=?", (host_id,))
+        if was_primary:
+            nxt = c.execute("SELECT id FROM hosts ORDER BY id LIMIT 1"
+                            ).fetchone()
+            if nxt:
+                c.execute("UPDATE hosts SET is_primary=1 WHERE id=?",
+                          (nxt[0],))
+        audit(c, user["username"], "host.delete", row["address"],
+              f"name={row['name']} vm_metadata_removed={vm_count} "
+              "(host files untouched)", self.client_ip())
+        c.commit()
+        return self.send_json(200, {"ok": True, "hosts": public_hosts(c),
+            "message": f"Host {row['name'] or row['address']} removed"
+                       + (f" with {vm_count} VM record(s)" if vm_count
+                          else "")})
+
+    # -------------------------------------------------- schedule APIs
+    def _schedule_fields(self, body, existing=None):
+        base = dict(existing) if existing else {}
+        def pick(key, default=None):
+            v = body.get(key)
+            return base.get(key, default) if v is None else v
+        name = str(pick("name", "") or "").strip()
+        if not name:
+            raise ApiError(400, "Schedule name is required")
+        action = str(pick("action", "start"))
+        if action not in SCHEDULE_ACTIONS:
+            raise ApiError(400, "action must be one of "
+                                + ", ".join(SCHEDULE_ACTIONS))
+        target_type = str(pick("target_type", "vm"))
+        if target_type not in ("vm", "folder", "tag"):
+            raise ApiError(400, "target_type must be vm, folder or tag")
+        vm_id = pick("vm_id")
+        target_value = str(pick("target_value", "") or "")
+        if target_type == "vm" and not vm_id:
+            raise ApiError(400, "vm_id is required for a VM target")
+        if target_type in ("folder", "tag") and not target_value:
+            raise ApiError(400, f"target_value is required for a "
+                                f"{target_type} target")
+        preset = str(pick("preset", "") or "")
+        cron = str(pick("cron", "") or "").strip()
+        if preset and preset != "custom":
+            cron = cron_from_preset(preset, pick("time", "02:00"),
+                                    pick("weekday", 0))
+        if not cron:
+            raise ApiError(400, "Provide a cron expression or a preset")
+        parse_cron(cron)  # validate
+        prefix = str(pick("snapshot_prefix", "scheduled") or "scheduled")
+        if not valid_snapshot_name(prefix):
+            raise ApiError(400, "Invalid snapshot prefix")
+        enabled = pick("enabled", 1)
+        return {"name": name[:80], "action": action,
+                "target_type": target_type, "target_value": target_value,
+                "vm_id": int(vm_id) if vm_id else None,
+                "host_id": int(pick("host_id")) if pick("host_id") else None,
+                "cron": cron, "preset": preset,
+                "enabled": 1 if enabled else 0,
+                "require_approval": 1 if pick("require_approval") else 0,
+                "snapshot_prefix": prefix,
+                "next_run_at": cron_next_run(cron).isoformat(
+                    timespec="seconds") if enabled else ""}
+
+    def api_schedule_create(self, c, user, body):
+        fields = self._schedule_fields(body)
+        fields["created_by"] = user["username"]
+        fields["created_at"] = now_iso()
+        cols = ",".join(fields)
+        cur = c.execute(
+            f"INSERT INTO schedules({cols}) VALUES"
+            f"({','.join('?' * len(fields))})", tuple(fields.values()))
+        audit(c, user["username"], "schedule.create", fields["name"],
+              f"{fields['action']} {fields['target_type']}="
+              f"{fields['target_value'] or fields['vm_id']} "
+              f"cron={fields['cron']} enabled={fields['enabled']}",
+              self.client_ip())
+        c.commit()
+        row = c.execute("SELECT * FROM schedules WHERE id=?",
+                        (cur.lastrowid,)).fetchone()
+        return self.send_json(200, {"ok": True,
+                                    "schedule": schedule_public(row)})
+
+    def api_schedule_update(self, c, user, schedule_id, body):
+        row = c.execute("SELECT * FROM schedules WHERE id=?",
+                        (schedule_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "Schedule not found")
+        fields = self._schedule_fields(body, existing=row)
+        sets = ",".join(f"{k}=?" for k in fields)
+        c.execute(f"UPDATE schedules SET {sets} WHERE id=?",
+                  (*fields.values(), schedule_id))
+        audit(c, user["username"], "schedule.update", fields["name"],
+              f"enabled={fields['enabled']} cron={fields['cron']}",
+              self.client_ip())
+        c.commit()
+        fresh = c.execute("SELECT * FROM schedules WHERE id=?",
+                          (schedule_id,)).fetchone()
+        return self.send_json(200, {"ok": True,
+                                    "schedule": schedule_public(fresh)})
+
+    # ---------------------------------------------------- policy APIs
+    def _policy_fields(self, body, existing=None):
+        base = dict(existing) if existing else {}
+        def pick(key, default=None):
+            v = body.get(key)
+            return base.get(key, default) if v is None else v
+        name = str(pick("name", "") or "").strip()
+        if not name:
+            raise ApiError(400, "Policy name is required")
+        target_type = str(pick("target_type", "vm"))
+        if target_type not in ("vm", "folder", "tag"):
+            raise ApiError(400, "target_type must be vm, folder or tag")
+        vm_id = pick("vm_id")
+        target_value = str(pick("target_value", "") or "")
+        if target_type == "vm" and not vm_id:
+            raise ApiError(400, "vm_id is required for a VM target")
+        if target_type in ("folder", "tag") and not target_value:
+            raise ApiError(400, f"target_value is required for a "
+                                f"{target_type} target")
+        frequency = str(pick("frequency", "daily"))
+        if frequency not in ("daily", "weekly"):
+            raise ApiError(400, "frequency must be daily or weekly")
+        time_hhmm = str(pick("time_hhmm", None) or pick("time", "02:00"))
+        if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", time_hhmm):
+            raise ApiError(400, "time must be HH:MM")
+        prefix = str(pick("name_prefix", "auto") or "auto")
+        if not valid_snapshot_name(prefix):
+            raise ApiError(400, "Invalid snapshot name prefix")
+        enabled = pick("enabled", 1)
+        fields = {"name": name[:80], "target_type": target_type,
+                  "target_value": target_value,
+                  "vm_id": int(vm_id) if vm_id else None,
+                  "host_id": int(pick("host_id"))
+                             if pick("host_id") else None,
+                  "frequency": frequency, "time_hhmm": time_hhmm,
+                  "weekday": _int_range(pick("weekday", 0), 0, 6,
+                                        "weekday"),
+                  "keep_n": _int_range(pick("keep_n", 7), 1, 365, "keep_n"),
+                  "name_prefix": prefix,
+                  "enabled": 1 if enabled else 0}
+        fields["next_run_at"] = policy_next_run(fields).isoformat(
+            timespec="seconds") if enabled else ""
+        return fields
+
+    def api_policy_create(self, c, user, body):
+        fields = self._policy_fields(body)
+        fields["created_by"] = user["username"]
+        fields["created_at"] = now_iso()
+        cols = ",".join(fields)
+        cur = c.execute(
+            f"INSERT INTO snapshot_policies({cols}) VALUES"
+            f"({','.join('?' * len(fields))})", tuple(fields.values()))
+        audit(c, user["username"], "policy.create", fields["name"],
+              f"{fields['frequency']} {fields['time_hhmm']} keep "
+              f"{fields['keep_n']} prefix={fields['name_prefix']} "
+              f"enabled={fields['enabled']}", self.client_ip())
+        c.commit()
+        row = c.execute("SELECT * FROM snapshot_policies WHERE id=?",
+                        (cur.lastrowid,)).fetchone()
+        return self.send_json(200, {"ok": True,
+                                    "policy": policy_public(row)})
+
+    def api_policy_update(self, c, user, policy_id, body):
+        row = c.execute("SELECT * FROM snapshot_policies WHERE id=?",
+                        (policy_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "Snapshot policy not found")
+        fields = self._policy_fields(body, existing=row)
+        sets = ",".join(f"{k}=?" for k in fields)
+        c.execute(f"UPDATE snapshot_policies SET {sets} WHERE id=?",
+                  (*fields.values(), policy_id))
+        audit(c, user["username"], "policy.update", fields["name"],
+              f"enabled={fields['enabled']} keep={fields['keep_n']}",
+              self.client_ip())
+        c.commit()
+        fresh = c.execute("SELECT * FROM snapshot_policies WHERE id=?",
+                          (policy_id,)).fetchone()
+        return self.send_json(200, {"ok": True,
+                                    "policy": policy_public(fresh)})
+
+    # ----------------------------------------------------- alert APIs
+    def api_alert_settings_save(self, c, user, body):
+        numeric = {"alert_cpu_warn": (0, 100), "alert_cpu_crit": (0, 100),
+                   "alert_mem_warn": (0, 100), "alert_mem_crit": (0, 100),
+                   "alert_disk_warn": (0, 100), "alert_disk_crit": (0, 100),
+                   "alert_cooldown_min": (0, 10080), "smtp_port": (1, 65535)}
+        for key, (lo, hi) in numeric.items():
+            short = key.replace("alert_", "")
+            if body.get(short) is not None:
+                set_setting(c, key, str(_int_range(body[short], lo, hi,
+                                                   short)))
+            elif body.get(key) is not None:
+                set_setting(c, key, str(_int_range(body[key], lo, hi, key)))
+        for key in ("smtp_host", "smtp_user", "smtp_from", "smtp_to",
+                    "webhook_url"):
+            if body.get(key) is not None:
+                value = str(body[key]).strip()
+                if key == "webhook_url" and value and not \
+                        value.startswith(("http://", "https://")):
+                    raise ApiError(400, "webhook_url must start with "
+                                        "http:// or https://")
+                set_setting(c, key, value)
+        for key in ("smtp_enabled", "smtp_tls", "webhook_enabled"):
+            if body.get(key) is not None:
+                set_setting(c, key, "1" if body[key] else "0")
+        if body.get("smtp_password"):
+            set_setting(c, "smtp_password_enc",
+                        encrypt_secret(str(body["smtp_password"])))
+        if body.get("webhook_auth"):
+            set_setting(c, "webhook_auth_enc",
+                        encrypt_secret(str(body["webhook_auth"])))
+        audit(c, user["username"], "alerts.settings", "",
+              "thresholds/channels updated (secrets not logged)",
+              self.client_ip())
+        c.commit()
+        evaluate_alerts(c)
+        return self.send_json(200, {"ok": True,
+                                    "settings": alert_settings(c),
+                                    "message": "Alert settings saved"})
+
+    def api_alert_test(self, c, user, email=True):
+        cfg = alert_settings(c)
+        fake = {"id": 0, "alert_key": "test", "severity": "info",
+                "category": "test", "title": "MosVM test alert",
+                "detail": "This is a test from MosVM alert settings.",
+                "host_id": None, "vm_id": None, "status": "active",
+                "first_seen": now_iso(), "last_seen": now_iso(),
+                "occurrence_count": 1}
+        try:
+            if email:
+                if not cfg["smtp_host"] or not cfg["smtp_to"]:
+                    raise ApiError(400, "Configure SMTP host and recipient "
+                                        "first")
+                send_alert_email(c, fake)
+            else:
+                if not cfg["webhook_url"]:
+                    raise ApiError(400, "Configure a webhook URL first")
+                send_alert_webhook(c, fake)
+        except ApiError:
+            raise
+        except Exception as exc:
+            raise ApiError(502, f"Test {'email' if email else 'webhook'} "
+                                f"failed: {exc}")
+        audit(c, user["username"], "alerts.test", "email" if email
+              else "webhook", "test notification sent", self.client_ip())
+        c.commit()
+        return self.send_json(200, {"ok": True,
+            "message": f"Test {'email' if email else 'webhook'} sent"})
 
     # ------------------------------------------------------------ user APIs
     def api_user_create(self, c, user, body):
@@ -3221,6 +4843,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = execute_snapshot_op(c, user, vm, "delete",
                                              payload.get("snapshot", ""),
                                              self.client_ip())
+            elif row["kind"] == "schedule_action":
+                result = execute_vm_action(c, user, vm,
+                                           payload.get("action", ""),
+                                           self.client_ip())
             else:
                 raise ApiError(400, f"Unknown approval kind: {row['kind']}")
             task_id = result.get("task_id")
@@ -3277,14 +4903,16 @@ class Handler(BaseHTTPRequestHandler):
         audit_rows = [audit_public(r) for r in c.execute(
             "SELECT * FROM audit ORDER BY id DESC LIMIT 2000").fetchall()]
         return build_report(template, vms=vms, host=public_host(get_host(c)),
-                            audit=audit_rows, filters=filters or {})
+                            audit=audit_rows, filters=filters or {},
+                            hosts=public_hosts(c))
 
     def api_report_export(self, c, user, params):
         template = params.get("template", "inventory")
         fmt = params.get("format", "csv")
         if fmt not in ("csv", "pdf"):
             raise ApiError(400, "format must be csv or pdf")
-        filters = {k: params[k] for k in ("state", "folder", "tag", "owner", "q")
+        filters = {k: params[k] for k in ("state", "folder", "tag", "owner",
+                                          "q", "host_id")
                    if params.get(k)}
         report = self.make_report(c, user, template, filters)
         audit(c, user["username"], "report.export", template,
@@ -3388,7 +5016,8 @@ def report_scheduler():
                     report = build_report(
                         d["template"], vms=vms, host=public_host(get_host(c)),
                         audit=audit_rows,
-                        filters=json.loads(d["filters_json"] or "{}"))
+                        filters=json.loads(d["filters_json"] or "{}"),
+                        hosts=public_hosts(c))
                     c.execute(
                         "INSERT INTO report_runs(definition_id,template,status,"
                         "rows,created_by,created_at) VALUES(?,?,'success',?,"
@@ -3438,6 +5067,12 @@ def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
     threading.Thread(target=report_scheduler, daemon=True).start()
+    threading.Thread(target=automation_scheduler, daemon=True).start()
+    try:
+        with connect() as _c:
+            evaluate_alerts(_c)
+    except Exception:
+        pass
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"MosVM {VERSION} listening on http://{HOST}:{PORT}", flush=True)
     if HTTPS_PORT:

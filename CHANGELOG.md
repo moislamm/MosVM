@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.1.0 — 2026-12-15
+
+- **Multi-host**: `hosts` table migrated losslessly from the single
+  `host_config` (kept as a compat mirror for host 1); VMs are scoped by
+  `host_id` (existing VMs -> host 1, composite unique on
+  `(host_id, vmx_path)`). Host switcher + All-hosts fleet view, per-host
+  refresh/stats/folders, admin-only host add/edit/remove (password or
+  key, encrypted; removal refuses while VM records exist unless cascade
+  is confirmed, and never touches files on the host). Reports cover all
+  hosts with a host filter.
+- **Autostart & schedules**: per-VM autostart flag, boot order and delay;
+  Start autostart VMs per host; optional host-boot detection (uptime
+  reset / offline-to-online) — OFF by default per host. Cron schedules
+  (5-field expressions + presets) for power on/off/restart/hard-off and
+  snapshots per VM, folder or tag, with enable/disable, next-run, run
+  history and optional approval for destructive actions. In-container
+  scheduler with DB-claimed firings (no double-run).
+- **Snapshot policies**: daily/weekly per VM, folder or tag, keep-N
+  retention and name prefix. Auto-prune only ever deletes snapshots the
+  same policy created and recorded in the DB — manual snapshots are
+  never pruned. Dry-run preview, run history and audit. No policies by
+  default.
+- **Health alerts**: host CPU/RAM/disk thresholds (disk warn 90% / crit
+  95%), host unreachable, repeated refresh failures, missing VMs and
+  unexpected VM stops. In-app alerts centre with dedupe/cooldown,
+  ack/snooze and history; SMTP email and generic webhook settings —
+  nothing is sent externally until a channel is configured and enabled.
+- New permissions: `hosts.manage`, `automation.manage` (admins),
+  `alerts.view` (operators+), `alerts.manage` (admins).
+- Safety defaults after upgrade: no schedules, no policies, no autostart
+  VMs, host-boot autostart off, no alert channels configured.
+
 ## 1.0.2 — 2026-12-15
 
 - Fix console disconnect with no explanation: enabling VNC on a running
