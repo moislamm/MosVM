@@ -203,6 +203,13 @@ padding:8px 16px;font-weight:750;font-size:12.5px}
 pre.output{background:#020617;color:#a7f3d0;border:1px solid var(--line);border-radius:12px;
 padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.55;
 white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
+.vmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.vmtile{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--mosnic-surface-muted);cursor:pointer}
+.vmtile:hover{border-color:var(--accent)}.vmtile.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.thumbwrap{position:relative;border-radius:8px;overflow:hidden;background:#1e293b;aspect-ratio:16/9}
+.vmthumb{width:100%;height:100%;object-fit:cover;display:block}
+.thumbnote{position:absolute;left:0;right:0;bottom:0;background:rgba(2,6,23,.78);color:#e2e8f0;
+font-size:11px;padding:4px 8px;line-height:1.4}
 @media(max-width:1240px){.b1,.b1.noinsp{grid-template-columns:220px minmax(0,1fr)}
 .insp{grid-column:2;border-left:0;border-top:1px solid var(--line);position:static;max-height:none}}
 @media(max-width:860px){.b1,.b1.noinsp{grid-template-columns:minmax(0,1fr)}
@@ -236,7 +243,7 @@ let savedSort={};try{savedSort=JSON.parse(localStorage.getItem('mosvm-sort')||'{
 const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:null,
  tab:'summary',checked:new Set(),views:[],columns:Object.fromEntries(
  COLUMNS.map(([k])=>[k,savedCols[k]!==false])),
- filters:{q:'',state:'',folder:'',owner:'',health:'',tag:''},
+ filters:{q:'',state:'',folder:'',owner:'',health:'',tag:'',templateOnly:false},
  bottomTab:'tasks',bottomQ:'',bottomCollapsed:false,menuFor:null,colMenu:false,
  provMode:'clone',provSource:'',hostAuth:{},hostTest:{},approvalsStatus:'pending',
  tasksStatus:'',tasksQ:'',auditQ:'',auditAction:'',auditUser:'',auditRows:null,
@@ -246,7 +253,10 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null};
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,
+ vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
+ thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
+ networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null};
 
 function can(p){const perms=S.user?.permissions||[];
  return perms.includes(p)||perms.includes('*');}
@@ -439,7 +449,10 @@ function vmMenuItems(v){const running=String(v.state).toLowerCase()==='running';
   :item('start','Start')+item('unpause','Unpause');}
  items+=`<hr><button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary" role="menuitem">Edit metadata</button>
   <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary" role="menuitem">Hardware</button>
+  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="network" role="menuitem">Network (NICs)</button>
+  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="guest" role="menuitem">Guest operations</button>
   <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="snapshots" role="menuitem">Snapshots</button>`;
+ if(v.template&&can('vms.provision'))items+=`<button data-act="tpl-deploy-pick" data-id="${esc(v.id)}" role="menuitem">Deploy from template…</button>`;
  if(can('vms.provision'))items+=item('clone','Clone…');
  if(vmCan(v,'delete'))items+='<hr>'+item('delete','Delete…','danger');
  if(!vmCan(v,'operate')&&!vmCan(v,'delete')&&!can('vms.provision'))
@@ -514,7 +527,15 @@ async function enterApp(){renderShell();
  loadViews();
  clearInterval(S.refreshTimer);
  S.refreshTimer=setInterval(()=>{if(!S.modalOpen&&S.user)
-  refreshOverview(false).catch(()=>{});},30000);}
+  refreshOverview(false).catch(()=>{});},30000);
+ clearInterval(S.thumbTimer);
+ S.thumbTimer=setInterval(()=>{if(!S.user||S.page!=='vms'||
+   S.vmViewMode!=='grid'||S.modalOpen||portalOpen())return;
+  S.thumbBust=Date.now();
+  $$('.vmthumb').forEach(img=>{const v=vmById(img.dataset.thumbId);
+   if(v&&['running','paused'].includes(String(v.state).toLowerCase()))
+    img.src=thumbUrl(v);});
+ },Math.max(10,S.overview?.settings?.thumb_refresh_s||60)*1000);}
 
 async function refreshOverview(force){const d=await api('/api/overview');
  S.overview=d;
@@ -533,6 +554,7 @@ async function loadViews(){try{S.views=asList(await api('/api/views'),'views');
 
 /* ---------- shell ---------- */
 const PAGES=[['vms','Virtual Machines'],['hosts','Hosts'],['provision','Provision'],
+ ['templates','Templates'],['isos','ISO library'],['networks','Networks'],
  ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
  ['policies','Snapshot policies'],['alerts','Alerts'],
  ['reports','Reports & schedules'],
@@ -729,6 +751,7 @@ function renderCentre(){const el=$('#centre');if(!el)return;
  const layout=$('#layout');
  if(layout)layout.classList.toggle('noinsp',S.page!=='vms');
  const fn={vms:viewVms,hosts:viewHosts,provision:viewProvision,
+  templates:viewTemplates,isos:viewIsos,networks:viewNetworks,
   snapshots:viewSnapshots,schedules:viewSchedules,policies:viewPolicies,
   alerts:viewAlerts,reports:viewReports,logs:viewLogs,users:viewUsers,
   approvals:viewApprovals,tasks:viewTasks,host:viewHost,
@@ -744,7 +767,10 @@ function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='tasks'&&S.tasksRows===null)loadTasks();
  if(S.page==='schedules'&&S.schedules===null)loadSchedules();
  if(S.page==='policies'&&S.policies===null)loadPolicies();
- if(S.page==='alerts'&&S.alertsData===null)loadAlerts();}
+ if(S.page==='alerts'&&S.alertsData===null)loadAlerts();
+ if(S.page==='isos'&&S.isoLib===null)loadIsoLibrary();
+ if(S.page==='networks'&&S.networks===null)loadNetworks();
+ if(S.page==='hosts'&&S.history===null)loadHistory(null);}
 function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
@@ -755,6 +781,7 @@ function filteredVms(){const f=S.filters,q=f.q.trim().toLowerCase();
   if(f.folder&&(v.folder||'Unfiled')!==f.folder)return false;
   if(f.owner&&!String(v.owner||'').toLowerCase().includes(f.owner.toLowerCase()))return false;
   if(f.health&&String(v.health||'').toLowerCase()!==f.health.toLowerCase())return false;
+  if(f.templateOnly&&!v.template)return false;
   if(f.tag){const tags=(v.tags||[]).map(t=>String(t).toUpperCase());
    const hit=tags.includes(f.tag)||(f.tag==='CRITICAL'&&v.critical)
     ||(f.tag==='TEMPLATE'&&v.template);
@@ -784,6 +811,13 @@ function viewVms(){const h=host(),f=S.filters;
    ${can('vms.delete')?'<button class="btn sm danger" data-act="bulk" data-action="delete">Delete (approval)</button>':''}
    <span class="muted small" id="checkedCount">${S.checked.size} selected</span>
    <span style="margin-left:auto" class="row">
+    <span class="seg" role="group" aria-label="View mode">
+     <button type="button" data-act="vm-view-mode" data-mode="list"
+      class="${S.vmViewMode!=='grid'?'active':''}">List</button>
+     <button type="button" data-act="vm-view-mode" data-mode="grid"
+      class="${S.vmViewMode==='grid'?'active':''}">Grid (screens)</button>
+    </span>
+    <button class="chip ${f.templateOnly?'active':''}" data-act="tpl-filter">Templates only</button>
     <button class="btn sm" data-act="col-menu" aria-haspopup="menu"
      aria-expanded="false">Columns ▾</button>
     <button class="btn sm" data-act="export-vms">Export CSV</button>
@@ -810,7 +844,8 @@ function viewVms(){const h=host(),f=S.filters;
  html+=card('vm-list','Virtual Machines',
   host().configured?`${counts().running??0} of ${counts().total??vms().length} running ${S.hostFilter==='all'&&hosts().length>1?'across '+hosts().length+' hosts':'on '+(host().name||host().address||'')}`
    :'No host connected yet',
-  bulk+views+filters+'<div id="vmTableWrap">'+vmTableHtml()+'</div>');
+  bulk+views+filters+'<div id="vmTableWrap">'+
+  (S.vmViewMode==='grid'?vmGridHtml():vmTableHtml())+'</div>');
  return html;}
 const VM_SORT={name:v=>v.name,state:v=>v.state,guest_os:v=>v.guest_os||'',
  ip:v=>v.ip||'',vcpus:v=>+v.vcpus||0,ram:v=>+v.ram_mb||0,
@@ -859,7 +894,8 @@ function vmTableHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host
    <td>${vmMenu(v)}</td></tr>`).join('')}</tbody></table></div>
   <p class="small muted" style="margin:9px 0 0">Showing ${list.length} of ${vms().length} VMs.
    Click a row to inspect it.</p>`;}
-function refreshVmTable(){const el=$('#vmTableWrap');if(el)el.innerHTML=vmTableHtml();
+function refreshVmTable(){const el=$('#vmTableWrap');
+ if(el)el.innerHTML=S.vmViewMode==='grid'?vmGridHtml():vmTableHtml();
  const cc=$('#checkedCount');if(cc)cc.textContent=S.checked.size+' selected';}
 function vmMenu(v){
  return `<button class="btn sm vm-actions-btn" data-act="vm-menu"
@@ -886,6 +922,7 @@ function renderInspector(){const el=$('#inspector');if(!el)return;
  if(String(S.detailFor)!==String(v.id))loadDetail(v.id);
  const running=String(v.state).toLowerCase()==='running';
  const tabs=[['summary','Summary'],['monitor','Monitor'],['console','Console'],
+  ['guest','Guest'],['network','Network'],
   ['snapshots','Snapshots'],['permissions','Permissions'],['events','Events']];
  const power=vmCan(v,'operate')?`<div class="row" style="margin-top:11px">
    ${running?`<button class="btn sm" data-act="vm-action" data-id="${esc(v.id)}" data-action="shutdown">Shutdown</button>
@@ -925,6 +962,8 @@ function inspectorTab(v){const d=detailVm()||v;
  if(S.detail?.error)return `<div class="error">Could not load VM detail: ${esc(S.detail.error)}</div>`;
  switch(S.tab){
  case 'monitor':return monitorTab(d);
+ case 'guest':return guestTab(d);
+ case 'network':return networkTab(d);
  case 'console':return consoleTab(d);
  case 'snapshots':return snapshotsTab(d);
  case 'permissions':return permissionsTab(d);
@@ -947,7 +986,8 @@ function summaryTab(v){const running=String(v.state).toLowerCase()==='running';
    <dt>Snapshots</dt><dd>${esc(v.snapshot_count??(v.snapshots?.length??0))}</dd>
    <dt>VNC console</dt><dd>${v.vnc_enabled?'Enabled on port '+esc(v.vnc_port||'—'):'Disabled'}</dd>
    <dt>.vmx path</dt><dd class="mono">${esc(v.vmx_path||'—')}</dd>
-   ${v.notes?`<dt>Notes</dt><dd>${esc(v.notes)}</dd>`:''}
+   ${v.deploy_notes?`<dt>Deploy notes</dt><dd>${esc(v.deploy_notes)}</dd>`:''}
+   ${v.notes&&v.notes!==v.deploy_notes?`<dt>Notes</dt><dd>${esc(v.notes)}</dd>`:''}
   </dl>
   ${canEdit?`<h3 style="margin:18px 0 0;font-size:13px">Edit metadata</h3>
   <form id="metaForm" data-id="${esc(v.id)}">
@@ -991,7 +1031,7 @@ function summaryTab(v){const running=String(v.state).toLowerCase()==='running';
    </div>
    <div class="actions"><button class="btn primary sm" type="submit"
      ${running?'disabled':''}>Save hardware</button></div>
-  </form>`:'<p class="small muted" style="margin-top:14px">Metadata and hardware editing need operate permission.</p>'}`;}
+  </form>${disksHtml(v)}`:'<p class="small muted" style="margin-top:14px">Metadata and hardware editing need operate permission.</p>'+disksHtml(v)}`;}
 function monitorTab(v){const h=host();
  return `<h3 style="font-size:13px;margin:0 0 8px">Host</h3>
   <div class="row">${meter('CPU',h.cpu_pct)}${meter('MEM',h.mem_pct)}${meter('Disk',h.disk_pct)}</div>
@@ -1002,8 +1042,12 @@ function monitorTab(v){const h=host();
     ${v.disk_gb?'· '+esc(v.disk_gb)+' GB disk':''}</dd>
    <dt>State</dt><dd>${statePill(v)}</dd>
    <dt>Usage</dt><dd>${usageBars(v)}</dd></dl>
-  <div class="notice">Per-VM CPU/memory usage and guest IP need VMware Tools in the guest
-   and host-side proof; where MosVM cannot prove a number it shows “—” rather than guessing.</div>`;}
+  <h3 style="font-size:13px;margin:16px 0 8px">Resource history</h3>
+  ${S.history===null?'<p class="small"><span class="spin"></span> Loading history…</p>'
+    :historyChartsHtml(v.id)}
+  <div class="notice">Per-VM CPU/memory usage is best-effort from the host
+   vmware-vmx process; guest IP needs VMware Tools. Where MosVM cannot prove
+   a number it shows a gap rather than guessing.</div>`;}
 let CONSOLE={ws:null,vmId:null,buf:new Uint8Array(0),stage:'init',w:0,h:0,buttons:0};
 function consoleStatus(msg){const el=document.getElementById('consoleStatus');
  if(el)el.textContent=msg;}
@@ -1376,6 +1420,7 @@ function viewSnapshots(){const list=sortedRows(vms(),'snapshots',
 
 /* ---------- reports ---------- */
 const REPORT_TEMPLATES=[['inventory','VM inventory'],['host_capacity','Host capacity'],
+ ['capacity_trend','Capacity trend'],
  ['snapshot_age','Snapshot age'],['user_activity','User activity'],
  ['power_events','Power events']];
 function reportFiltersFromForm(form){const d=Object.fromEntries(new FormData(form));
@@ -1635,6 +1680,23 @@ function viewHost(){const st=S.settings;
        <label class="check"><input type="checkbox" name="two_person" ${twoPerson?'checked':''}>
         Require a second person to approve destructive actions
         (delete, hard power-off on critical VMs)</label>
+       <div class="formgrid">
+        <div><label>Thumbnail cache TTL (seconds)</label>
+         <input name="thumb_ttl_s" type="number" min="10" max="3600"
+          value="${esc(st.thumb_ttl_s??120)}"></div>
+        <div><label>Thumbnail grid refresh (seconds)</label>
+         <input name="thumb_refresh_s" type="number" min="10" max="3600"
+          value="${esc(st.thumb_refresh_s??60)}"></div>
+        <div><label>History sample interval (seconds)</label>
+         <input name="history_interval_s" type="number" min="30" max="86400"
+          value="${esc(st.history_interval_s??300)}"></div>
+        <div><label>History retention (days)</label>
+         <input name="history_retention_days" type="number" min="1" max="365"
+          value="${esc(st.history_retention_days??30)}"></div>
+        <div><label>ISO upload guard (GB)</label>
+         <input name="iso_max_gb" type="number" min="1" max="200"
+          value="${esc(st.iso_max_gb??20)}"></div>
+       </div>
        <div class="actions"><button class="btn primary" type="submit">Save settings</button></div>
       </form>`)
    :'');}
@@ -1745,11 +1807,17 @@ function viewHosts(){
      </div></td></tr>`).join('')}
    </tbody></table></div>
    ${can('hosts.manage')?'':'<p class="small muted">Host management is admin-only (hosts.manage).</p>'}`);
+ const trendCard=card('host-history','Resource history & capacity trend',
+   'Host CPU/RAM/disk history and disk-full forecast from recorded samples.',
+   (S.overview?.trend_text?Object.entries(S.overview.trend_text).map(([hid,txt])=>
+     `<p class="small"><b>${esc(hostName(+hid))}:</b> ${esc(txt)}</p>`).join(''):'')
+   +(S.history===null?'<p class="small"><span class="spin"></span> Loading history…</p>'
+     :historyChartsHtml(null)));
  const form=can('hosts.manage')?card('host-form',
    S.editingHost?'Edit host':'Add a host',
    'Another VMware Workstation host, driven agentlessly over SSH/vmrun.',
    hostAdminForm(S.editingHost)):'';
- return fleet+form;}
+ return fleet+trendCard+form;}
 
 /* ---------- schedules & autostart (1.1.0) ---------- */
 async function loadSchedules(){
@@ -2186,7 +2254,8 @@ document.addEventListener('click',async e=>{
   [0xffff,0xffe9,0xffe3].forEach(k=>rfbKey(k,false));}
  else if(act==='console-fullscreen'){const w=document.getElementById('consoleWrap');
   if(w&&w.requestFullscreen)w.requestFullscreen();}
- else if(act==='insp-tab'){S.tab=el.dataset.tab;renderInspector();}
+ else if(act==='insp-tab'){S.tab=el.dataset.tab;renderInspector();
+  if(S.tab==='monitor'&&S.history===null)loadHistory(S.selectedId);}
  else if(act==='bottom-tab'){S.bottomTab=el.dataset.tab;renderBottom();}
  else if(act==='bottom-toggle'){S.bottomCollapsed=!S.bottomCollapsed;renderBottom();}
  else if(act==='export-vms'){const rows=[['Name','State','Guest OS','IP','vCPU','RAM MB',
@@ -2200,7 +2269,7 @@ document.addEventListener('click',async e=>{
    ...(S.overview?.tasks||[]).map(t=>[t.id,t.created_at,t.kind,t.vm_name,t.action,
     t.status,t.progress,t.requested_by,t.message])];
   downloadCsv('mosvm-tasks.csv',rows);toast('Tasks exported to CSV.');}
- else if(act==='view-clear'){S.filters={q:'',state:'',folder:'',owner:'',health:'',tag:''};
+ else if(act==='view-clear'){S.filters={q:'',state:'',folder:'',owner:'',health:'',tag:'',templateOnly:false};
   const gs=$('#globalSearch');if(gs)gs.value='';renderTree();renderCentre();}
  else if(act==='view-apply'){const v=S.views.find(x=>String(x.id)===String(el.dataset.id));
   if(v){const f=v.filters||v.definition||{};
@@ -2468,8 +2537,13 @@ document.addEventListener('submit',async e=>{const form=e.target;
   }catch(err){toast(err.message,'err');}});}
  else if(form.id==='settingsForm'){e.preventDefault();
   await busy(btn,async()=>{try{
+   const d=Object.fromEntries(new FormData(form));
    const r=await post('/api/settings',
-    {two_person:!!form.elements.two_person.checked});
+    {two_person:!!form.elements.two_person.checked,
+     thumb_ttl_s:+d.thumb_ttl_s,thumb_refresh_s:+d.thumb_refresh_s,
+     history_interval_s:+d.history_interval_s,
+     history_retention_days:+d.history_retention_days,
+     iso_max_gb:+d.iso_max_gb});
    actionToast(r,'Settings saved.');S.settings=null;loadSettings();
   }catch(err){toast(err.message,'err');}});}
 });
@@ -2643,6 +2717,590 @@ document.addEventListener('submit',async e=>{const form=e.target;
    const r=await post('/api/alerts/settings',body);
    actionToast(r,'Alert settings saved.');
    S.alertsData=null;loadAlerts();
+  }catch(err){toast(err.message,'err');}});}
+});
+
+
+/* ---------- 1.2.0: thumbnails, history, templates, ISO, guest, network ---------- */
+function fmtBytes(n){n=+n||0;if(n>=1073741824)return (n/1073741824).toFixed(2)+' GB';
+ if(n>=1048576)return (n/1048576).toFixed(1)+' MB';
+ if(n>=1024)return (n/1024).toFixed(1)+' KB';return n+' B';}
+function thumbUrl(v){return '/api/vms/'+encodeURIComponent(v.id)+
+ '/thumbnail?at='+(v.thumb_at||0)+'&b='+(S.thumbBust||0);}
+function vmGridHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host();
+ if(!h.configured||!vms().length||!list.length)return vmTableHtml();
+ return `<div class="vmgrid">${list.map(v=>{const running=
+   ['running','paused'].includes(String(v.state).toLowerCase());
+  return `<div class="vmtile ${String(v.id)===String(S.selectedId)?'sel':''}"
+    data-act="select-vm" data-id="${esc(v.id)}">
+   <div class="thumbwrap"><img class="vmthumb" data-thumb-id="${esc(v.id)}"
+     src="${thumbUrl(v)}" alt="Screen thumbnail for ${esc(v.name)}" loading="lazy">
+    ${running?(v.thumb_error?`<span class="thumbnote">No live screen — ${esc(v.thumb_error)}</span>`:'')
+     :`<span class="thumbnote">${esc(v.state)} — no live screen</span>`}
+   </div>
+   <div class="row" style="justify-content:space-between;margin-top:8px">
+    <b>${esc(v.name)}</b>${statePill(v)}</div>
+   <div class="small muted">${esc(v.folder||'Unfiled')} · ${esc(v.vcpus??'—')} vCPU ·
+    ${esc(fmtRam(v.ram_mb))}${v.ip?' · <span class="mono">'+esc(v.ip)+'</span>':''}
+    ${v.template?' '+tagChip('TEMPLATE'):''}${v.critical?' '+tagChip('CRITICAL'):''}</div>
+   <div class="row" style="margin-top:7px">${usageBars(v)}
+    <span style="margin-left:auto" class="row">
+     ${running?`<button class="btn sm" data-act="thumb-refresh" data-id="${esc(v.id)}"
+       title="Capture a fresh thumbnail now">↻ Screen</button>`:''}
+     ${vmMenu(v)}</span></div>
+   ${v.thumb_at?`<div class="small muted">Screen captured ${esc(fmtDate(new Date(v.thumb_at*1000).toISOString()))}</div>`:''}
+  </div>`;}).join('')}</div>
+  <p class="small muted" style="margin:9px 0 0">Showing ${list.length} of ${vms().length} VMs.
+   Thumbnails are captured read-only (vmrun captureScreen), cached with a TTL and
+   refreshed every ${esc(S.overview?.settings?.thumb_refresh_s||60)}s in grid view.
+   A placeholder means capture failed or the VM is not running — never a fake screen.</p>`;}
+function drawChart(canvasId,series,ymax){
+ const cv=document.getElementById(canvasId);if(!cv)return;
+ const dpr=window.devicePixelRatio||1,W=cv.clientWidth||560,H=170;
+ cv.width=W*dpr;cv.height=H*dpr;cv.style.height=H+'px';
+ const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);
+ const css=getComputedStyle(document.documentElement);
+ const muted=css.getPropertyValue('--mosnic-muted')||'#94a3b8';
+ const border=css.getPropertyValue('--mosnic-border')||'#334155';
+ const all=series.flatMap(s=>s.points);
+ ctx.strokeStyle=border;ctx.fillStyle=muted;ctx.font='10px system-ui';
+ if(!all.length){ctx.fillText('No history samples yet — samples are recorded on refresh and by the background sampler.',8,24);return;}
+ const t0=Math.min(...all.map(p=>p[0])),t1=Math.max(...all.map(p=>p[0]),t0+1);
+ const vmax=ymax||Math.max(10,...all.map(p=>p[1]))*1.1;
+ for(let i=0;i<=4;i++){const y=12+(H-36)*i/4;
+  ctx.beginPath();ctx.moveTo(38,y);ctx.lineTo(W-8,y);ctx.stroke();
+  ctx.fillText(Math.round(vmax*(1-i/4))+'',4,y+3);}
+ ctx.fillText(new Date(t0*1000).toLocaleString(),38,H-6);
+ const end=new Date(t1*1000).toLocaleString();
+ ctx.fillText(end,W-8-ctx.measureText(end).width,H-6);
+ series.forEach(s=>{if(!s.points.length)return;
+  ctx.strokeStyle=s.color;ctx.lineWidth=2;ctx.beginPath();
+  s.points.forEach((p,i)=>{const x=38+(W-46)*(p[0]-t0)/(t1-t0);
+   const y=12+(H-36)*(1-Math.min(p[1],vmax)/vmax);
+   i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+  ctx.stroke();ctx.lineWidth=1;});}
+function chartLegend(items){return `<div class="row small muted" style="margin:4px 0">
+ ${items.map(([c,l])=>`<span><span style="display:inline-block;width:14px;height:3px;
+  background:${c};vertical-align:middle;margin-right:4px"></span>${esc(l)}</span>`).join('')}</div>`;}
+async function loadHistory(vmId){try{
+  const hid=S.hostFilter!=='all'?S.hostFilter:(host().id||1);
+  S.history=await api('/api/history?hours='+(S.historyHours||24)+
+   '&host_id='+encodeURIComponent(hid)+
+   (vmId?'&vm_id='+encodeURIComponent(vmId):''));
+ }catch(e){S.history={error:e.message,host_samples:[],vm_samples:[]};}
+ if(S.page==='hosts'||S.tab==='monitor'){renderCentre();renderInspector();}}
+function historyChartsHtml(vmId){
+ const hst=S.history;
+ if(!hst)return '<p class="small"><span class="spin"></span> Loading history…</p>';
+ if(hst.error)return `<div class="error">${esc(hst.error)}</div>`;
+ const hs=hst.host_samples||[],vs=hst.vm_samples||[];
+ const pts=(rows,k)=>rows.filter(r=>r[k]!=null).map(r=>[r.ts_epoch,+r[k]]);
+ requestAnimationFrame(()=>{
+  drawChart('hostChart',[
+   {color:'#14b8a6',points:pts(hs,'cpu_pct')},
+   {color:'#60a5fa',points:pts(hs,'mem_pct')},
+   {color:'#f59e0b',points:pts(hs,'disk_pct')}],100);
+  if(vmId)drawChart('vmChart',[
+   {color:'#14b8a6',points:pts(vs,'cpu_pct')},
+   {color:'#a78bfa',points:pts(vs,'mem_pct')}],100);});
+ return `<div class="row"><label class="small" style="margin:0">Range
+   <select id="historyHours" style="width:auto">
+    ${[6,24,72,168,720].map(x=>`<option value="${x}"
+     ${+(S.historyHours||24)===x?'selected':''}>${x<48?x+'h':(x/24)+'d'}</option>`).join('')}
+   </select></label>
+   <span class="pill ${/disk full/.test(hst.trend_text||'')?'warn':''}">
+    Capacity: ${esc(hst.trend_text||'insufficient history yet')}</span>
+   <span class="small muted">${hs.length} host sample(s)${vmId?' · '+vs.length+' VM sample(s)':''}</span></div>
+  <h4 style="margin:12px 0 2px;font-size:12px">Host CPU / RAM / disk %</h4>
+  ${chartLegend([['#14b8a6','CPU %'],['#60a5fa','RAM %'],['#f59e0b','Disk %']])}
+  <canvas id="hostChart" style="width:100%"></canvas>
+  ${vmId?`<h4 style="margin:12px 0 2px;font-size:12px">This VM CPU / RAM % (host process, best-effort)</h4>
+   ${chartLegend([['#14b8a6','CPU %'],['#a78bfa','RAM % of allocated']])}
+   <canvas id="vmChart" style="width:100%"></canvas>
+   <p class="small muted">Per-VM usage comes from the vmware-vmx process on the host;
+    gaps mean it could not be measured, not zero.</p>`:''}`;}
+
+function viewTemplates(){
+ const tpls=allVms().filter(v=>v.template);
+ const deploy=S.deployFor?vmById(S.deployFor)||allVms().find(v=>String(v.id)===String(S.deployFor)):tpls[0];
+ return card('templates','Templates',
+  'Mark VMs as templates and deploy new VMs from them (full/linked clone).',
+  (tpls.length?`<div style="overflow-x:auto"><table><thead><tr><th>Template</th>
+    <th>State</th><th>Guest</th><th>Size</th><th>Folder</th><th>Snapshots</th><th></th></tr></thead>
+   <tbody>${tpls.map(v=>`<tr><td><b>${esc(v.name)}</b>
+     <div class="small muted">${esc(hostName(v.host_id||1))}</div></td>
+    <td>${statePill(v)}</td><td>${esc(v.guest_os||'—')}</td>
+    <td>${esc(v.vcpus??'—')} vCPU · ${esc(fmtRam(v.ram_mb))} · ${esc(v.disk_gb||'—')} GB</td>
+    <td>${esc(v.folder||'—')}</td><td>${esc(v.snapshot_count??0)}</td>
+    <td><span class="row">
+     ${can('vms.provision')?`<button class="btn sm primary" data-act="tpl-deploy-pick"
+       data-id="${esc(v.id)}">Deploy…</button>`:''}
+     ${can('vms.manage')?`<button class="btn sm" data-act="tpl-toggle" data-id="${esc(v.id)}"
+       data-template="0">Unmark template</button>`:''}
+    </span></td></tr>`).join('')}</tbody></table></div>`
+   :'<div class="empty"><b>No templates yet</b>Mark a VM as a template below or in its metadata.</div>')
+  +(can('vms.manage')?`<h3 style="font-size:13px;margin:16px 0 6px">Mark / unmark a VM as template</h3>
+   <div class="row"><select id="tplMarkVm" style="max-width:340px">
+    ${allVms().map(v=>`<option value="${esc(v.id)}">${esc(v.name)}${v.template?' (template)':''}</option>`).join('')}
+    </select><button class="btn sm" data-act="tpl-mark">Toggle template flag</button></div>`:''))
+ +card('tpl-deploy','Deploy from template',
+   'Clone a template into a new VM. Start-after-deploy is off by default.',
+   deploy&&can('vms.provision')?`<form id="deployForm">
+    <div class="formgrid">
+     <div><label>Template</label><select name="template_id" id="deployTemplate">
+      ${tpls.map(v=>`<option value="${esc(v.id)}"
+       ${String(v.id)===String(deploy.id)?'selected':''}>${esc(v.name)}</option>`).join('')}
+      </select></div>
+     <div><label>New VM name</label><input name="name" required placeholder="e.g. web-01"></div>
+     <div><label>Clone type</label><select name="mode">
+      <option value="full">Full clone (independent)</option>
+      <option value="linked">Linked clone (shares base disk)</option></select></div>
+     <div><label>Folder</label><input name="folder" list="provFolders"
+       placeholder="Production / Lab"></div>
+     <div><label>Tags (comma separated)</label><input name="tags" placeholder="LAB"></div>
+    </div>
+    <label>Guest customisation notes (stored and shown on the new VM)</label>
+    <textarea name="customisation_notes" style="min-height:56px"
+     placeholder="e.g. set hostname, join domain, static IP 192.168.1.x"></textarea>
+    <label class="check"><input type="checkbox" name="start_after">
+     Start after deploy</label>
+    <div class="actions"><button class="btn primary" type="submit">Deploy VM</button></div>
+    <div id="deployResult"></div></form>`
+   :'<p class="small muted">Deploying needs a template and the vms.provision permission.</p>');}
+
+async function loadIsoLibrary(){const hid=S.isoHost||host().id||1;
+ try{S.isoLib=await api('/api/hosts/'+encodeURIComponent(hid)+'/isos');}
+ catch(e){S.isoLib={ok:false,isos:[],message:e.message};}
+ if(S.page==='isos')renderCentre();}
+function viewIsos(){
+ const hid=S.isoHost||host().id||1;
+ const lib=S.isoLib;
+ const list=lib?.isos||[];
+ const q=(S.isoQ||'').toLowerCase();
+ const shown=list.filter(i=>!q||i.name.toLowerCase().includes(q));
+ return card('iso-lib','ISO library',
+  'ISOs in the host ISO folder — upload, attach to a VM as CD/DVD, or delete.',
+  `<div class="filters">
+    <select id="isoHostSel" style="max-width:260px">
+     ${hosts().map(h=>`<option value="${esc(h.id)}"
+      ${String(h.id)===String(hid)?'selected':''}>${esc(h.name||h.address)}</option>`).join('')}
+    </select>
+    <input type="search" id="isoQ" placeholder="Filter ISOs…" value="${esc(S.isoQ||'')}">
+    <button class="btn sm" data-act="iso-reload">Refresh</button></div>
+   <p class="small muted">Folder: <span class="mono">${esc(lib?.folder||host().iso_folder||'—')}</span>
+    ${lib&&!lib.ok?' · '+esc(lib.message||''):''}</p>
+   ${lib===null||lib===undefined?'<p class="small"><span class="spin"></span> Loading…</p>'
+    :shown.length?`<div style="overflow-x:auto"><table><thead><tr><th>ISO</th>
+      <th>Size</th><th>Modified</th><th>Path</th><th></th></tr></thead><tbody>
+     ${shown.map(i=>`<tr><td><b>${esc(i.name)}</b></td>
+      <td>${esc(fmtBytes(i.size_bytes))}</td><td>${esc(fmtDate(i.modified_at))}</td>
+      <td class="mono small">${esc(i.path)}</td>
+      <td><span class="row">
+       ${can('vms.manage')?`<button class="btn sm" data-act="iso-attach-pick"
+         data-path="${esc(i.path)}">Attach…</button>`:''}
+       ${can('iso.manage')?`<button class="btn sm danger" data-act="iso-delete"
+         data-path="${esc(i.path)}" data-name="${esc(i.name)}">Delete</button>`:''}
+      </span></td></tr>`).join('')}</tbody></table></div>`
+    :'<div class="empty"><b>No ISOs found</b>Upload one below, or check the ISO folder in Host &amp; SSH settings.</div>'}
+   ${S.isoAttachPath&&can('vms.manage')?`<form id="isoAttachForm">
+     <h3 style="font-size:13px;margin:16px 0 4px">Attach ISO as CD/DVD</h3>
+     <p class="small mono">${esc(S.isoAttachPath)}</p>
+     <div class="row"><select name="vm_id" style="max-width:320px">
+      ${allVms().map(v=>`<option value="${esc(v.id)}">${esc(v.name)} (${esc(v.state)})</option>`).join('')}
+      </select><button class="btn primary sm" type="submit">Attach</button>
+      <span class="small muted">.vmx is backed up first; on a running VM it takes
+       effect at next power-on.</span></div></form>`:''}`)
+ +card('iso-upload','Upload ISO',
+   'Streamed through MosVM to the host over SFTP, with a size guard and progress.',
+   can('iso.manage')?`<form id="isoUploadForm">
+    <label>ISO file</label><input type="file" name="file" accept=".iso" required>
+    <label class="check"><input type="checkbox" name="overwrite">
+     Overwrite if an ISO with this name already exists</label>
+    <div class="bar" style="margin:10px 0"><i id="isoUploadBar" style="width:0%"></i></div>
+    <p class="small muted" id="isoUploadStatus">Guard: max
+     ${esc(S.overview?.settings?.iso_max_gb||20)} GB (Host &amp; SSH settings).</p>
+    <div class="actions"><button class="btn primary" type="submit">Upload ISO</button></div>
+   </form>`
+   :'<p class="small muted">Uploading and deleting ISOs is admin-only (iso.manage).</p>');}
+
+async function loadNetworks(){try{S.networks=(await api('/api/networks')).networks||[];}
+ catch(e){S.networks=[];toast(e.message,'err');}
+ if(S.page==='networks')renderCentre();}
+function viewNetworks(){
+ const nets=S.networks;
+ return card('networks','Networks (vmnet overview)',
+  'Which VMs sit on which network, from each VM\u2019s NICs in its .vmx.',
+  nets===null||nets===undefined?'<p class="small"><span class="spin"></span> Loading…</p>'
+  :nets.length?nets.map(n=>`<h3 style="font-size:13px;margin:14px 0 6px">
+     ${esc(n.label)} <span class="muted small">(${n.vms.length} NIC(s))</span></h3>
+    <div style="overflow-x:auto"><table><thead><tr><th>VM</th><th>State</th>
+     <th>Host</th><th>NIC</th><th>Adapter</th><th>MAC</th></tr></thead><tbody>
+    ${n.vms.map(v=>`<tr><td><b>${esc(v.vm_name)}</b></td><td>${esc(v.state)}</td>
+     <td>${esc(hostName(v.host_id))}</td><td>ethernet${esc(v.nic_index)}</td>
+     <td>${esc(v.virtual_dev||'—')}</td><td class="mono">${esc(v.address||'—')}</td></tr>`).join('')}
+    </tbody></table></div>`).join('')
+  :'<div class="empty"><b>No NIC data yet</b>Refresh the inventory so MosVM reads each .vmx.</div>');}
+
+async function loadGuestInfo(id){S.guestInfoFor=id;S.guestInfo=null;
+ try{S.guestInfo=await api('/api/vms/'+encodeURIComponent(id)+'/guest');}
+ catch(e){S.guestInfo={error:e.message};}
+ if(S.tab==='guest'&&String(S.selectedId)===String(id))renderInspector();}
+function guestTab(v){
+ if(String(S.guestInfoFor)!==String(v.id))loadGuestInfo(v.id);
+ const info=S.guestInfo;
+ const canGuest=can('guest.operate')&&vmCan(v,'operate');
+ return `<dl class="kv">
+   <dt>Tools state</dt><dd>${esc(info?.tools_state||'checking…')}</dd>
+   <dt>Guest IP</dt><dd>${v.ip?'<span class="mono">'+esc(v.ip)+'</span>':esc(info?.ip_state||v.ip_state||'—')}</dd>
+   <dt>Hostname</dt><dd>${esc(info?.hostname||'— (not reported)')}</dd>
+   <dt>Credential vault</dt><dd>${(info?.has_vault??v.has_guest_vault)
+     ?'<span class="pill">Saved (encrypted)</span>':'<span class="pill grey">Not saved</span>'}</dd>
+  </dl>
+  <p class="small muted" style="line-height:1.6">Guest operations run via vmrun and need
+   VMware Tools. Credentials are entered per operation and never stored unless you
+   tick remember (encrypted per-VM vault). Every operation is audited; passwords are
+   never logged. vmrun passes the guest password on its host command line, briefly
+   visible in the host process list.</p>
+  ${info?.error?`<div class="error">${esc(info.error)}</div>`:''}
+  ${canGuest?`<form id="guestRunForm" data-id="${esc(v.id)}">
+   <h3 style="font-size:13px;margin:14px 0 4px">Run program in guest</h3>
+   <div class="formgrid">
+    <div><label>Guest username</label><input name="username" autocomplete="off"
+      placeholder="${v.has_guest_vault?'saved in vault — blank to use it':''}"></div>
+    <div><label>Guest password</label><input name="password" type="password"
+      autocomplete="new-password" placeholder="Per-operation, not stored"></div>
+   </div>
+   <label>Program (full guest path)</label>
+   <input name="program" required placeholder="/usr/bin/id or C:\\Windows\\System32\\whoami.exe">
+   <label>Arguments</label><input name="args" placeholder="e.g. -a">
+   <label class="check"><input type="checkbox" name="remember">
+    Remember credentials in the encrypted vault for this VM</label>
+   <label class="check"><input type="checkbox" name="wait" checked>
+    Wait for the program to finish</label>
+   <div class="actions"><button class="btn primary sm" type="submit"
+     ${v.state==='running'?'':'disabled'}>Run in guest</button>
+    ${v.has_guest_vault?`<button class="btn sm danger" type="button"
+      data-act="guest-vault-clear" data-id="${esc(v.id)}">Clear vault</button>`:''}</div>
+  </form>
+  <pre class="output" id="guestOutput" style="display:none"></pre>
+  <form id="guestCopyInForm" data-id="${esc(v.id)}">
+   <h3 style="font-size:13px;margin:16px 0 4px">Copy file into guest (max 10 MB)</h3>
+   <div class="formgrid">
+    <div><label>Guest username</label><input name="username" autocomplete="off"></div>
+    <div><label>Guest password</label><input name="password" type="password" autocomplete="new-password"></div>
+   </div>
+   <label>File</label><input type="file" name="file" required>
+   <label>Guest destination path</label>
+   <input name="guest_path" required placeholder="/home/user/file.txt">
+   <div class="actions"><button class="btn sm" type="submit"
+     ${v.state==='running'?'':'disabled'}>Copy in</button></div>
+  </form>
+  <form id="guestCopyOutForm" data-id="${esc(v.id)}">
+   <h3 style="font-size:13px;margin:16px 0 4px">Copy file out of guest (max 10 MB)</h3>
+   <div class="formgrid">
+    <div><label>Guest username</label><input name="username" autocomplete="off"></div>
+    <div><label>Guest password</label><input name="password" type="password" autocomplete="new-password"></div>
+   </div>
+   <label>Guest source path</label>
+   <input name="guest_path" required placeholder="/etc/hostname">
+   <div class="actions"><button class="btn sm" type="submit"
+     ${v.state==='running'?'':'disabled'}>Copy out &amp; download</button></div>
+  </form>`
+  :'<p class="small muted">Guest operations need the guest.operate permission (Operator and above).</p>'}`;}
+
+function networkTab(v){
+ const nics=v.nics||[];
+ const running=['running','paused'].includes(String(v.state).toLowerCase());
+ const ro=!can('vms.manage')||running;
+ const typeSel=(cur)=>['bridged','nat','hostonly','custom'].map(t=>
+  `<option value="${t}" ${cur===t?'selected':''}>${t==='hostonly'?'host-only':t}</option>`).join('');
+ return `${running?'<div class="warnbox">NIC changes are structural — stop the VM first. Every edit backs up the .vmx.</div>':''}
+  ${nics.length?nics.map(n=>`<form class="nicForm" data-id="${esc(v.id)}"
+     data-index="${esc(n.index)}" style="border:1px solid var(--line);
+     border-radius:10px;padding:10px;margin-bottom:10px">
+    <b>ethernet${esc(n.index)}</b> <span class="pill grey">${esc(n.label||n.connection_type)}</span>
+    <span class="small muted">${esc(n.virtual_dev||'')} ${esc(n.address||'')}</span>
+    <div class="formgrid">
+     <div><label>Connection</label><select name="connection_type" ${ro?'disabled':''}>
+      ${typeSel(n.connection_type)}</select></div>
+     <div><label>VMnet (custom only)</label><input name="vnet"
+      value="${esc(n.vnet||'')}" placeholder="VMnet2" ${ro?'disabled':''}></div>
+    </div>
+    <label class="check"><input type="checkbox" name="start_connected"
+     ${n.start_connected?'checked':''} ${ro?'disabled':''}> Start connected</label>
+    <div class="actions">
+     <button class="btn primary sm" type="submit" ${ro?'disabled':''}>Save NIC</button>
+     <button class="btn sm danger" type="button" data-act="nic-remove"
+      data-id="${esc(v.id)}" data-index="${esc(n.index)}" ${ro?'disabled':''}>
+      Remove NIC (approval)</button></div>
+   </form>`).join('')
+  :'<p class="small muted">No NIC data yet — refresh the inventory.</p>'}
+  ${can('vms.manage')?`<form id="nicAddForm" data-id="${esc(v.id)}">
+   <h3 style="font-size:13px;margin:14px 0 4px">Add NIC</h3>
+   <div class="formgrid">
+    <div><label>Connection</label><select name="connection_type">${typeSel('nat')}</select></div>
+    <div><label>VMnet (custom only)</label><input name="vnet" placeholder="VMnet2"></div>
+    <div><label>Adapter</label><select name="virtual_dev">
+     <option>e1000e</option><option>vmxnet3</option><option>e1000</option>
+     <option>vlance</option></select></div>
+   </div>
+   <div class="actions"><button class="btn sm" type="submit" ${running?'disabled':''}>
+    Add NIC</button></div></form>`
+  :'<p class="small muted">NIC editing needs vms.manage.</p>'}
+  <p class="small muted">See the Networks page for the vmnet overview across all VMs.</p>`;}
+
+function disksHtml(v){
+ const disks=v.disks||[],cds=v.cdroms||[];
+ const running=['running','paused'].includes(String(v.state).toLowerCase());
+ const ro=!can('vms.manage')||running;
+ return `<h3 style="margin:18px 0 6px;font-size:13px">Disks &amp; CD/DVD</h3>
+  ${disks.length?`<div style="overflow-x:auto"><table><thead><tr><th>Device</th>
+    <th>File</th><th></th></tr></thead><tbody>
+   ${disks.map(d=>`<tr><td class="mono">${esc(d.device)}</td>
+     <td class="mono small">${esc(d.file)}</td>
+     <td><span class="row">
+      <button class="btn sm" data-act="disk-resize" data-id="${esc(v.id)}"
+       data-device="${esc(d.device)}" ${ro?'disabled':''}>Resize…</button>
+      <button class="btn sm danger" data-act="disk-remove" data-id="${esc(v.id)}"
+       data-device="${esc(d.device)}" ${ro?'disabled':''}>Remove (approval)</button>
+     </span></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No disk data yet — refresh the inventory.</p>'}
+  ${can('vms.manage')?`<form id="diskAddForm" data-id="${esc(v.id)}">
+    <div class="row"><label class="small" style="margin:0">New disk (GB)
+     <input name="size_gb" type="number" min="1" max="4096" value="20"
+      style="width:90px" ${running?'disabled':''}></label>
+     <button class="btn sm" type="submit" ${running?'disabled':''}>Add disk</button>
+     <span class="small muted">via vmware-vdiskmanager on the host; VM must be stopped</span></div>
+   </form>`:''}
+  <p class="small" style="margin:10px 0 4px"><b>CD/DVD:</b>
+   ${cds.length?cds.map(c=>esc(c.device)+' — '+(c.file?esc(c.file):'empty')).join('; ')
+     :'none recorded'}</p>
+  ${can('vms.manage')?`<form id="cdForm" data-id="${esc(v.id)}">
+    <div class="row"><input name="iso_path" list="isoList2" style="flex:1;min-width:180px"
+      placeholder="ISO path on host (see ISO library)">
+     <datalist id="isoList2">${(S.isos||[]).map(i=>
+       `<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
+     <button class="btn sm" type="submit">Attach ISO</button>
+     <button class="btn sm" type="button" data-act="cd-detach"
+      data-id="${esc(v.id)}">Detach</button></div>
+    <p class="small muted">.vmx backed up; on a running VM the change takes
+     effect at next power-on.</p></form>`:''}`;}
+
+/* ---------- 1.2.0 events ---------- */
+document.addEventListener('click',async e=>{
+ const el=e.target.closest('[data-act]');if(!el)return;
+ const act=el.dataset.act,id=el.dataset.id;
+ if(act==='vm-view-mode'){S.vmViewMode=el.dataset.mode;
+  try{localStorage.setItem('mosvm-viewmode',S.vmViewMode);}catch(err){}
+  renderCentre();}
+ else if(act==='tpl-filter'){S.filters.templateOnly=!S.filters.templateOnly;
+  renderCentre();}
+ else if(act==='thumb-refresh'){await busy(el,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(id)+'/thumbnail/refresh',{});
+   S.thumbBust=Date.now();
+   toast(r.placeholder?('No live screen: '+(r.thumb_error||'capture failed'))
+                      :'Thumbnail captured.',r.placeholder?'warn':'');
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='tpl-toggle'||act==='tpl-mark'){
+  const vmId=act==='tpl-mark'?document.getElementById('tplMarkVm')?.value:id;
+  const v=allVms().find(x=>String(x.id)===String(vmId));if(!v)return;
+  const target=act==='tpl-toggle'?el.dataset.template==='1':!v.template;
+  await busy(el,async()=>{try{
+   await patch('/api/vms/'+encodeURIComponent(vmId),{template:target});
+   toast(v.name+(target?' marked as template.':' unmarked as template.'));
+   await refreshOverview(true).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='tpl-deploy-pick'){S.deployFor=id;closePortal();gotoPage('templates');
+  document.getElementById('deployForm')?.scrollIntoView({behavior:'smooth'});}
+ else if(act==='iso-reload'){S.isoLib=null;renderCentre();loadIsoLibrary();}
+ else if(act==='iso-attach-pick'){S.isoAttachPath=el.dataset.path;renderCentre();}
+ else if(act==='iso-delete'){
+  const ok=await confirmModal({title:'Delete ISO '+el.dataset.name+'?',
+   body:'This permanently deletes the ISO file from the host ISO folder. '+
+    'VMs with it attached will lose their CD image. This is audited.',
+   confirmLabel:'Delete ISO',danger:true});if(!ok)return;
+  await busy(el,async()=>{try{
+   const r=await del('/api/hosts/'+encodeURIComponent(S.isoHost||host().id||1)+'/isos',
+    {path:el.dataset.path,confirm:true});
+   actionToast(r,'ISO deleted.');S.isoLib=null;loadIsoLibrary();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='guest-vault-clear'){
+  const ok=await confirmModal({title:'Clear guest credential vault?',
+   body:'Saved guest credentials for this VM are deleted. You will enter them per operation again.',
+   confirmLabel:'Clear vault',danger:true});if(!ok)return;
+  try{await del('/api/vms/'+encodeURIComponent(id)+'/guest/vault');
+   toast('Vault cleared.');S.guestInfoFor=null;S.detailFor=null;
+   await refreshOverview(false).catch(()=>{});renderInspector();
+  }catch(err){toast(err.message,'err');}}
+ else if(act==='nic-remove'){
+  const ok=await confirmModal({title:'Remove ethernet'+el.dataset.index+'?',
+   body:'Removing a NIC needs approval. The .vmx is backed up before the change.',
+   confirmLabel:'Request removal',danger:true});if(!ok)return;
+  await busy(el,async()=>{try{
+   const r=await del('/api/vms/'+encodeURIComponent(id)+'/nics/'+
+    encodeURIComponent(el.dataset.index),{});
+   actionToast(r,'NIC removal requested.');
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='disk-remove'){
+  const reason=await confirmModal({title:'Remove disk '+el.dataset.device+'?',
+   body:'Removing a disk needs approval. Type DELETE-FILES to also delete the '+
+    '.vmdk files, or leave blank to keep the files on the host.',
+   confirmLabel:'Request removal',danger:true,
+   inputLabel:'Delete files? (type DELETE-FILES)',inputPlaceholder:'blank = keep files'});
+  if(reason===null)return;
+  await busy(el,async()=>{try{
+   const r=await del('/api/vms/'+encodeURIComponent(id)+'/disks/'+
+    encodeURIComponent(el.dataset.device),
+    {delete_file:reason==='DELETE-FILES'});
+   actionToast(r,'Disk removal requested.');
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='disk-resize'){
+  const size=await confirmModal({title:'Resize disk '+el.dataset.device,
+   body:'Grow-only, via vmware-vdiskmanager on the host. The VM must be stopped '+
+    'and have no snapshots blocking expansion. Afterwards grow the partition '+
+    'inside the guest.',
+   confirmLabel:'Resize disk',inputLabel:'New size (GB)',
+   inputPlaceholder:'e.g. 80',inputRequired:true});
+  if(size===null)return;
+  await busy(el,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(id)+'/disks/resize',
+    {device:el.dataset.device,new_size_gb:+size});
+   actionToast(r,'Disk resized.');S.detailFor=null;
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='cd-detach'){await busy(el,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(id)+'/cdrom',{detach:true});
+   actionToast(r,'CD detached.');S.detailFor=null;
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+});
+document.addEventListener('change',e=>{const el=e.target;
+ if(el.id==='isoHostSel'){S.isoHost=+el.value;S.isoLib=null;renderCentre();
+  loadIsoLibrary();}
+ else if(el.id==='historyHours'){S.historyHours=+el.value;S.history=null;
+  loadHistory(S.tab==='monitor'?S.selectedId:null);}
+ else if(el.id==='deployTemplate'){S.deployFor=el.value;}});
+document.addEventListener('input',e=>{const el=e.target;
+ if(el.id==='isoQ'){S.isoQ=el.value;const pos=el.selectionStart;renderCentre();
+  const nq=document.getElementById('isoQ');
+  if(nq){nq.focus();nq.setSelectionRange(pos,pos);}}});
+document.addEventListener('submit',async e=>{const form=e.target;
+ const btn=form.querySelector('button[type=submit]');
+ const d=()=>Object.fromEntries(new FormData(form));
+ if(form.id==='deployForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/templates/'+encodeURIComponent(f.template_id)+'/deploy',{
+    name:f.name.trim(),mode:f.mode,folder:f.folder.trim(),
+    tags:f.tags.split(',').map(t=>t.trim()).filter(Boolean),
+    customisation_notes:f.customisation_notes,
+    start_after:!!form.elements.start_after.checked});
+   actionToast(r,'Template deployed.');
+   const slot=document.getElementById('deployResult');
+   if(slot)slot.innerHTML=`<div class="notice">${esc(r.message||'Deployed.')}</div>`;
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='isoAttachForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(f.vm_id)+'/cdrom',
+    {iso_path:S.isoAttachPath});
+   actionToast(r,'ISO attached.');S.isoAttachPath=null;renderCentre();
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='isoUploadForm'){e.preventDefault();
+  const file=form.elements.file.files[0];if(!file)return;
+  const hid=S.isoHost||host().id||1;
+  const url='/api/hosts/'+encodeURIComponent(hid)+'/isos/upload?name='+
+   encodeURIComponent(file.name)+
+   (form.elements.overwrite.checked?'&overwrite=1':'');
+  btn.disabled=true;
+  const bar=document.getElementById('isoUploadBar');
+  const status=document.getElementById('isoUploadStatus');
+  const xhr=new XMLHttpRequest();xhr.open('POST',url);
+  xhr.upload.onprogress=ev=>{if(ev.lengthComputable){
+   const pct=Math.round(ev.loaded*100/ev.total);
+   if(bar)bar.style.width=pct+'%';
+   if(status)status.textContent='Uploading '+file.name+': '+pct+'% ('+
+    fmtBytes(ev.loaded)+' / '+fmtBytes(ev.total)+')';}};
+  xhr.onload=()=>{btn.disabled=false;
+   let r={};try{r=JSON.parse(xhr.responseText||'{}');}catch(err){}
+   if(xhr.status>=200&&xhr.status<300){toast(r.message||'ISO uploaded.');
+    S.isoLib=null;loadIsoLibrary();}
+   else{toast(r.error||r.message||('Upload failed ('+xhr.status+')'),'err');
+    if(status)status.textContent=r.error||r.message||'Upload failed.';}};
+  xhr.onerror=()=>{btn.disabled=false;toast('Upload failed (network)','err');};
+  xhr.send(file);}
+ else if(form.id==='guestRunForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/guest/run',{
+    username:f.username.trim(),password:f.password,
+    program:f.program.trim(),args:f.args,
+    remember:!!form.elements.remember.checked,
+    wait:!!form.elements.wait.checked});
+   actionToast(r,'Guest program finished.');
+   const out=document.getElementById('guestOutput');
+   if(out){out.style.display='';out.textContent=r.output||'(no output)';}
+   S.guestInfoFor=null;
+  }catch(err){toast(err.message,'err');
+   const out=document.getElementById('guestOutput');
+   if(out){out.style.display='';out.textContent=err.message;}}});}
+ else if(form.id==='guestCopyInForm'){e.preventDefault();const f=d();
+  const file=form.elements.file.files[0];if(!file)return;
+  if(file.size>10*1024*1024){toast('File is larger than 10 MB.','err');return;}
+  await busy(btn,async()=>{try{
+   const buf=new Uint8Array(await file.arrayBuffer());
+   let bin='';for(let i=0;i<buf.length;i+=32768)
+    bin+=String.fromCharCode(...buf.subarray(i,i+32768));
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/guest/copy-in',{
+    username:f.username.trim(),password:f.password,
+    guest_path:f.guest_path.trim(),content_b64:btoa(bin)});
+   actionToast(r,'File copied into guest.');
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='guestCopyOutForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/guest/copy-out',{
+    username:f.username.trim(),password:f.password,
+    guest_path:f.guest_path.trim()});
+   const bin=atob(r.content_b64||'');
+   const buf=new Uint8Array(bin.length);
+   for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob([buf]));
+   a.download=r.filename||'guest-file';a.click();
+   setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+   actionToast(r,'File copied out of guest.');
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.classList.contains('nicForm')){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await patch('/api/vms/'+encodeURIComponent(form.dataset.id)+
+    '/nics/'+encodeURIComponent(form.dataset.index),{
+    connection_type:f.connection_type,vnet:f.vnet.trim(),
+    start_connected:!!form.elements.start_connected.checked});
+   actionToast(r,'NIC saved.');S.detailFor=null;
+   await refreshOverview(true).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='nicAddForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/nics',{
+    connection_type:f.connection_type,vnet:f.vnet.trim(),
+    virtual_dev:f.virtual_dev});
+   actionToast(r,'NIC added.');S.detailFor=null;
+   await refreshOverview(true).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='diskAddForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/disks',
+    {size_gb:+f.size_gb});
+   actionToast(r,'Disk added.');S.detailFor=null;
+   await refreshOverview(true).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='cdForm'){e.preventDefault();const f=d();
+  if(!f.iso_path.trim()){toast('Enter an ISO path first.','warn');return;}
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/cdrom',
+    {iso_path:f.iso_path.trim()});
+   actionToast(r,'ISO attached.');S.detailFor=null;
+   await refreshOverview(false).catch(()=>{});
   }catch(err){toast(err.message,'err');}});}
 });
 

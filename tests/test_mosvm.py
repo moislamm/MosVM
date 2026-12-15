@@ -153,7 +153,7 @@ def test_api_smoke():
 
 def test_folders():
     folder = "/home/you/vmware"
-    check("root VM folder is folder name not Unfiled",
+    check("root VM folder named after folder not Unfiled",
           app.derive_vm_folder(f"{folder}/Ubuntu/Ubuntu.vmx", folder) == "vmware")
     check("group folder derived",
           app.derive_vm_folder(f"{folder}/Production/Web/Web.vmx", folder)
@@ -221,7 +221,7 @@ def test_refresh_enrichment_isolation():
             if "VM A" in command:
                 raise app.SSHError("SSH command timed out after 8s: "
                                    "/usr/bin/vmrun -T ws getGuestIPAddress")
-            return 0, "10.0.0.50\n", ""
+            return 0, "192.168.1.50\n", ""
         if "listSnapshots" in command:
             if "VM C" in command:
                 raise app.SSHError("SSH command timed out after 10s: "
@@ -263,7 +263,7 @@ def test_refresh_enrichment_isolation():
               and host["disk_total_gb"] > 0 and host["uptime_s"] > 0
               and host["last_seen"], str(dict(host)))
         check("healthy VM got IP + snapshots",
-              rows[1]["ip"] == "10.0.0.50"
+              rows[1]["ip"] == "192.168.1.50"
               and rows[1]["snapshot_count"] == 1)
         check("timed-out VM still present",
               rows[0]["state"] == "running"
@@ -860,6 +860,346 @@ def test_api_110():
         app.DB_PATH = old_db
 
 
+
+# ---------------------------------------------------------- 1.2.0 tests
+def test_thumbnails():
+    cmd = app.capture_screen_command("/usr/bin/vmrun",
+                                     "/vm/Lab VM/Lab VM.vmx", "/tmp/t.png")
+    check("captureScreen cmd", "captureScreen" in cmd and "-T ws" in cmd
+          and "'/vm/Lab VM/Lab VM.vmx'" in cmd)
+    check("thumb fresh inside ttl", app.thumbnail_fresh(1000, 120, 1100))
+    check("thumb stale past ttl", not app.thumbnail_fresh(1000, 120, 1200))
+    check("thumb no capture not fresh", not app.thumbnail_fresh(0, 120, 1000))
+    png = app.placeholder_png(64, 36)
+    check("placeholder is png", png.startswith(b"\x89PNG") and len(png) > 100)
+    check("thumb cache path", str(app.thumb_cache_path(7)).endswith("vm-7.png"))
+
+def test_history_trend():
+    # 100 GB free shrinking 1 GB/day over 10 days -> ~90 days left.
+    samples = [(i * 86400, 100 - i) for i in range(11)]
+    tr = app.disk_full_trend(samples)
+    check("trend days", tr and 85 < tr["days"] < 95, str(tr))
+    check("trend rate", tr and abs(tr["rate_gb_per_day"] - 1) < 0.01)
+    check("trend text", "disk full in ~" in app.trend_text(tr))
+    check("trend insufficient samples",
+          app.disk_full_trend([(0, 100), (86400, 99)]) is None)
+    check("trend insufficient span",
+          app.disk_full_trend([(0, 100), (60, 99), (120, 98)]) is None)
+    growing = app.disk_full_trend([(i * 86400, 100 + i) for i in range(5)])
+    check("trend growing honest", growing and not growing["shrinking"]
+          and growing["days"] is None)
+    old_db = _fresh_db("mosvm-hist-")
+    try:
+        now = app.now_ts()
+        with app.connect() as c:
+            for i in range(5):
+                app.record_metric_sample(
+                    c, 1, cpu_pct=10 + i, disk_free_gb=100 - i,
+                    ts_epoch=now - (4 - i) * 86400)
+            c.commit()
+            series = app.history_series(c, host_id=1, hours=24 * 7)
+            check("history series", len(series) == 5)
+            pruned = app.prune_metric_samples(c, 2, now_epoch=now)
+            c.commit()
+            check("history retention prune", pruned == 2, str(pruned))
+            check("history after prune",
+                  len(app.history_series(c, host_id=1, hours=24 * 7)) == 3)
+    finally:
+        app.DB_PATH = old_db
+
+def test_template_deploy_validation():
+    src = {"template": 1, "folder": "Templates"}
+    spec = app.validate_template_deploy(
+        {"name": "web-01", "mode": "linked", "tags": "PROD, web",
+         "customisation_notes": "set hostname", "start_after": True}, src)
+    check("deploy spec", spec["name"] == "web-01"
+          and spec["mode"] == "linked" and spec["tags"] == ["PROD", "web"]
+          and spec["deploy_notes"] == "set hostname"
+          and spec["start_after"] is True)
+    check("deploy start default off",
+          app.validate_template_deploy({"name": "x-1"}, src)["start_after"]
+          is False)
+    for body, source, label in (
+            ({"name": "x"}, {"template": 0}, "non-template rejected"),
+            ({"name": "../evil"}, src, "bad name rejected"),
+            ({"name": "ok-1", "mode": "sideways"}, src, "bad mode rejected")):
+        try:
+            app.validate_template_deploy(body, source)
+            check(label, False)
+        except app.ApiError:
+            check(label, True)
+
+def test_iso_safety():
+    check("iso name ok", app.valid_iso_name("ubuntu-24.04.1.iso"))
+    check("iso name traversal rejected", not app.valid_iso_name("../x.iso"))
+    check("iso name wrong ext", not app.valid_iso_name("x.img"))
+    check("iso dest", app.iso_dest_path("/isos", "a.iso") == "/isos/a.iso")
+    check("iso path under folder",
+          app.check_iso_path("/isos/a.iso", "/isos") == "/isos/a.iso")
+    for path, label in (("/etc/a.iso", "iso escape rejected"),
+                        ("/isos/../etc/a.iso", "iso dotdot rejected"),
+                        ("/isos/a.img", "iso ext rejected")):
+        try:
+            app.check_iso_path(path, "/isos"); check(label, False)
+        except app.ApiError:
+            check(label, True)
+    check("iso upload guard ok",
+          app.check_iso_upload("a.iso", 1000, 10**9) == "a.iso")
+    try:
+        app.check_iso_upload("a.iso", 10**10, 10**9)
+        check("iso upload too big rejected", False)
+    except app.ApiError as e:
+        check("iso upload too big rejected", e.status == 413)
+    listing = app.parse_iso_listing(
+        "1000\t1700000000\t/isos/b.iso\n2000\t1700001000\t/isos/a.iso\n"
+        "junk line\n")
+    check("iso listing parse", [i["name"] for i in listing] == ["a.iso", "b.iso"]
+          and listing[0]["size_bytes"] == 2000
+          and listing[0]["modified_at"].startswith("2023-"))
+
+def test_guest_ops():
+    cmd = app.guest_op_command("/usr/bin/vmrun", "/vm/a/a.vmx", "mo",
+                               "s3cret-pw", "run", program="/bin/echo",
+                               args=["hello world"])
+    check("guest run cmd", "runProgramInGuest" in cmd
+          and "'hello world'" in cmd and "-gu mo" in cmd)
+    cmd2 = app.guest_op_command("vmrun", "/vm/a/a.vmx", "mo", "pw",
+                                "copy_in", host_path="/tmp/x",
+                                guest_path="/home/mo/x")
+    check("guest copy-in cmd", "copyFileFromHostToGuest" in cmd2)
+    detail = app.guest_audit_detail("run", "/usr/bin/id", ["-u"], username="mo")
+    check("guest audit no password", "s3cret" not in detail
+          and "/usr/bin/id" in detail)
+    long_detail = app.guest_audit_detail("run", "/bin/x", ["y" * 500])
+    check("guest audit truncated", len(long_detail) <= 340)
+    check("guest path posix", app.valid_guest_path("/home/mo/f"))
+    check("guest path windows", app.valid_guest_path("C:\\Users\\mo\\f"))
+    check("guest path relative rejected", not app.valid_guest_path("etc/passwd"))
+    # Credential non-storage: per-op creds without remember stay unstored.
+    old_db = _fresh_db("mosvm-guest-")
+    try:
+        with app.connect() as c:
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state) "
+                      "VALUES(1,'/vm/G/G.vmx','G','running')")
+            vm = c.execute("SELECT * FROM vms").fetchone()
+            user, _pw = app._guest_credentials(
+                c, vm, {"username": "mo", "password": "per-op-pw"})
+            fresh = c.execute("SELECT * FROM vms").fetchone()
+            check("guest creds not stored by default",
+                  user == "mo" and not fresh["guest_pass_enc"])
+            app._guest_credentials(c, fresh, {"username": "mo",
+                "password": "vault-pw", "remember": True})
+            fresh = c.execute("SELECT * FROM vms").fetchone()
+            check("guest vault opt-in encrypted",
+                  fresh["guest_pass_enc"]
+                  and "vault-pw" not in fresh["guest_pass_enc"]
+                  and app.decrypt_secret(fresh["guest_pass_enc"]) == "vault-pw")
+    finally:
+        app.DB_PATH = old_db
+
+def test_nic_disk_parse_edit():
+    kv = app.parse_vmx(VMX + 'ethernet1.present = "TRUE"\n'
+                       'ethernet1.connectionType = "custom"\n'
+                       'ethernet1.vnet = "VMnet2"\n'
+                       'ethernet1.virtualDev = "vmxnet3"\n'
+                       'scsi0:1.present = "TRUE"\n'
+                       'scsi0:1.fileName = "data.vmdk"\n'
+                       'ide1:0.present = "TRUE"\n'
+                       'ide1:0.deviceType = "cdrom-image"\n'
+                       'ide1:0.fileName = "/isos/a.iso"\n')
+    nics = app.parse_nics(kv)
+    check("nic parse", len(nics) == 2 and nics[1]["label"] == "custom (VMnet2)"
+          and nics[0]["connection_type"] == "nat")
+    upd = app.nic_updates(0, {"connection_type": "bridged"}, existing=nics[0])
+    check("nic edit updates", upd["ethernet0.connectionType"] == "bridged"
+          and upd["ethernet0.vnet"] is None)
+    upd2 = app.nic_updates(2, {"connection_type": "custom", "vnet": "8"})
+    check("nic add custom", upd2["ethernet2.vnet"] == "VMnet8"
+          and upd2["ethernet2.virtualDev"] == "e1000e")
+    try:
+        app.nic_updates(2, {"connection_type": "custom"})
+        check("nic custom needs vnet", False)
+    except app.ApiError:
+        check("nic custom needs vnet", True)
+    check("next nic index", app.next_nic_index(kv) == 2)
+    rem = app.remove_nic_updates(kv, 1)
+    check("nic remove updates", rem and all(v is None for v in rem.values())
+          and "ethernet1.vnet" in rem)
+    disks = app.parse_disks(kv)
+    check("disk parse", [d["device"] for d in disks] == ["scsi0:0", "scsi0:1"])
+    check("next disk device", app.next_disk_device(kv) == "scsi0:2")
+    check("cdrom parse", app.parse_cdroms(kv)[0]["file"] == "/isos/a.iso")
+    check("cdrom detach updates",
+          app.cdrom_updates("ide1:0", None)["ide1:0.fileName"] is None)
+    check("vdisk create cmd", "-c" in app.vdisk_create_command(
+        "/usr/bin/vmware-vdiskmanager", "/vm/a/d.vmdk", 20)
+        and "20GB" in app.vdisk_create_command("vd", "/vm/a/d.vmdk", 20))
+    check("vdisk expand cmd", "-x" in app.vdisk_expand_command(
+        "vd", "/vm/a/d.vmdk", 40, 20))
+    try:
+        app.vdisk_expand_command("vd", "/vm/a/d.vmdk", 10, 20)
+        check("vdisk shrink rejected", False)
+    except app.ApiError:
+        check("vdisk shrink rejected", True)
+    usage = app.parse_ps_vmware(
+        " 12.5 1048576 /usr/lib/vmware/bin/vmware-vmx -s x /vm/Lab/Lab.vmx\n"
+        "  1.0 1000 /usr/bin/other\n", ["/vm/Lab/Lab.vmx"])
+    check("ps usage parse", usage["/vm/Lab/Lab.vmx"]["cpu_pct"] == 12.5
+          and usage["/vm/Lab/Lab.vmx"]["mem_used_mb"] == 1024)
+
+def test_api_120():
+    old_db = _fresh_db("mosvm-api120-")
+    from http.server import ThreadingHTTPServer
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True); t.start()
+    base = f"http://127.0.0.1:{port}"
+    def req(method, path, body=None, cookie=None, raw=None, headers=None):
+        r = urllib.request.Request(base + path, method=method,
+            data=raw if raw is not None else
+                 (json.dumps(body).encode() if body is not None else None),
+            headers={"Content-Type": "application/json",
+                     **({"Cookie": cookie} if cookie else {}),
+                     **(headers or {})})
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                data = resp.read()
+                try:
+                    return resp.status, json.loads(data or b"{}"), resp.headers
+                except ValueError:
+                    return resp.status, data, resp.headers
+        except urllib.error.HTTPError as e:
+            data = e.read()
+            try:
+                return e.code, json.loads(data or b"{}"), e.headers
+            except ValueError:
+                return e.code, data, e.headers
+    try:
+        s, b, h = req("POST", "/api/setup", {"username": "admin",
+                       "password": "test-password-123"})
+        cookie = h.get("Set-Cookie", "").split(";")[0]
+        if not cookie:
+            s, b, h = req("POST", "/api/login", {"username": "admin",
+                           "password": "test-password-123"})
+            cookie = h.get("Set-Cookie", "").split(";")[0]
+        with app.connect() as c:
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state,template,"
+                      "folder,nics_json,disks_json) VALUES(1,"
+                      "'/vm/T/T.vmx','Tpl','stopped',1,'Templates',?,?)",
+                      (json.dumps([{"index": 0, "label": "nat",
+                                    "connection_type": "nat"}]),
+                       json.dumps([{"device": "scsi0:0",
+                                    "file": "T.vmdk"}])))
+            tpl_id = c.execute("SELECT id FROM vms").fetchone()[0]
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state) "
+                      "VALUES(1,'/vm/R/R.vmx','Run','stopped')")
+            vm_id = c.execute("SELECT MAX(id) FROM vms").fetchone()[0]
+            now = app.now_ts()
+            for i in range(4):
+                app.record_metric_sample(
+                    c, 1, cpu_pct=20, mem_pct=50, disk_pct=60,
+                    disk_free_gb=100 - i, ts_epoch=now - (3 - i) * 86400)
+            c.commit()
+        s, b, _ = req("GET", "/api/templates", cookie=cookie)
+        check("api templates list", s == 200 and len(b["templates"]) == 1)
+        s, b, _ = req("POST", f"/api/templates/{vm_id}/deploy",
+                      {"name": "nope-1"}, cookie=cookie)
+        check("api deploy non-template rejected", s == 400, str(b))
+        s, b, _ = req("GET", "/api/history?hours=200", cookie=cookie)
+        check("api history + trend", s == 200
+              and len(b["host_samples"]) == 4 and b["trend"]
+              and "disk full" in b["trend_text"], str(b)[:300])
+        s, b, _ = req("GET", "/api/networks", cookie=cookie)
+        check("api networks overview", s == 200
+              and b["networks"][0]["label"] == "nat"
+              and b["networks"][0]["vms"][0]["vm_name"] == "Tpl")
+        s, b, hdrs = req("GET", f"/api/vms/{vm_id}/thumbnail", cookie=cookie)
+        check("api thumbnail placeholder png", s == 200
+              and isinstance(b, bytes) and b.startswith(b"\x89PNG")
+              and hdrs.get("X-MosVM-Thumbnail") == "placeholder")
+        s, b, _ = req("GET", f"/api/vms/{vm_id}/nics", cookie=cookie)
+        check("api nics list", s == 200 and b["nics"] == [])
+        s, b, _ = req("DELETE", f"/api/vms/{tpl_id}/nics/0", {}, cookie=cookie)
+        check("api nic remove needs approval", s == 202
+              and b["approval_required"], str(b))
+        s, b, _ = req("DELETE", f"/api/vms/{tpl_id}/disks/scsi0:0",
+                      {"delete_file": False}, cookie=cookie)
+        check("api disk remove needs approval", s == 202
+              and b["approval_required"], str(b))
+        s, b, _ = req("POST", f"/api/vms/{vm_id}/guest/run",
+                      {"username": "mo", "password": "pw",
+                       "program": "/bin/id"}, cookie=cookie)
+        check("api guest run stopped vm 409", s == 409, str(b))
+        s, b, _ = req("POST", f"/api/vms/{vm_id}/guest/vault",
+                      {"username": "mo", "password": "vault-pw-123"},
+                      cookie=cookie)
+        check("api guest vault save", s == 200
+              and "vault-pw-123" not in json.dumps(b))
+        s, b, _ = req("GET", f"/api/vms/{vm_id}/guest", cookie=cookie)
+        check("api guest info vault flag", s == 200 and b["has_vault"])
+        s, b, _ = req("DELETE", f"/api/hosts/1/isos",
+                      {"path": "/isos/a.iso"}, cookie=cookie)
+        check("api iso delete needs confirm", s == 400, str(b))
+        s, b, _ = req("POST", "/api/hosts/1/isos/upload?name=evil.img",
+                      raw=b"x" * 10, cookie=cookie)
+        check("api iso upload ext guard", s == 400, str(b))
+        s, b, _ = req("POST", "/api/settings",
+                      {"thumb_ttl_s": 60, "history_interval_s": 120},
+                      cookie=cookie)
+        check("api settings 120", s == 200 and b["thumb_ttl_s"] == 60
+              and b["history_interval_s"] == 120)
+        s, b, _ = req("POST", "/api/reports/preview",
+                      {"template": "capacity_trend", "filters": {}},
+                      cookie=cookie)
+        check("api capacity trend report", s == 200 and b["rows"]
+              and "disk full" in str(b["rows"]), str(b)[:300])
+        # RBAC: read-only cannot guest/iso/network-edit.
+        req("POST", "/api/users", {"username": "reader2",
+            "password": "test-password-123", "role": "Read-only"},
+            cookie=cookie)
+        s, b, h = req("POST", "/api/login", {"username": "reader2",
+                       "password": "test-password-123"})
+        rcookie = h.get("Set-Cookie", "").split(";")[0]
+        s, b, _ = req("POST", f"/api/vms/{vm_id}/guest/run",
+                      {"username": "x", "password": "y", "program": "/bin/id"},
+                      cookie=rcookie)
+        check("api readonly cannot guest op", s == 403, str(b))
+        s, b, _ = req("DELETE", "/api/hosts/1/isos",
+                      {"path": "/isos/a.iso", "confirm": True},
+                      cookie=rcookie)
+        check("api readonly cannot delete iso", s == 403, str(b))
+        s, b, _ = req("POST", f"/api/vms/{vm_id}/nics",
+                      {"connection_type": "nat"}, cookie=rcookie)
+        check("api readonly cannot add nic", s == 403, str(b))
+    finally:
+        server.shutdown()
+        app.DB_PATH = old_db
+
+
+def test_vnc_grab():
+    import struct as _st
+    class FakeChannel:
+        def __init__(self, data):
+            self.buf = data; self.sent = b""
+        def recv(self, n):
+            chunk, self.buf = self.buf[:n], self.buf[n:]
+            return chunk
+        def sendall(self, data):
+            self.sent += data
+    # Server: banner, security [none], result ok, ServerInit 2x1,
+    # FramebufferUpdate 1 rect raw: red pixel, green pixel (B,G,R,x).
+    server = (b"RFB 003.008\n" + bytes([1, 1]) + _st.pack(">I", 0)
+              + _st.pack(">HH", 2, 1) + bytes(16) + _st.pack(">I", 4)
+              + b"demo"
+              + bytes([0, 0]) + _st.pack(">H", 1)
+              + _st.pack(">HHHHi", 0, 0, 2, 1, 0)
+              + bytes([0, 0, 255, 0, 0, 255, 0, 0]))
+    ch = FakeChannel(server)
+    png = app.vnc_grab_png(ch, "")
+    check("vnc grab png", png.startswith(b"\x89PNG") and len(png) > 60)
+    check("vnc grab requested raw update", bytes([3, 0]) in ch.sent)
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -870,6 +1210,9 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
+    test_thumbnails(); test_history_trend()
+    test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
+    test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     failed = [n for n, ok in PASS if not ok]
     print(f"\n{len(PASS) - len(failed)}/{len(PASS)} checks passed")
     sys.exit(1 if failed else 0)

@@ -15,7 +15,7 @@ pure helpers unit-test on a bare Python 3.12:
 Secrets are encrypted at rest and never logged, audited or returned.
 """
 import base64, csv, hashlib, hmac, io, ipaddress, json, os, posixpath, re
-import secrets, select, shlex, smtplib, socket, sqlite3, ssl, struct
+import secrets, select, shlex, smtplib, socket, sqlite3, ssl, struct, zlib
 import threading, time, urllib.request
 from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -39,6 +39,7 @@ PERMISSIONS = [
     "hosts.manage", "automation.manage", "alerts.view", "alerts.manage",
     "users.manage", "approvals.view", "approvals.approve",
     "reports.view", "reports.export", "audit.view", "settings.manage",
+    "guest.operate", "iso.manage",
 ]
 ROLES = {
     "Super Admin": list(PERMISSIONS),
@@ -46,7 +47,7 @@ ROLES = {
                  if p not in ("users.manage", "settings.manage")],
     "Operator": ["dashboard.view", "vms.view", "vms.operate",
                  "snapshots.manage", "approvals.view", "reports.view",
-                 "alerts.view"],
+                 "alerts.view", "guest.operate"],
     "Read-only": ["dashboard.view", "vms.view", "reports.view"],
 }
 REPORT_TEMPLATES = {
@@ -55,6 +56,7 @@ REPORT_TEMPLATES = {
     "snapshot_age": "Snapshot report",
     "user_activity": "User activity",
     "power_events": "Power events",
+    "capacity_trend": "Capacity trend (disk-full forecast)",
 }
 VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
               "unpause", "hard_off", "power_cycle")
@@ -74,6 +76,12 @@ HELP = {
     "Autostart & schedules": "Per-VM autostart flag, boot order and delay (VM inspector), a Start autostart VMs action per host, and optional host-boot detection (uptime reset or offline-to-online) that starts autostart VMs — OFF by default per host. Schedules run power on/off/restart/hard-off or snapshot actions per VM, folder or tag on a cron expression or preset; destructive scheduled actions can be set to need approval first. Nothing is scheduled or autostarted until you create and enable it.",
     "Snapshot policies": "Daily/weekly snapshot policies per VM, folder or tag with keep-N retention. MosVM only ever prunes snapshots that the same policy created and recorded in its own database — manual snapshots are never pruned, whatever their name. Use Dry run to preview creates/prunes. No policies exist by default.",
     "Alerts": "Health alerts for host CPU/RAM/disk thresholds (disk warn 90% / crit 95% by default), host unreachable, refresh failures, missing VMs and VMs that stop unexpectedly. Alerts are deduplicated with a cooldown, can be acknowledged or snoozed, and are kept in history. Email (SMTP) and webhook delivery only happen after you configure and enable a channel in Alerts settings — nothing is sent externally by default.",
+    "Thumbnails": "Grid view shows a live screen thumbnail per running VM, captured read-only with vmrun captureScreen over SSH and cached in MosVM's data volume with a TTL (Settings: thumbnail TTL / refresh interval). Capture can fail when the guest has no display yet or Tools is not running — MosVM then shows an honest placeholder with the reason, never a stale image presented as live.",
+    "Resource history": "Host and per-VM CPU/RAM/disk samples are recorded on every inventory refresh and by a background sampler (configurable interval and retention in Host & SSH settings). Per-VM usage is best-effort from the host's vmware-vmx process stats; gaps are shown honestly. The capacity trend fits disk-free history and estimates 'disk full in ~X days' only when there are enough samples over enough time and free space is actually shrinking.",
+    "Templates": "Mark any VM as a template (metadata or Templates page), then Deploy from template: full or linked clone with name, folder, tags, guest-customisation notes (stored and shown on the new VM) and optional start-after-deploy (off by default).",
+    "ISO library": "Browse, upload (streamed over SFTP with a size guard and progress), attach/detach as a VM's CD/DVD and delete ISOs in the host ISO folder. Attach/detach edits the .vmx with a backup; on a running VM the change takes effect at next power-on. Deleting an ISO is admin-only (iso.manage), needs confirmation and is audited.",
+    "Guest operations": "Run a program in the guest and copy files in/out via vmrun guest operations (needs VMware Tools). Guest credentials are entered per operation and never stored unless you tick 'remember' — then they are kept in an encrypted per-VM vault you can clear at any time. Every guest operation is audited with the command truncated and passwords never logged. Note vmrun passes the guest password on its command line on the host, briefly visible in the host process list.",
+    "Network & hardware": "Per-VM NIC editor (bridged/NAT/host-only/custom VMnet, add/remove) and a vmnet overview of which VMs sit on which network. Hardware editor adds/resizes disks via vmware-vdiskmanager when present on the host (honest error when missing; resize only grows). Structural changes need the VM stopped, every .vmx edit is backed up first, and removing a NIC or disk needs approval.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
 
@@ -388,7 +396,7 @@ def derive_vm_folder(vmx_path, vm_folder, inventory=None):
     """Folder for a VM: Workstation inventory first, then path layout.
 
     VMs directly under <vm_folder>/<VM>/<vm>.vmx belong to the root folder
-    named after vm_folder, never 'Unfiled'. VMs nested in
+    named after vm_folder never 'Unfiled'. VMs nested in
     group folders (<vm_folder>/Group/<VM>/...) use the group path.
     """
     root_name = posixpath.basename((vm_folder or "").rstrip("/")) or "All VMs"
@@ -415,6 +423,380 @@ def parse_meminfo(text):
     used_mb = max(0, total_mb - avail_mb)
     return total_mb, used_mb
 
+# ------------------------------------------------- 1.2.0 pure helpers
+def capture_screen_command(vmrun, vmx_path, out_png):
+    """Pure: read-only vmrun captureScreen command (quoted)."""
+    return " ".join(shlex.quote(str(x)) for x in
+                    [vmrun or "vmrun", "-T", "ws", "captureScreen",
+                     vmx_path, out_png])
+
+def thumb_cache_path(vm_id):
+    return DATA_DIR / "thumbnails" / f"vm-{int(vm_id)}.png"
+
+def thumbnail_fresh(captured_epoch, ttl_s, now_epoch=None):
+    """True if a cached thumbnail is younger than the TTL."""
+    if not captured_epoch:
+        return False
+    now_epoch = now_ts() if now_epoch is None else now_epoch
+    return 0 <= (now_epoch - int(captured_epoch)) < max(1, int(ttl_s))
+
+def png_encode(width, height, rgb_rows):
+    """Minimal PNG encoder (8-bit RGB). rgb_rows: list of bytes rows."""
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    raw = b"".join(b"\x00" + row for row in rgb_rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+def placeholder_png(width=320, height=180):
+    """Honest placeholder tile (dark slate, teal border) — no fake screen."""
+    rows = []
+    for y in range(height):
+        row = bytearray()
+        for x in range(width):
+            border = x < 3 or y < 3 or x >= width - 3 or y >= height - 3
+            row += bytes((20, 184, 166) if border else (30, 41, 59))
+        rows.append(bytes(row))
+    return png_encode(width, height, rows)
+
+def disk_full_trend(samples, min_samples=3, min_span_s=3600):
+    """Linear fit of disk-free over time -> forecast dict or None.
+
+    samples: iterable of (epoch, free_gb) or dicts with ts_epoch/
+    disk_free_gb. Returns None (honest 'not enough data') unless there
+    are >=min_samples spanning >=min_span_s and free space is shrinking.
+    """
+    pts = []
+    for smp in samples or []:
+        if isinstance(smp, dict):
+            t, free = smp.get("ts_epoch"), smp.get("disk_free_gb")
+        else:
+            t, free = smp[0], smp[1]
+        if t is not None and free is not None:
+            pts.append((float(t), float(free)))
+    pts.sort()
+    if len(pts) < min_samples:
+        return None
+    span = pts[-1][0] - pts[0][0]
+    if span < min_span_s:
+        return None
+    n = len(pts)
+    mt = sum(p[0] for p in pts) / n
+    mf = sum(p[1] for p in pts) / n
+    denom = sum((p[0] - mt) ** 2 for p in pts)
+    if denom == 0:
+        return None
+    slope = sum((p[0] - mt) * (p[1] - mf) for p in pts) / denom  # GB/sec
+    if slope >= 0:
+        return {"days": None, "rate_gb_per_day": round(-slope * 86400, 3),
+                "samples": n, "span_days": round(span / 86400, 2),
+                "free_gb": pts[-1][1], "shrinking": False}
+    rate = -slope * 86400
+    days = pts[-1][1] / rate if rate > 0 else None
+    return {"days": round(days, 1) if days is not None else None,
+            "rate_gb_per_day": round(rate, 3), "samples": n,
+            "span_days": round(span / 86400, 2),
+            "free_gb": pts[-1][1], "shrinking": True}
+
+def trend_text(trend):
+    if not trend:
+        return "insufficient history yet"
+    if not trend.get("shrinking"):
+        return "free space stable or growing"
+    return f"disk full in ~{trend['days']} days at current rate"
+
+def validate_template_deploy(body, source):
+    """Pure validation for deploy-from-template. Returns clean dict."""
+    body = body or {}
+    if not source or not source.get("template"):
+        raise ApiError(400, "Source VM is not marked as a template — "
+                            "mark it as a template first")
+    name = str(body.get("name") or "").strip()
+    if not valid_vm_name(name):
+        raise ApiError(400, "Invalid VM name for the deployed VM")
+    mode = str(body.get("mode") or body.get("clone_mode")
+               or body.get("clone_type") or "full").lower()
+    if mode not in ("full", "linked"):
+        raise ApiError(400, "Deploy mode must be full or linked")
+    tags = body.get("tags") or []
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
+    notes = str(body.get("customisation_notes")
+                or body.get("customization_notes")
+                or body.get("deploy_notes") or "")[:2000]
+    return {"name": name, "mode": mode,
+            "folder": str(body.get("folder") or source.get("folder") or ""),
+            "tags": [str(t)[:40] for t in tags][:20],
+            "deploy_notes": notes,
+            "start_after": bool(body.get("start_after"))}
+
+_ISO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,180}\.iso$", re.I)
+def valid_iso_name(name):
+    return bool(isinstance(name, str) and _ISO_NAME_RE.match(name)
+                and ".." not in name and "/" not in name
+                and "\\" not in name)
+
+def iso_dest_path(folder, name):
+    if not folder or not posixpath.isabs(folder):
+        raise ApiError(400, "ISO folder is not configured as an absolute "
+                            "path on the host")
+    if not valid_iso_name(name or ""):
+        raise ApiError(400, "ISO file name must end in .iso and contain "
+                            "only letters, digits, space, . _ + ( ) -")
+    return posixpath.join(posixpath.normpath(folder), name)
+
+def check_iso_path(path, folder):
+    """An ISO path must live directly under the ISO folder (no escapes)."""
+    if not path or not posixpath.isabs(path):
+        raise ApiError(400, "ISO path must be absolute")
+    if not str(path).lower().endswith(".iso"):
+        raise ApiError(400, "Only .iso files are managed here")
+    if folder and not path_under(path, folder):
+        raise ApiError(400, "ISO path is outside the configured ISO folder")
+    if ".." in str(path).split("/"):
+        raise ApiError(400, "ISO path must not contain ..")
+    return posixpath.normpath(path)
+
+def check_iso_upload(name, size_bytes, max_bytes):
+    dest_name = posixpath.basename(str(name or ""))
+    if not valid_iso_name(dest_name):
+        raise ApiError(400, "Upload must be a .iso file with a safe name")
+    if size_bytes is not None:
+        if int(size_bytes) <= 0:
+            raise ApiError(400, "Upload is empty")
+        if int(size_bytes) > int(max_bytes):
+            raise ApiError(413, f"ISO is larger than the configured "
+                                f"{int(max_bytes)//1073741824} GB upload guard")
+    return dest_name
+
+def parse_iso_listing(output):
+    """find -printf '%s\\t%T@\\t%p' lines -> [{name,path,size,mtime}]."""
+    isos = []
+    for line in str(output or "").splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3 or not parts[2].lower().endswith(".iso"):
+            continue
+        try:
+            mtime = int(float(parts[1]))
+        except ValueError:
+            mtime = 0
+        isos.append({"path": parts[2],
+                     "name": posixpath.basename(parts[2]),
+                     "size_bytes": int(parts[0]) if parts[0].isdigit() else 0,
+                     "modified_at": datetime.fromtimestamp(
+                         mtime, timezone.utc).isoformat(timespec="seconds")
+                     if mtime else ""})
+    isos.sort(key=lambda x: x["name"].lower())
+    return isos
+
+def valid_guest_path(path):
+    p = str(path or "")
+    if not p or "\n" in p or "\r" in p or len(p) > 512:
+        return False
+    return p.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\\\/]", p))
+
+def guest_op_command(vmrun, vmx_path, username, password, op,
+                     program="", args=None, host_path="", guest_path="",
+                     wait=True):
+    """Pure vmrun guest-operations command construction.
+
+    The guest password is part of the vmrun command line on the host
+    (briefly visible in its process list) — callers must never log or
+    audit the returned string.
+    """
+    base = [vmrun or "vmrun", "-T", "ws", "-gu", str(username),
+            "-gp", str(password)]
+    if op == "run":
+        if not program or "\n" in str(program):
+            raise ApiError(400, "Guest program is required")
+        tail = ["runProgramInGuest", vmx_path]
+        if not wait:
+            tail.append("-noWait")
+        tail.append(str(program))
+        tail += [str(a) for a in (args or [])][:32]
+    elif op == "copy_in":
+        tail = ["copyFileFromHostToGuest", vmx_path, host_path, guest_path]
+    elif op == "copy_out":
+        tail = ["copyFileFromGuestToHost", vmx_path, guest_path, host_path]
+    else:
+        raise ValueError(f"unknown guest op: {op}")
+    return " ".join(shlex.quote(str(x)) for x in base + tail)
+
+def guest_audit_detail(op, program="", args=None, guest_path="",
+                       username=""):
+    """Audit-safe detail: truncated, redacted, never any password."""
+    if op == "run":
+        detail = f"run {program} {' '.join(str(a) for a in (args or []))}"
+    else:
+        detail = f"{op} {guest_path}"
+    return redact_text(detail.strip())[:300] + \
+        (f" as guest user {username}" if username else "")
+
+_NIC_TYPES = ("bridged", "nat", "hostonly", "custom")
+def parse_nics(kv):
+    """ethernetN.* from a parsed .vmx dict -> sorted NIC list."""
+    idx = sorted({int(m.group(1)) for k in (kv or {})
+                  for m in [re.match(r"ethernet(\d+)\.present$", k)]
+                  if m and str(kv[k]).lower() == "true"})
+    nics = []
+    for i in idx:
+        g = lambda key: kv.get(f"ethernet{i}.{key}", "")
+        conn = (g("connectiontype") or "nat").lower()
+        nics.append({"index": i, "connection_type": conn,
+                     "vnet": g("vnet"), "virtual_dev": g("virtualdev"),
+                     "address_type": g("addresstype"),
+                     "address": g("address") or g("generatedaddress"),
+                     "start_connected":
+                         g("startconnected").lower() != "false",
+                     "label": (f"custom ({g('vnet')})"
+                               if conn == "custom" and g("vnet") else conn)})
+    return nics
+
+def nic_updates(index, spec, existing=None):
+    """Pure .vmx updates to create/edit ethernet<index> from a spec."""
+    spec = spec or {}
+    conn = str(spec.get("connection_type") or spec.get("network")
+               or "nat").lower().replace("host-only", "hostonly")
+    if conn not in _NIC_TYPES:
+        raise ApiError(400, "connection_type must be bridged, nat, "
+                            "hostonly or custom")
+    updates = {f"ethernet{index}.present": "TRUE",
+               f"ethernet{index}.connectionType": conn}
+    if conn == "custom":
+        vmnet = normalise_vmnet(spec.get("vnet") or spec.get("vmnet"))
+        if not vmnet:
+            raise ApiError(400, "vnet is required for custom networking")
+        updates[f"ethernet{index}.vnet"] = vmnet
+    else:
+        updates[f"ethernet{index}.vnet"] = None
+    if not existing:
+        updates[f"ethernet{index}.virtualDev"] = \
+            str(spec.get("virtual_dev") or "e1000e")
+        if updates[f"ethernet{index}.virtualDev"] not in \
+                ("e1000e", "e1000", "vmxnet3", "vlance"):
+            raise ApiError(400, "virtual_dev must be e1000e, e1000, "
+                                "vmxnet3 or vlance")
+        updates[f"ethernet{index}.addressType"] = "generated"
+    if spec.get("start_connected") is not None:
+        updates[f"ethernet{index}.startConnected"] = \
+            "TRUE" if spec["start_connected"] else "FALSE"
+    return updates
+
+def remove_nic_updates(kv, index):
+    return {k: None for k in (kv or {})
+            if re.match(rf"ethernet{int(index)}\.", k)}
+
+def next_nic_index(kv):
+    used = {int(m.group(1)) for k in (kv or {})
+            for m in [re.match(r"ethernet(\d+)\.", k)] if m}
+    i = 0
+    while i in used:
+        i += 1
+    if i > 9:
+        raise ApiError(400, "VM already has the maximum of 10 NICs")
+    return i
+
+_DISK_RE = re.compile(r"^(scsi|sata|ide|nvme)(\d+):(\d+)\.filename$")
+def parse_disks(kv):
+    disks = []
+    for k, v in sorted((kv or {}).items()):
+        m = _DISK_RE.match(k)
+        if not m or not str(v).lower().endswith(".vmdk"):
+            continue
+        dev = k[:-len(".filename")]
+        if str(kv.get(dev + ".present", "true")).lower() == "false":
+            continue
+        disks.append({"device": dev, "controller": m.group(1),
+                      "bus": int(m.group(2)), "unit": int(m.group(3)),
+                      "file": v})
+    return disks
+
+def parse_cdroms(kv):
+    cds = []
+    for k, v in sorted((kv or {}).items()):
+        m = re.match(r"^(ide|sata|scsi)(\d+):(\d+)\.devicetype$", k)
+        if m and "cdrom" in str(v).lower():
+            dev = k[:-len(".devicetype")]
+            cds.append({"device": dev, "file": kv.get(dev + ".filename", ""),
+                        "device_type": v,
+                        "start_connected": kv.get(
+                            dev + ".startconnected", "").lower() == "true"})
+    return cds
+
+def cdrom_updates(device, iso_path):
+    """Attach (iso_path) or detach (None/'') a CD/DVD device."""
+    if iso_path:
+        return {f"{device}.present": "TRUE",
+                f"{device}.fileName": iso_path,
+                f"{device}.deviceType": "cdrom-image",
+                f"{device}.startConnected": "TRUE",
+                f"{device}.autodetect": None}
+    return {f"{device}.fileName": None,
+            f"{device}.deviceType": "cdrom-raw",
+            f"{device}.autodetect": "TRUE",
+            f"{device}.startConnected": "FALSE"}
+
+def next_disk_device(kv, controller="scsi"):
+    used = {(d["bus"], d["unit"]) for d in parse_disks(kv)
+            if d["controller"] == controller}
+    used |= {(int(m.group(1)), int(m.group(2)))
+             for k in (kv or {})
+             for m in [re.match(rf"{controller}(\d+):(\d+)\.", k)] if m}
+    for unit in range(0, 16):
+        if unit == 7 and controller == "scsi":
+            continue
+        if (0, unit) not in used:
+            return f"{controller}0:{unit}"
+    raise ApiError(400, f"No free {controller} slot for another disk")
+
+def add_disk_updates(device, filename):
+    controller = re.match(r"^([a-z]+)", device).group(1)
+    updates = {f"{controller}0.present": "TRUE",
+               f"{device}.present": "TRUE",
+               f"{device}.fileName": filename}
+    if controller == "scsi":
+        updates["scsi0.virtualDev"] = "lsilogic"
+    return updates
+
+def remove_disk_updates(kv, device):
+    return {k: None for k in (kv or {}) if k.startswith(device + ".")}
+
+def vdisk_create_command(vdisk, path, size_gb):
+    return " ".join(shlex.quote(str(x)) for x in
+                    [vdisk, "-c", "-s", f"{int(size_gb)}GB", "-a",
+                     "lsilogic", "-t", "0", path])
+
+def vdisk_expand_command(vdisk, path, new_size_gb, current_gb=None):
+    new_size_gb = int(new_size_gb)
+    if current_gb is not None and new_size_gb <= float(current_gb):
+        raise ApiError(400, "Disk resize only grows: new size must be "
+                            f"larger than the current {current_gb} GB")
+    return " ".join(shlex.quote(str(x)) for x in
+                    [vdisk, "-x", f"{new_size_gb}GB", path])
+
+def parse_ps_vmware(output, vmx_paths):
+    """`ps -eo pcpu,rss,args` -> {vmx_path: {cpu_pct, mem_used_mb}}.
+
+    Best-effort: a vmware-vmx process whose args mention the .vmx path.
+    """
+    out = {}
+    for line in str(output or "").splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3 or "vmware-vmx" not in parts[2]:
+            continue
+        try:
+            cpu, rss_kb = float(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        for path in vmx_paths or []:
+            if path in parts[2]:
+                out[path] = {"cpu_pct": round(cpu, 1),
+                             "mem_used_mb": rss_kb // 1024}
+    return out
+
+
 # ------------------------------------------------------------------ reports
 def _vm_matches(vm, filters):
     f = filters or {}
@@ -437,7 +819,7 @@ def _vm_matches(vm, filters):
     return True
 
 def build_report(template, vms=None, host=None, audit=None, filters=None,
-                 hosts=None):
+                 hosts=None, trends=None):
     """Pure report builder from already-loaded rows (dicts)."""
     vms = [v for v in (vms or []) if _vm_matches(v, filters)]
     host = host or {}
@@ -481,6 +863,9 @@ def build_report(template, vms=None, host=None, audit=None, filters=None,
                 ["  Memory %", h.get("mem_pct", 0)],
                 ["  Disk %", h.get("disk_pct", 0)],
                 ["  Disk free GB", h.get("disk_free_gb", 0)],
+                ["  Capacity trend",
+                 trend_text((trends or {}).get(h.get("id") or 1))
+                 if trends is not None else "insufficient history yet"],
                 ["  Uptime seconds", h.get("uptime_s", 0)],
                 ["  VMs", len(hvms)],
                 ["  VMs running",
@@ -509,6 +894,22 @@ def build_report(template, vms=None, host=None, audit=None, filters=None,
         summary = {"vms": len(vms), "running": len(running),
                    "mem_pct": host.get("mem_pct", 0),
                    "disk_pct": host.get("disk_pct", 0)}
+    elif template == "capacity_trend":
+        columns = ["Host", "Disk %", "Disk free GB", "Disk total GB",
+                   "Trend", "Shrink rate GB/day", "Samples", "Span days"]
+        rows = []
+        for h in (hosts or [host]):
+            tr = (trends or {}).get(h.get("id") or 1)
+            rows.append([h.get("name") or h.get("address", ""),
+                         h.get("disk_pct", 0), h.get("disk_free_gb", 0),
+                         h.get("disk_total_gb", 0), trend_text(tr),
+                         tr.get("rate_gb_per_day", "") if tr else "",
+                         tr.get("samples", 0) if tr else 0,
+                         tr.get("span_days", 0) if tr else 0])
+        summary = {"hosts": len(rows),
+                   "note": "Forecast needs >=3 samples over >=1 hour and "
+                           "shrinking free space; otherwise it honestly "
+                           "reports insufficient history."}
     elif template == "snapshot_age":
         columns = ["VM", "State", "Snapshot count", "Snapshots", "Critical"]
         with_snaps = [v for v in vms if v.get("snapshot_count")]
@@ -643,7 +1044,16 @@ CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT NOT NULL,
   snapshots_json TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
   vnc_enabled INTEGER NOT NULL DEFAULT 0, vnc_port INTEGER,
   vnc_password_enc TEXT NOT NULL DEFAULT '', last_seen TEXT NOT NULL DEFAULT '',
-  missing INTEGER NOT NULL DEFAULT 0, prev_state TEXT NOT NULL DEFAULT '');
+  missing INTEGER NOT NULL DEFAULT 0, prev_state TEXT NOT NULL DEFAULT '',
+  deploy_notes TEXT NOT NULL DEFAULT '',
+  guest_user_enc TEXT NOT NULL DEFAULT '',
+  guest_pass_enc TEXT NOT NULL DEFAULT '',
+  thumb_at INTEGER NOT NULL DEFAULT 0,
+  thumb_error TEXT NOT NULL DEFAULT '',
+  cpu_pct REAL, mem_pct REAL, mem_used_mb INTEGER,
+  nics_json TEXT NOT NULL DEFAULT '[]',
+  disks_json TEXT NOT NULL DEFAULT '[]',
+  cdroms_json TEXT NOT NULL DEFAULT '[]');
 
 CREATE TABLE IF NOT EXISTS vm_permissions(vm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
   operate INTEGER NOT NULL DEFAULT 1, delete_perm INTEGER NOT NULL DEFAULT 0,
@@ -739,6 +1149,13 @@ CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY,
   snoozed_until TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '',
   notified_at TEXT NOT NULL DEFAULT '', notify_status TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS alerts_key_status ON alerts(alert_key, status);
+CREATE TABLE IF NOT EXISTS metric_samples(id INTEGER PRIMARY KEY,
+  ts_epoch INTEGER NOT NULL DEFAULT 0, ts TEXT NOT NULL DEFAULT '',
+  host_id INTEGER NOT NULL DEFAULT 1, vm_id INTEGER,
+  cpu_pct REAL, mem_pct REAL, mem_used_mb INTEGER, mem_total_mb INTEGER,
+  disk_pct REAL, disk_free_gb REAL, disk_total_gb REAL, disk_gb REAL);
+CREATE INDEX IF NOT EXISTS metric_host_ts ON metric_samples(host_id, ts_epoch);
+CREATE INDEX IF NOT EXISTS metric_vm_ts ON metric_samples(vm_id, ts_epoch);
 """
 DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
     "alert_cpu_warn": "85", "alert_cpu_crit": "95",
@@ -748,7 +1165,10 @@ DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
     "smtp_enabled": "0", "smtp_host": "", "smtp_port": "587",
     "smtp_user": "", "smtp_password_enc": "", "smtp_from": "",
     "smtp_to": "", "smtp_tls": "1",
-    "webhook_enabled": "0", "webhook_url": "", "webhook_auth_enc": ""}
+    "webhook_enabled": "0", "webhook_url": "", "webhook_auth_enc": "",
+    "thumb_ttl_s": "120", "thumb_refresh_s": "60",
+    "history_interval_s": "300", "history_retention_days": "30",
+    "iso_max_gb": "20", "last_history_sample": "0"}
 
 class DBConnection(sqlite3.Connection):
     def __exit__(self, *args):
@@ -812,6 +1232,19 @@ def migrate_db(c):
         c.execute(f"INSERT INTO vms({collist}) SELECT {collist} "
                   "FROM vms_pre110")
         c.execute("DROP TABLE vms_pre110")
+    cols = _table_columns(c, "vms")
+    for col, ddl in (("deploy_notes", "TEXT NOT NULL DEFAULT ''"),
+                     ("guest_user_enc", "TEXT NOT NULL DEFAULT ''"),
+                     ("guest_pass_enc", "TEXT NOT NULL DEFAULT ''"),
+                     ("thumb_at", "INTEGER NOT NULL DEFAULT 0"),
+                     ("thumb_error", "TEXT NOT NULL DEFAULT ''"),
+                     ("cpu_pct", "REAL"), ("mem_pct", "REAL"),
+                     ("mem_used_mb", "INTEGER"),
+                     ("nics_json", "TEXT NOT NULL DEFAULT '[]'"),
+                     ("disks_json", "TEXT NOT NULL DEFAULT '[]'"),
+                     ("cdroms_json", "TEXT NOT NULL DEFAULT '[]'")):
+        if col not in cols:
+            c.execute(f"ALTER TABLE vms ADD COLUMN {col} {ddl}")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS vms_host_path "
               "ON vms(host_id, vmx_path)")
     # Seed hosts from legacy host_config exactly once.
@@ -1025,6 +1458,15 @@ def public_vm(c, user, row):
         "boot_order": d.get("boot_order") or 0,
         "boot_delay_s": d.get("boot_delay_s") or 0,
         "last_seen": d["last_seen"], "missing": bool(d["missing"]),
+        "deploy_notes": d.get("deploy_notes") or "",
+        "has_guest_vault": bool(d.get("guest_pass_enc")),
+        "thumb_at": d.get("thumb_at") or 0,
+        "thumb_error": d.get("thumb_error") or "",
+        "cpu_pct": d.get("cpu_pct"), "mem_pct": d.get("mem_pct"),
+        "mem_used_mb": d.get("mem_used_mb"),
+        "nics": _json_list(d.get("nics_json")),
+        "disks": _json_list(d.get("disks_json")),
+        "cdroms": _json_list(d.get("cdroms_json")),
         "perms": vm_perms(c, user, d["id"]) if user else
                  {"operate": False, "delete": False},
     }
@@ -1507,6 +1949,9 @@ def refresh_host(c, user, ip="", host_id=None):
                 "firmware": "efi" if kv.get("firmware", "").lower() == "efi" else "bios",
                 "vnc_enabled": 1 if vnc_enabled else 0, "vnc_port": vnc_port,
                 "last_seen": now_iso(), "missing": 0,
+                "nics_json": json.dumps(parse_nics(kv)),
+                "disks_json": json.dumps(parse_disks(kv)),
+                "cdroms_json": json.dumps(parse_cdroms(kv)),
             }
             if old:
                 if old["state"] != state:
@@ -1552,13 +1997,15 @@ def refresh_host(c, user, ip="", host_id=None):
                     "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,ip,"
                     "ip_state,vcpus,ram_mb,disk_gb,network,firmware,folder,"
                     "health,vnc_enabled,vnc_port,vnc_password_enc,last_seen,"
-                    "missing) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                    "missing,nics_json,disks_json,cdroms_json) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
                     (host_id, vmx_path, fields["name"], fields["guest_os"], state,
                      ip_addr, ip_state, fields["vcpus"], fields["ram_mb"],
                      fields["disk_gb"], network, fields["firmware"],
                      derived_folder, fields["health"], fields["vnc_enabled"],
                      vnc_port, encrypt_secret(vnc_pw) if vnc_pw else "",
-                     fields["last_seen"]))
+                     fields["last_seen"], fields["nics_json"],
+                     fields["disks_json"], fields["cdroms_json"]))
                 vm_row = c.execute("SELECT * FROM vms WHERE id=?",
                                    (cur.lastrowid,)).fetchone()
             imported.append((vm_row["id"], vmx_path, name, state))
@@ -1608,6 +2055,16 @@ def refresh_host(c, user, ip="", host_id=None):
                 refresh_snapshots(c, client, vmrun, vm_row, timeout=10)
             except Exception as exc:
                 warnings.append(f"{name}: snapshot check failed ({exc})")
+        # Resource history: host sample + best-effort per-VM usage.
+        try:
+            usage = collect_vm_usage(
+                client, [p for _i, p, _n, _s in imported])
+            vm_rows = [c.execute("SELECT * FROM vms WHERE id=?", (i,))
+                       .fetchone() for i, _p, _n, _s in imported]
+            record_history(c, host_id, stats,
+                           [r for r in vm_rows if r], usage)
+        except Exception as exc:
+            warnings.append(f"history sample failed ({exc})")
         if stats is not None:
             persist_host_stats(c, stats, vmrun, host_id)
         running_count = sum(1 for _i, _p, _n, s in imported
@@ -1890,7 +2347,7 @@ def allocate_vnc_port(c):
     return max(5901, (row[0] or 5900) + 1)
 
 def execute_clone(c, user, source, name, mode="full", snapshot=None,
-                  folder=None, tags=None, ip=""):
+                  folder=None, tags=None, ip="", deploy_notes=""):
     if not valid_vm_name(name or ""):
         raise ApiError(400, "Invalid VM name")
     if mode not in ("full", "linked"):
@@ -1926,13 +2383,15 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
         cur = c.execute(
             "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,vcpus,"
             "ram_mb,disk_gb,network,firmware,folder,tags,owner,health,"
-            "last_seen) VALUES(?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?)",
+            "last_seen,deploy_notes,notes) "
+            "VALUES(?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (row["id"], dest_vmx, name, source["guest_os"], source["vcpus"],
              source["ram_mb"], source["disk_gb"], source["network"],
              source["firmware"],
              folder if folder is not None else source["folder"],
              json.dumps(tags) if tags is not None else source["tags"],
-             source["owner"], "ok", now_iso()))
+             source["owner"], "ok", now_iso(), deploy_notes or "",
+             deploy_notes or ""))
         c.commit()
         fresh = c.execute("SELECT * FROM vms WHERE id=?",
                           (cur.lastrowid,)).fetchone()
@@ -1958,6 +2417,702 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
                 client.close()
             except Exception:
                 pass
+
+
+# ------------------------------------------------- 1.2.0 execution layer
+def app_settings(c):
+    def _i(key, default, lo, hi):
+        try:
+            return max(lo, min(hi, int(get_setting(c, key, str(default)))))
+        except (TypeError, ValueError):
+            return default
+    return {"thumb_ttl_s": _i("thumb_ttl_s", 120, 10, 3600),
+            "thumb_refresh_s": _i("thumb_refresh_s", 60, 10, 3600),
+            "history_interval_s": _i("history_interval_s", 300, 30, 86400),
+            "history_retention_days": _i("history_retention_days", 30, 1, 365),
+            "iso_max_gb": _i("iso_max_gb", 20, 1, 200)}
+
+def record_metric_sample(c, host_id, vm_id=None, cpu_pct=None, mem_pct=None,
+                         mem_used_mb=None, mem_total_mb=None, disk_pct=None,
+                         disk_free_gb=None, disk_total_gb=None, disk_gb=None,
+                         ts_epoch=None):
+    ts_epoch = int(ts_epoch or now_ts())
+    c.execute(
+        "INSERT INTO metric_samples(ts_epoch,ts,host_id,vm_id,cpu_pct,"
+        "mem_pct,mem_used_mb,mem_total_mb,disk_pct,disk_free_gb,"
+        "disk_total_gb,disk_gb) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (ts_epoch, datetime.fromtimestamp(ts_epoch, timezone.utc)
+         .isoformat(timespec="seconds"), int(host_id),
+         int(vm_id) if vm_id else None, cpu_pct, mem_pct, mem_used_mb,
+         mem_total_mb, disk_pct, disk_free_gb, disk_total_gb, disk_gb))
+
+def prune_metric_samples(c, retention_days, now_epoch=None):
+    cutoff = int(now_epoch or now_ts()) - int(retention_days) * 86400
+    cur = c.execute("DELETE FROM metric_samples WHERE ts_epoch<?", (cutoff,))
+    return cur.rowcount
+
+def history_series(c, host_id=None, vm_id=None, hours=24):
+    since = now_ts() - int(hours) * 3600
+    if vm_id:
+        rows = c.execute(
+            "SELECT * FROM metric_samples WHERE vm_id=? AND ts_epoch>=? "
+            "ORDER BY ts_epoch", (int(vm_id), since)).fetchall()
+    else:
+        rows = c.execute(
+            "SELECT * FROM metric_samples WHERE vm_id IS NULL AND host_id=? "
+            "AND ts_epoch>=? ORDER BY ts_epoch",
+            (int(host_id or 1), since)).fetchall()
+    return [dict(r) for r in rows]
+
+def host_trends(c):
+    """{host_id: trend|None} from all retained host disk-free samples."""
+    out = {}
+    for h in list_hosts(c):
+        rows = c.execute(
+            "SELECT ts_epoch,disk_free_gb FROM metric_samples "
+            "WHERE host_id=? AND vm_id IS NULL AND disk_free_gb IS NOT NULL "
+            "ORDER BY ts_epoch", (h["id"],)).fetchall()
+        out[h["id"]] = disk_full_trend([dict(r) for r in rows])
+    return out
+
+def collect_vm_usage(client, vmx_paths):
+    """Best-effort per-VM CPU/RAM from vmware-vmx processes. {} on error."""
+    try:
+        rc, out, _e = ssh_exec(
+            client, "ps -eo pcpu,rss,args 2>/dev/null | grep -i vmware-vmx "
+                    "| grep -v grep || true", timeout=15)
+        return parse_ps_vmware(out, vmx_paths) if rc == 0 else {}
+    except Exception:
+        return {}
+
+def record_history(c, host_id, stats, vm_rows, usage):
+    """Insert one host sample + per-VM samples; update latest VM usage."""
+    if stats:
+        record_metric_sample(
+            c, host_id, cpu_pct=stats.get("cpu_pct"),
+            mem_pct=stats.get("mem_pct"),
+            mem_used_mb=stats.get("mem_used_mb"),
+            mem_total_mb=stats.get("mem_total_mb"),
+            disk_pct=stats.get("disk_pct"),
+            disk_free_gb=stats.get("disk_free_gb"),
+            disk_total_gb=stats.get("disk_total_gb"))
+    for vm in vm_rows or []:
+        u = (usage or {}).get(vm["vmx_path"]) or {}
+        mem_pct = None
+        if u.get("mem_used_mb") is not None and vm["ram_mb"]:
+            mem_pct = round(min(100.0, u["mem_used_mb"] / vm["ram_mb"] * 100), 1)
+        # ps %CPU is per-core cumulative; normalise to allocated vCPUs
+        # so 100% means "all allocated CPU busy".
+        cpu_pct = None
+        if u.get("cpu_pct") is not None:
+            cpu_pct = round(min(100.0, u["cpu_pct"]
+                                / max(1, vm["vcpus"] or 1)), 1)
+        if u:
+            c.execute("UPDATE vms SET cpu_pct=?,mem_pct=?,mem_used_mb=? "
+                      "WHERE id=?", (cpu_pct, mem_pct,
+                                     u.get("mem_used_mb"), vm["id"]))
+        record_metric_sample(
+            c, host_id, vm_id=vm["id"], cpu_pct=cpu_pct,
+            mem_pct=mem_pct, mem_used_mb=u.get("mem_used_mb"),
+            mem_total_mb=vm["ram_mb"] or None, disk_gb=vm["disk_gb"])
+    prune_metric_samples(c, app_settings(c)["history_retention_days"])
+    c.commit()
+
+_history_lock = threading.Lock()
+def sample_host_history(host_id):
+    """Sampler pass for one host: stats + per-VM usage over SSH."""
+    with connect() as c:
+        row = get_host(c, host_id)
+        if not row or not row["configured"]:
+            return {"ok": False, "message": "host not configured"}
+        cfg = host_cfg(row)
+        vms = c.execute("SELECT * FROM vms WHERE host_id=?",
+                        (host_id,)).fetchall()
+    client = None
+    try:
+        client, _fp = ssh_connect(cfg)
+        stats = collect_host_stats(client, cfg["vm_folder"])
+        usage = collect_vm_usage(client, [v["vmx_path"] for v in vms])
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+    with connect() as c:
+        persist_host_stats(c, stats, host_id=host_id)
+        record_history(c, host_id, stats, vms, usage)
+    return {"ok": True, "host_id": host_id, "vms": len(vms),
+            "usage_found": len(usage)}
+
+def sample_all_hosts():
+    if not _history_lock.acquire(blocking=False):
+        return {"skipped": True}
+    try:
+        with connect() as c:
+            ids = [r["id"] for r in list_hosts(c) if r["configured"]]
+        results = []
+        for hid in ids:
+            try:
+                results.append(sample_host_history(hid))
+            except Exception as exc:
+                results.append({"ok": False, "host_id": hid,
+                                "message": str(exc)[:300]})
+        return {"ok": True, "results": results}
+    finally:
+        _history_lock.release()
+
+def capture_thumbnail(c, user, vm, force=False):
+    """Capture/cache a VM screen thumbnail. Never raises for capture
+    failure — returns honest placeholder info instead."""
+    settings = app_settings(c)
+    cache = thumb_cache_path(vm["id"])
+    info = {"vm_id": vm["id"], "state": vm["state"],
+            "thumb_at": vm["thumb_at"] or 0,
+            "thumb_error": vm["thumb_error"] or "",
+            "cached": False, "placeholder": True,
+            "ttl_s": settings["thumb_ttl_s"]}
+    if vm["state"] not in ("running", "paused"):
+        info["thumb_error"] = f"VM is {vm['state']} — no live screen"
+        return info
+    if (not force and cache.is_file()
+            and thumbnail_fresh(vm["thumb_at"], settings["thumb_ttl_s"])):
+        info.update(cached=True, placeholder=False, thumb_error="")
+        return info
+    row, cfg = require_host(c, vm_host_id(vm))
+    check_vmx_path(cfg, vm["vmx_path"])
+    remote = f"/tmp/mosvm-thumb-{vm['id']}-{secrets.token_hex(4)}.png"
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        vmrun = resolve_vmrun(client, cfg)
+        rc, out, err = ssh_exec(
+            client, capture_screen_command(vmrun, vm["vmx_path"], remote),
+            timeout=30)
+        if rc != 0:
+            raise SSHError((err or out).strip()[:300]
+                           or f"captureScreen failed (exit {rc}) — the "
+                              "guest may have no display yet or Tools "
+                              "may not be running")
+        sftp = client.open_sftp()
+        try:
+            with sftp.open(remote, "rb") as fh:
+                data = fh.read(5_000_000)
+        finally:
+            sftp.close()
+        if not data.startswith(b"\x89PNG"):
+            raise SSHError("captureScreen did not produce a PNG image")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(data)
+        stamp = now_ts()
+        c.execute("UPDATE vms SET thumb_at=?,thumb_error='' WHERE id=?",
+                  (stamp, vm["id"]))
+        c.commit()
+        info.update(thumb_at=stamp, thumb_error="", placeholder=False,
+                    bytes=len(data))
+        return info
+    except Exception as exc:
+        # Fallback: VNC framebuffer grab when the console is enabled
+        # (captureScreen needs guest login on some VMs).
+        if vm["vnc_enabled"] and vm["vnc_port"]:
+            try:
+                data = vnc_thumbnail_png(c, vm)
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_bytes(data)
+                stamp = now_ts()
+                c.execute("UPDATE vms SET thumb_at=?,thumb_error='' "
+                          "WHERE id=?", (stamp, vm["id"]))
+                c.commit()
+                info.update(thumb_at=stamp, thumb_error="",
+                            placeholder=False, bytes=len(data),
+                            source="vnc")
+                return info
+            except Exception as vnc_exc:
+                exc = SSHError(f"{exc} | VNC grab also failed: {vnc_exc}")
+        msg = str(exc)[:400]
+        c.execute("UPDATE vms SET thumb_error=? WHERE id=?", (msg, vm["id"]))
+        c.commit()
+        info["thumb_error"] = msg
+        # A stale cache may still be shown, labelled by its age.
+        info["placeholder"] = not cache.is_file()
+        info["stale"] = cache.is_file()
+        return info
+    finally:
+        if client:
+            try:
+                ssh_exec(client, f"rm -f {shlex.quote(remote)}", timeout=10)
+            except Exception:
+                pass
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def _refresh_device_json(c, vm_id, kv):
+    nics = parse_nics(kv)
+    network = nics[0]["label"] if nics else ""
+    c.execute("UPDATE vms SET nics_json=?,disks_json=?,cdroms_json=?,"
+              "network=? WHERE id=?",
+              (json.dumps(nics), json.dumps(parse_disks(kv)),
+               json.dumps(parse_cdroms(kv)), network, vm_id))
+
+def vmx_edit(c, user, vm, updates_fn, audit_action, detail, ip=""):
+    """SSH .vmx edit with backup; updates_fn(kv)->updates dict.
+    Refreshes cached NIC/disk/CD JSON. Returns (new_kv, backup)."""
+    row, cfg = require_host(c, vm_host_id(vm))
+    check_vmx_path(cfg, vm["vmx_path"])
+    c.commit()
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        text = sftp_read(client, vm["vmx_path"])
+        kv = parse_vmx(text)
+        updates = updates_fn(kv)
+        if not updates:
+            raise ApiError(400, "Nothing to change")
+        backup = backup_vmx(client, vm["vmx_path"])
+        new_text = set_vmx_keys(text, updates)
+        sftp_write(client, vm["vmx_path"], new_text)
+        new_kv = parse_vmx(new_text)
+        _refresh_device_json(c, vm["id"], new_kv)
+        audit(c, user["username"], audit_action, vm["name"],
+              f"{detail} (backup {posixpath.basename(backup)})", ip)
+        c.commit()
+        return new_kv, backup
+    except SSHError as exc:
+        raise ApiError(502, str(exc))
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def _require_stopped(vm, what):
+    if vm["state"] in ("running", "paused"):
+        raise ApiError(409, f"Stop the VM before {what} "
+                            f"(it is {vm['state']}); structural hardware "
+                            "changes need a powered-off VM")
+
+def execute_remove_nic(c, user, vm, index, ip=""):
+    _require_stopped(vm, "removing a NIC")
+    def _upd(kv):
+        if index not in [n["index"] for n in parse_nics(kv)]:
+            raise ApiError(404, f"ethernet{index} not found on this VM")
+        return remove_nic_updates(kv, index)
+    vmx_edit(c, user, vm, _upd, "vm.nic.remove",
+             f"removed ethernet{index}", ip)
+    return {"ok": True, "message": f"Removed ethernet{index} from "
+                                   f"{vm['name']} (.vmx backed up)"}
+
+def execute_remove_disk(c, user, vm, device, delete_file=False, ip=""):
+    _require_stopped(vm, "removing a disk")
+    removed = {}
+    def _upd(kv):
+        disks = {d["device"]: d for d in parse_disks(kv)}
+        if device not in disks:
+            raise ApiError(404, f"Disk {device} not found on this VM")
+        removed.update(disks[device])
+        return remove_disk_updates(kv, device)
+    vmx_edit(c, user, vm, _upd, "vm.disk.remove",
+             f"removed disk {device} ({removed.get('file','')})"
+             + (" and deleted its files" if delete_file
+                else "; files kept on host"), ip)
+    if delete_file and removed.get("file"):
+        row, cfg = require_host(c, vm_host_id(vm))
+        vm_dir = posixpath.dirname(vm["vmx_path"])
+        ref = removed["file"]
+        ref = ref if posixpath.isabs(ref) else posixpath.join(vm_dir, ref)
+        if not path_under(ref, vm_dir):
+            raise ApiError(400, "Refusing to delete a disk file outside "
+                                "the VM folder")
+        stem = ref[:-5] if ref.lower().endswith(".vmdk") else ref
+        client = None
+        try:
+            client, _fp = ssh_connect(cfg)
+            rc, _o, err = ssh_exec(
+                client, f"rm -f {shlex.quote(ref)} "
+                        f"{shlex.quote(stem)}-*.vmdk", timeout=120)
+            if rc != 0:
+                raise ApiError(502, f"Disk removed from .vmx but file "
+                                    f"delete failed: {err.strip()[:300]}")
+        finally:
+            if client:
+                client.close()
+    return {"ok": True, "message": f"Removed disk {device} from "
+            f"{vm['name']}" + (" and deleted its files" if delete_file
+                                else " (files kept on host)")}
+
+def _resolve_vdiskmanager(client):
+    rc, out, _e = ssh_exec(
+        client, "command -v vmware-vdiskmanager || "
+                "ls /usr/bin/vmware-vdiskmanager 2>/dev/null || true")
+    path = out.strip().splitlines()[0].strip() if out.strip() else ""
+    if not path:
+        raise ApiError(502, "vmware-vdiskmanager not found on the host — "
+                            "disk create/resize cannot run there")
+    return path
+
+def execute_add_disk(c, user, vm, size_gb, ip=""):
+    _require_stopped(vm, "adding a disk")
+    size_gb = _int_range(size_gb, 1, 4096, "size_gb")
+    row, cfg = require_host(c, vm_host_id(vm))
+    check_vmx_path(cfg, vm["vmx_path"])
+    task_id = create_task(c, "hardware", vm, "add_disk", user["username"],
+                          f"add {size_gb} GB disk to {vm['name']}")
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        vdisk = _resolve_vdiskmanager(client)
+        text = sftp_read(client, vm["vmx_path"])
+        kv = parse_vmx(text)
+        device = next_disk_device(kv)
+        vm_dir = posixpath.dirname(vm["vmx_path"])
+        n = len(parse_disks(kv)) + 1
+        filename = f"{vm['name']}-disk{n}.vmdk"
+        disk_path = posixpath.join(vm_dir, filename)
+        rc, _o, _e = ssh_exec(client, f"test -e {shlex.quote(disk_path)}")
+        if rc == 0:
+            raise SSHError(f"Disk file already exists: {disk_path}")
+        rc, out, err = ssh_exec(
+            client, vdisk_create_command(vdisk, disk_path, size_gb),
+            timeout=600)
+        if rc != 0:
+            raise SSHError("vmware-vdiskmanager failed: "
+                           + ((err or out).strip()[:400] or f"exit {rc}"))
+        backup = backup_vmx(client, vm["vmx_path"])
+        new_text = set_vmx_keys(text, add_disk_updates(device, filename))
+        sftp_write(client, vm["vmx_path"], new_text)
+        _refresh_device_json(c, vm["id"], parse_vmx(new_text))
+        message = (f"Added {size_gb} GB disk {device} ({filename}) to "
+                   f"{vm['name']}")
+        finish_task(c, task_id, True, message, out)
+        audit(c, user["username"], "vm.disk.add", vm["name"],
+              f"{message} (backup {posixpath.basename(backup)})", ip)
+        c.commit()
+        return {"ok": True, "task_id": task_id, "message": message,
+                "device": device}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], "vm.disk.add", vm["name"],
+              f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(502, msg, task_id=task_id)
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def execute_resize_disk(c, user, vm, device, new_size_gb, ip=""):
+    _require_stopped(vm, "resizing a disk")
+    new_size_gb = _int_range(new_size_gb, 1, 4096, "new_size_gb")
+    row, cfg = require_host(c, vm_host_id(vm))
+    check_vmx_path(cfg, vm["vmx_path"])
+    task_id = create_task(c, "hardware", vm, "resize_disk",
+                          user["username"],
+                          f"resize {device} on {vm['name']} to "
+                          f"{new_size_gb} GB")
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        vdisk = _resolve_vdiskmanager(client)
+        kv = parse_vmx(sftp_read(client, vm["vmx_path"]))
+        disks = {d["device"]: d for d in parse_disks(kv)}
+        if device not in disks:
+            raise ApiError(404, f"Disk {device} not found on this VM")
+        vm_dir = posixpath.dirname(vm["vmx_path"])
+        ref = disks[device]["file"]
+        ref = ref if posixpath.isabs(ref) else posixpath.join(vm_dir, ref)
+        # Current size best-effort from descriptor+extent bytes.
+        stem = ref[:-5] if ref.lower().endswith(".vmdk") else ref
+        rc, out, _e = ssh_exec(
+            client, f"du -sb {shlex.quote(ref)} {shlex.quote(stem)}-*.vmdk "
+                    "2>/dev/null | awk '{s+=$1} END {print s+0}'")
+        current_gb = None
+        if rc == 0 and out.strip().isdigit() and int(out.strip()) > 0:
+            current_gb = round(int(out.strip()) / 1073741824, 1)
+        cmd = vdisk_expand_command(vdisk, ref, new_size_gb, current_gb)
+        rc, out, err = ssh_exec(client, cmd, timeout=900)
+        if rc != 0:
+            raise SSHError("vmware-vdiskmanager expand failed: "
+                           + ((err or out).strip()[:400] or f"exit {rc}")
+                           + " (snapshots or a linked clone can block "
+                             "expansion)")
+        message = (f"Resized disk {device} on {vm['name']} to "
+                   f"{new_size_gb} GB (grow the guest partition/"
+                   "filesystem inside the VM to use it)")
+        finish_task(c, task_id, True, message, out)
+        audit(c, user["username"], "vm.disk.resize", vm["name"],
+              message, ip)
+        c.commit()
+        return {"ok": True, "task_id": task_id, "message": message,
+                "current_gb_before": current_gb}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], "vm.disk.resize", vm["name"],
+              f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(getattr(exc, "status", 502), msg, task_id=task_id)
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def list_isos(c, host_id):
+    row = get_host(c, host_id)
+    cfg = host_cfg(row)
+    folder = cfg.get("iso_folder") or cfg.get("vm_folder") or ""
+    if not row["configured"]:
+        return {"ok": False, "isos": [], "folder": folder,
+                "message": "Host not configured yet; ISO listing needs SSH"}
+    client, _fp = ssh_connect(cfg)
+    try:
+        cmd = ("find " + shlex.quote(folder) +
+               " -maxdepth 2 -type f -iname '*.iso' "
+               "-printf '%s\\t%T@\\t%p\\n' 2>/dev/null | head -500")
+        _rc, out, _err = ssh_exec(client, cmd, timeout=30)
+    finally:
+        client.close()
+    return {"ok": True, "folder": folder, "host_id": row["id"],
+            "isos": parse_iso_listing(out)}
+
+def delete_iso(c, user, host_id, path, ip=""):
+    row, cfg = require_host(c, host_id)
+    folder = cfg.get("iso_folder") or cfg.get("vm_folder") or ""
+    clean = check_iso_path(path, folder)
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        rc, _o, _e = ssh_exec(client, f"test -f {shlex.quote(clean)}")
+        if rc != 0:
+            raise ApiError(404, f"ISO not found on host: {clean}")
+        rc, _o, err = ssh_exec(client, f"rm -f {shlex.quote(clean)}",
+                               timeout=60)
+        if rc != 0:
+            raise ApiError(502, f"Could not delete ISO: {err.strip()[:300]}")
+        audit(c, user["username"], "iso.delete", posixpath.basename(clean),
+              f"deleted {clean} from host {row['name'] or cfg['address']}",
+              ip)
+        c.commit()
+        return {"ok": True, "message": f"Deleted ISO "
+                                       f"{posixpath.basename(clean)}"}
+    finally:
+        if client:
+            client.close()
+
+def attach_cd(c, user, vm, iso_path, device=None, ip=""):
+    """Attach iso_path (or detach when empty) as the VM's CD/DVD."""
+    row, cfg = require_host(c, vm_host_id(vm))
+    if iso_path:
+        folders = [f for f in (cfg.get("iso_folder"), cfg.get("vm_folder"))
+                   if f]
+        if not any(path_under(iso_path, f) for f in folders):
+            raise ApiError(400, "ISO path is outside the ISO/VM folders")
+        if not str(iso_path).lower().endswith(".iso"):
+            raise ApiError(400, "Only .iso images can be attached")
+        client = None
+        try:
+            client, _fp = ssh_connect(cfg)
+            rc, _o, _e = ssh_exec(client, f"test -f {shlex.quote(iso_path)}")
+            if rc != 0:
+                raise ApiError(404, f"ISO not found on host: {iso_path}")
+        finally:
+            if client:
+                client.close()
+    chosen = {}
+    def _upd(kv):
+        cds = parse_cdroms(kv)
+        dev = device or (cds[0]["device"] if cds else "ide1:0")
+        if not re.match(r"^(ide|sata|scsi)\\d+:\\d+$", dev):
+            raise ApiError(400, "Invalid CD device")
+        chosen["device"] = dev
+        return cdrom_updates(dev, iso_path or None)
+    vmx_edit(c, user, vm, _upd, "vm.cdrom",
+             f"{'attached ' + iso_path if iso_path else 'detached CD'} "
+             f"on {chosen.get('device','')}", ip)
+    guidance = ""
+    if vm["state"] in ("running", "paused"):
+        guidance = (" The VM is running: the .vmx change takes effect at "
+                    "next power-on (full power off/on).")
+    return {"ok": True, "device": chosen.get("device"),
+            "message": (f"{'Attached ' + posixpath.basename(iso_path) if iso_path else 'Detached CD'} "
+                        f"({chosen.get('device')}) on {vm['name']} "
+                        "(.vmx backed up)." + guidance)}
+
+def _guest_credentials(c, vm, body):
+    username = str(body.get("guest_username") or body.get("username")
+                   or "").strip()
+    password = str(body.get("guest_password") or body.get("password") or "")
+    if not username and vm["guest_user_enc"]:
+        username = decrypt_secret(vm["guest_user_enc"])
+    if not password and vm["guest_pass_enc"]:
+        password = decrypt_secret(vm["guest_pass_enc"])
+    if not username or not password:
+        raise ApiError(400, "Guest username and password are required "
+                            "(entered per operation, or save them in the "
+                            "encrypted per-VM vault)")
+    if body.get("remember"):
+        c.execute("UPDATE vms SET guest_user_enc=?,guest_pass_enc=? "
+                  "WHERE id=?", (encrypt_secret(username),
+                                 encrypt_secret(password), vm["id"]))
+        c.commit()
+    return username, password
+
+def guest_info(c, user, vm, ip=""):
+    info = {"vm_id": vm["id"], "state": vm["state"], "ip": vm["ip"],
+            "ip_state": vm["ip_state"], "tools_state": "unknown",
+            "hostname": "", "has_vault": bool(vm["guest_pass_enc"]),
+            "note": "Guest operations need VMware Tools running in the "
+                    "guest."}
+    if vm["state"] not in ("running", "paused"):
+        info["tools_state"] = "not running (VM powered off)"
+        return info
+    row, cfg = require_host(c, vm_host_id(vm))
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        vmrun = resolve_vmrun(client, cfg)
+        for label, args in (("tools", ["checkToolsState", vm["vmx_path"]]),
+                            ("ip", ["getGuestIPAddress", vm["vmx_path"]]),
+                            ("hostname", ["readVariable", vm["vmx_path"],
+                                          "guestVar", "hostname"])):
+            try:
+                rc, out, _e = ssh_exec(
+                    client, " ".join(shlex.quote(x) for x in
+                                     [vmrun, "-T", "ws"] + args), timeout=10)
+                val = out.strip().splitlines()[0].strip() if out.strip() else ""
+                if rc == 0 and val:
+                    if label == "tools":
+                        info["tools_state"] = val
+                    elif label == "ip":
+                        try:
+                            ipaddress.ip_address(val)
+                            info["ip"] = val
+                            info["ip_state"] = "VMware Tools"
+                        except ValueError:
+                            pass
+                    else:
+                        info["hostname"] = val[:120]
+            except Exception:
+                pass
+        return info
+    except SSHError as exc:
+        info["note"] = str(exc)
+        return info
+    finally:
+        if client:
+            client.close()
+
+_GUEST_FILE_MAX = 10 * 1024 * 1024
+def execute_guest_op(c, user, vm, op, body, ip=""):
+    if vm["state"] not in ("running", "paused"):
+        raise ApiError(409, "Guest operations need the VM running with "
+                            "VMware Tools")
+    username, password = _guest_credentials(c, vm, body)
+    program = str(body.get("program") or "")
+    args = body.get("args") or []
+    if isinstance(args, str):
+        args = shlex.split(args)
+    guest_path = str(body.get("guest_path") or "")
+    if op in ("copy_in", "copy_out") and not valid_guest_path(guest_path):
+        raise ApiError(400, "guest_path must be an absolute guest path "
+                            "(/... or C:\\...)")
+    row, cfg = require_host(c, vm_host_id(vm))
+    check_vmx_path(cfg, vm["vmx_path"])
+    detail = guest_audit_detail(op, program, args, guest_path, username)
+    task_id = create_task(c, "guest", vm, op, user["username"],
+                          f"guest {op} on {vm['name']}")
+    staging = f"/tmp/mosvm-guest-{secrets.token_hex(6)}"
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        vmrun = resolve_vmrun(client, cfg)
+        result = {}
+        if op == "copy_in":
+            try:
+                data = base64.b64decode(body.get("content_b64") or "",
+                                        validate=True)
+            except Exception:
+                raise ApiError(400, "content_b64 is not valid base64")
+            if not data or len(data) > _GUEST_FILE_MAX:
+                raise ApiError(413, "File must be 1 byte to 10 MB for "
+                                    "guest copy-in")
+            sftp = client.open_sftp()
+            try:
+                with sftp.open(staging, "wb") as fh:
+                    fh.write(data)
+            finally:
+                sftp.close()
+            result["bytes"] = len(data)
+        cmd = guest_op_command(
+            vmrun, vm["vmx_path"], username, password, op,
+            program=program, args=args,
+            host_path=staging, guest_path=guest_path,
+            wait=body.get("wait", True) is not False)
+        timeout = _int_range(body.get("timeout_s", 120), 5, 900,
+                             "timeout_s")
+        rc, out, err = ssh_exec(client, cmd, timeout=timeout)
+        if rc != 0:
+            raise SSHError((err or out).strip()[:500]
+                           or f"vmrun guest {op} failed (exit {rc}) — "
+                              "check Tools is running and the guest "
+                              "credentials are right")
+        if op == "copy_out":
+            rc2, out2, _e = ssh_exec(
+                client, f"stat -c %s {shlex.quote(staging)}")
+            size = int(out2.strip()) if rc2 == 0 and \
+                out2.strip().isdigit() else 0
+            if size > _GUEST_FILE_MAX:
+                raise ApiError(413, "Guest file is larger than the 10 MB "
+                                    "copy-out guard")
+            sftp = client.open_sftp()
+            try:
+                with sftp.open(staging, "rb") as fh:
+                    data = fh.read(_GUEST_FILE_MAX + 1)
+            finally:
+                sftp.close()
+            result["content_b64"] = base64.b64encode(data).decode()
+            result["bytes"] = len(data)
+            result["filename"] = posixpath.basename(
+                guest_path.replace("\\\\", "/")) or "guest-file"
+        message = f"Guest {op} completed on {vm['name']}"
+        finish_task(c, task_id, True, message, out if op == "run" else "")
+        audit(c, user["username"], f"guest.{op}", vm["name"], detail, ip)
+        c.commit()
+        return {"ok": True, "task_id": task_id, "message": message,
+                "output": redact_text(out)[:8000] if op == "run" else "",
+                **result}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], f"guest.{op}", vm["name"],
+              f"failed: {detail} — {msg[:200]}", ip)
+        c.commit()
+        raise ApiError(getattr(exc, "status", 502), msg, task_id=task_id)
+    finally:
+        if client:
+            try:
+                ssh_exec(client, f"rm -f {shlex.quote(staging)}", timeout=10)
+            except Exception:
+                pass
+            try:
+                client.close()
+            except Exception:
+                pass
+
 
 # ------------------------------------------------------- console (VNC/WS)
 # Browser console: MosVM session + one-time token -> WebSocket -> paramiko
@@ -2239,6 +3394,103 @@ def rfb_server_handshake(sock, password):
             reason = "authentication failed"
         raise SSHError(f"VNC authentication failed: {reason}")
     return banner.decode("ascii", "replace").strip(), security
+
+
+def vnc_grab_png(channel, password, max_width=640):
+    """One raw framebuffer grab over an RFB channel -> PNG bytes.
+
+    Read-only: shared ClientInit, raw encoding only, single
+    non-incremental update request, then disconnect.
+    """
+    rfb_server_handshake(channel, password)
+    channel.sendall(bytes([1]))  # ClientInit: shared
+    init = _recv_exact(channel, 24)
+    width, height = struct.unpack(">HH", init[:4])
+    name_len = struct.unpack(">I", init[20:24])[0]
+    if name_len:
+        _recv_exact(channel, name_len)
+    if not (0 < width <= 8192 and 0 < height <= 8192):
+        raise SSHError(f"VNC framebuffer size looks wrong: {width}x{height}")
+    # SetPixelFormat: 32bpp, depth 24, little-endian, true-colour,
+    # shifts R16 G8 B0 (wire bytes B,G,R,x) — same as the web console.
+    channel.sendall(bytes([0, 0, 0, 0, 32, 24, 0, 1,
+                           0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]))
+    # SetEncodings: raw only.
+    channel.sendall(bytes([2, 0]) + struct.pack(">H", 1)
+                    + struct.pack(">i", 0))
+    # FramebufferUpdateRequest: non-incremental, full screen.
+    channel.sendall(bytes([3, 0]) + struct.pack(">HHHH", 0, 0, width, height))
+    frame = bytearray(width * height * 3)
+    got = False
+    for _ in range(20):
+        msg_type = _recv_exact(channel, 1)[0]
+        if msg_type == 0:  # FramebufferUpdate
+            _recv_exact(channel, 1)
+            rects = struct.unpack(">H", _recv_exact(channel, 2))[0]
+            for _r in range(rects):
+                x, y, w, h, enc = struct.unpack(
+                    ">HHHHi", _recv_exact(channel, 12))
+                if enc != 0:
+                    raise SSHError(f"VNC server sent encoding {enc}, "
+                                   "expected raw")
+                data = _recv_exact(channel, w * h * 4)
+                for row in range(h):
+                    src = row * w * 4
+                    dst = ((y + row) * width + x) * 3
+                    for col in range(w):
+                        b, g, r = data[src + col * 4:src + col * 4 + 3]
+                        frame[dst + col * 3:dst + col * 3 + 3] = \
+                            bytes((r, g, b))
+            got = True
+            break
+        elif msg_type == 1:  # SetColourMapEntries
+            _recv_exact(channel, 1)
+            first, count = struct.unpack(">HH", _recv_exact(channel, 4))
+            _recv_exact(channel, count * 6)
+        elif msg_type == 2:  # Bell
+            continue
+        elif msg_type == 3:  # ServerCutText
+            _recv_exact(channel, 3)
+            length = struct.unpack(">I", _recv_exact(channel, 4))[0]
+            _recv_exact(channel, length)
+        else:
+            raise SSHError(f"Unknown RFB message type {msg_type}")
+    if not got:
+        raise SSHError("VNC server sent no framebuffer update")
+    # Downscale to max_width by nearest-neighbour sampling.
+    step = max(1, (width + max_width - 1) // max_width)
+    out_w, out_h = (width + step - 1) // step, (height + step - 1) // step
+    rows = []
+    for oy in range(out_h):
+        row = bytearray()
+        base = (oy * step) * width * 3
+        for ox in range(out_w):
+            i = base + (ox * step) * 3
+            row += frame[i:i + 3]
+        rows.append(bytes(row))
+    return png_encode(out_w, out_h, rows)
+
+def vnc_thumbnail_png(c, vm):
+    """Thumbnail via SSH-tunnelled loopback VNC (never raw on LAN)."""
+    port = int(vm["vnc_port"] or 0)
+    _row, cfg = require_host(c, vm_host_id(vm))
+    password = decrypt_secret(vm["vnc_password_enc"]) \
+        if vm["vnc_password_enc"] else ""
+    client = channel = None
+    try:
+        client, _fp = ssh_connect(cfg)
+        channel = client.get_transport().open_channel(
+            "direct-tcpip", ("127.0.0.1", port), ("127.0.0.1", 0),
+            timeout=8)
+        channel.settimeout(15)
+        return vnc_grab_png(channel, password)
+    finally:
+        for obj in (channel, client):
+            try:
+                if obj:
+                    obj.close()
+            except Exception:
+                pass
 
 # ------------------------------------------------- automation (1.1.0)
 # Multi-host helpers, autostart, cron schedules, snapshot policies and
@@ -2919,6 +4171,17 @@ def automation_tick(now_local=None):
                         (policy["id"],)).fetchone()
                     run_snapshot_policy(c, fresh, system)
             evaluate_alerts(c)
+            # Resource-history sampler (configurable interval).
+            try:
+                interval = app_settings(c)["history_interval_s"]
+                last = int(get_setting(c, "last_history_sample", "0") or 0)
+                if now_ts() - last >= interval:
+                    set_setting(c, "last_history_sample", str(now_ts()))
+                    c.commit()
+                    threading.Thread(target=sample_all_hosts,
+                                     daemon=True).start()
+            except Exception:
+                pass
         return {"ok": True}
     finally:
         _scheduler_lock.release()
@@ -3184,6 +4447,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET" and ws_match:
                 self.console_ws(int(ws_match.group(1)), params)
                 return
+            iso_up = re.match(r"^/api/hosts/(\d+)/isos/upload$", path)
+            if self.command == "POST" and iso_up:
+                self.api_iso_upload(int(iso_up.group(1)), params)
+                return
             body = self.read_json() if self.command in ("POST", "PATCH", "DELETE") else {}
             with connect() as c:
                 self.dispatch(c, path, params, body)
@@ -3312,8 +4579,88 @@ class Handler(BaseHTTPRequestHandler):
                     c, user, hid, self.client_ip()))
             if rest == "/isos" and m == "GET":
                 self.require_perm(c, "vms.view")
-                return self.api_host_isos(c, hid)
+                return self.send_json(200, list_isos(c, hid))
+            if rest == "/isos" and m == "DELETE":
+                self.require_perm(c, "iso.manage")
+                if not body.get("confirm"):
+                    raise ApiError(400, "Deleting an ISO needs confirm=true")
+                return self.send_json(200, delete_iso(
+                    c, user, hid, str(body.get("path") or ""),
+                    self.client_ip()))
+            if rest == "/history" and m == "GET":
+                self.require_perm(c, "vms.view")
+                hours = _int_range(params.get("hours", 24), 1, 24 * 31,
+                                   "hours")
+                return self.send_json(200, {
+                    "host_id": hid, "hours": hours,
+                    "samples": history_series(c, host_id=hid, hours=hours),
+                    "trend": host_trends(c).get(hid),
+                    "trend_text": trend_text(host_trends(c).get(hid))})
             raise ApiError(404, "Not found")
+        # ---- 1.2.0: templates / history / networks
+        if path == "/api/templates" and m == "GET":
+            self.require_perm(c, "vms.view")
+            rows = c.execute("SELECT * FROM vms WHERE template=1 "
+                             "ORDER BY name COLLATE NOCASE").fetchall()
+            return self.send_json(200, {"templates":
+                [public_vm(c, user, r) for r in rows]})
+        tpl = re.match(r"^/api/templates/(\d+)/deploy$", path)
+        if tpl and m == "POST":
+            self.require_perm(c, "vms.provision")
+            source = self.get_vm(c, int(tpl.group(1)))
+            spec = validate_template_deploy(body, dict(source))
+            result = execute_clone(
+                c, user, source, spec["name"], spec["mode"], None,
+                folder=spec["folder"], tags=spec["tags"],
+                ip=self.client_ip(), deploy_notes=spec["deploy_notes"])
+            audit(c, user["username"], "template.deploy", spec["name"],
+                  f"deployed from template {source['name']} "
+                  f"({spec['mode']})"
+                  + ("; customisation notes stored"
+                     if spec["deploy_notes"] else ""), self.client_ip())
+            c.commit()
+            if spec["start_after"]:
+                fresh = self.get_vm(c, result["vm"]["id"])
+                execute_vm_action(c, user, fresh, "start",
+                                  self.client_ip())
+                result["vm"] = public_vm(c, user, self.get_vm(c, fresh["id"]))
+                result["message"] += "; started"
+            return self.send_json(200, result)
+        if path == "/api/history" and m == "GET":
+            self.require_perm(c, "vms.view")
+            hours = _int_range(params.get("hours", 24), 1, 24 * 31, "hours")
+            hid = int(params["host_id"]) if params.get("host_id") else \
+                (get_host(c)["id"] if get_host(c) else 1)
+            vm_id = int(params["vm_id"]) if params.get("vm_id") else None
+            trends = host_trends(c)
+            return self.send_json(200, {
+                "host_id": hid, "vm_id": vm_id, "hours": hours,
+                "host_samples": history_series(c, host_id=hid, hours=hours),
+                "vm_samples": history_series(c, vm_id=vm_id, hours=hours)
+                              if vm_id else [],
+                "trend": trends.get(hid),
+                "trend_text": trend_text(trends.get(hid)),
+                "settings": app_settings(c)})
+        if path == "/api/networks" and m == "GET":
+            self.require_perm(c, "vms.view")
+            groups = {}
+            for r in c.execute("SELECT * FROM vms ORDER BY name "
+                               "COLLATE NOCASE").fetchall():
+                nics = _json_list(r["nics_json"])
+                if not nics and r["network"]:
+                    nics = [{"index": 0, "label": r["network"],
+                             "connection_type": r["network"]}]
+                for nic in nics:
+                    label = nic.get("label") or nic.get("connection_type") \
+                        or "unknown"
+                    groups.setdefault(label, []).append({
+                        "vm_id": r["id"], "vm_name": r["name"],
+                        "state": r["state"], "host_id": vm_host_id(r),
+                        "nic_index": nic.get("index", 0),
+                        "address": nic.get("address", ""),
+                        "virtual_dev": nic.get("virtual_dev", "")})
+            return self.send_json(200, {"networks": [
+                {"label": k, "vms": v} for k, v in sorted(groups.items())]})
         if path == "/api/autostart" and m == "GET":
             self.require_perm(c, "vms.view")
             out = []
@@ -3586,7 +4933,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings" and m == "GET":
             return self.send_json(200, {
                 "two_person": get_setting(c, "two_person", "1") == "1",
-                "session_hours": int(get_setting(c, "session_hours", "12") or 12)})
+                "session_hours": int(get_setting(c, "session_hours", "12") or 12),
+                **app_settings(c)})
         if path == "/api/settings" and m == "POST":
             self.require_perm(c, "settings.manage")
             if "two_person" in body:
@@ -3595,11 +4943,21 @@ class Handler(BaseHTTPRequestHandler):
                 set_setting(c, "session_hours",
                             str(_int_range(body["session_hours"], 1, 168,
                                            "session_hours")))
+            for key, lo, hi in (("thumb_ttl_s", 10, 3600),
+                                ("thumb_refresh_s", 10, 3600),
+                                ("history_interval_s", 30, 86400),
+                                ("history_retention_days", 1, 365),
+                                ("iso_max_gb", 1, 200)):
+                if key in body:
+                    set_setting(c, key,
+                                str(_int_range(body[key], lo, hi, key)))
             audit(c, user["username"], "settings.update", "",
-                  "two_person/session_hours updated", self.client_ip())
+                  "settings updated: " + ",".join(sorted(body.keys())),
+                  self.client_ip())
             return self.send_json(200, {"ok": True,
                 "two_person": get_setting(c, "two_person", "1") == "1",
-                "session_hours": int(get_setting(c, "session_hours", "12") or 12)})
+                "session_hours": int(get_setting(c, "session_hours", "12") or 12),
+                **app_settings(c)})
 
         raise ApiError(404, "Not found")
 
@@ -3672,10 +5030,14 @@ class Handler(BaseHTTPRequestHandler):
         hosts = public_hosts(c)
         primary = next((h for h in hosts if h["is_primary"]),
                        hosts[0] if hosts else public_host(get_host(c)))
+        trends = host_trends(c)
         return self.send_json(200, {
             "host": primary, "hosts": hosts, "counts": counts(c),
             "vms": vms, "tasks": tasks, "audit": audit_rows,
-            "approvals": approvals})
+            "approvals": approvals, "settings": app_settings(c),
+            "trends": {str(k): v for k, v in trends.items()},
+            "trend_text": {str(k): trend_text(v)
+                           for k, v in trends.items()}})
 
     # ------------------------------------------------------------ host APIs
     def _validate_host_body(self, body, partial=False):
@@ -3845,6 +5207,101 @@ class Handler(BaseHTTPRequestHandler):
                     client.close()
                 except Exception:
                     pass
+
+    def api_iso_upload(self, host_id, params):
+        """Stream an ISO upload straight to SFTP (never buffered whole).
+
+        Raw body, ?name=file.iso&overwrite=1. Size guard from settings,
+        progress recorded on a task, .part file renamed on success.
+        """
+        with connect() as c:
+            user = self.require_perm(c, "iso.manage")
+            row, cfg = require_host(c, host_id)
+            folder = cfg.get("iso_folder") or cfg.get("vm_folder") or ""
+            settings = app_settings(c)
+            max_bytes = settings["iso_max_gb"] * 1073741824
+            length = int(self.headers.get("Content-Length") or 0)
+            name = check_iso_upload(params.get("name", ""), length,
+                                    max_bytes)
+            dest = iso_dest_path(folder, name)
+            task_id = create_task(c, "iso", None, "upload",
+                                  user["username"], f"upload ISO {name}")
+            c.execute("UPDATE tasks SET vm_name=? WHERE id=?",
+                      (name, task_id))
+            c.commit()
+            username = user["username"]
+        client = None
+        part = dest + ".mosvm-part"
+        try:
+            client, _fp = ssh_connect(cfg)
+            if params.get("overwrite") != "1":
+                rc, _o, _e = ssh_exec(client,
+                                      f"test -e {shlex.quote(dest)}")
+                if rc == 0:
+                    raise ApiError(409, f"{name} already exists in the ISO "
+                                        "folder (tick overwrite to replace)")
+            sftp = client.open_sftp()
+            sent, last_pct = 0, -1
+            try:
+                with sftp.open(part, "wb") as fh:
+                    while sent < length:
+                        chunk = self.rfile.read(min(262144, length - sent))
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        sent += len(chunk)
+                        if sent > max_bytes:
+                            raise ApiError(413, "ISO larger than the "
+                                                "configured upload guard")
+                        pct = int(sent * 100 / length) if length else 100
+                        if pct >= last_pct + 5:
+                            last_pct = pct
+                            with connect() as c2:
+                                c2.execute(
+                                    "UPDATE tasks SET progress=?,message=? "
+                                    "WHERE id=?",
+                                    (pct, f"uploading {name}: "
+                                          f"{sent//1048576} MB", task_id))
+                                c2.commit()
+            finally:
+                sftp.close()
+            if sent != length:
+                raise ApiError(400, f"Upload truncated: {sent} of "
+                                    f"{length} bytes received")
+            rc, _o, err = ssh_exec(
+                client, f"mv -f {shlex.quote(part)} {shlex.quote(dest)}")
+            if rc != 0:
+                raise ApiError(502, f"Could not finish ISO upload: "
+                                    f"{err.strip()[:300]}")
+            with connect() as c:
+                finish_task(c, task_id, True,
+                            f"Uploaded ISO {name} ({sent//1048576} MB)")
+                audit(c, username, "iso.upload", name,
+                      f"{sent} bytes to {dest}", self.client_ip())
+                c.commit()
+            return self.send_json(200, {"ok": True, "task_id": task_id,
+                "message": f"Uploaded {name} ({sent//1048576} MB) to "
+                           "the ISO folder", "path": dest,
+                "size_bytes": sent})
+        except Exception as exc:
+            msg = exc.message if isinstance(exc, ApiError) else str(exc)
+            try:
+                if client:
+                    ssh_exec(client, f"rm -f {shlex.quote(part)}",
+                             timeout=10)
+                with connect() as c:
+                    finish_task(c, task_id, False, msg)
+                    audit(c, username, "iso.upload", name,
+                          f"failed: {msg}", self.client_ip())
+                    c.commit()
+            except Exception:
+                pass
+            if isinstance(exc, ApiError):
+                raise
+            raise ApiError(502, msg, task_id=task_id)
+        finally:
+            if client:
+                client.close()
 
     # -------------------------------------------------------------- VM APIs
     def get_vm(self, c, vm_id):
@@ -4076,6 +5533,195 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "/console" and m == "POST":
             self.require_perm(c, "vms.manage")
             return self.api_vm_console(c, user, vm_id, body)
+        # ---- 1.2.0 VM sub-routes
+        if rest == "/thumbnail" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            info = capture_thumbnail(c, user, vm)
+            cache = thumb_cache_path(vm_id)
+            if not info["placeholder"] and cache.is_file():
+                return self.send_bytes(200, cache.read_bytes(), "image/png",
+                    {"Cache-Control": "private, max-age=30",
+                     "X-MosVM-Thumbnail": "stale" if info.get("stale")
+                                          else "live",
+                     "X-MosVM-Thumb-At": str(info["thumb_at"])})
+            return self.send_bytes(200, placeholder_png(), "image/png",
+                {"Cache-Control": "private, max-age=10",
+                 "X-MosVM-Thumbnail": "placeholder",
+                 "X-MosVM-Thumb-Error": (info["thumb_error"] or "")
+                     .encode("ascii", "replace").decode()[:200]})
+        if rest == "/thumbnail/info" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, capture_thumbnail(c, user, vm))
+        if rest == "/thumbnail/refresh" and m == "POST":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            info = capture_thumbnail(c, user, vm, force=True)
+            audit(c, user["username"], "vm.thumbnail", vm["name"],
+                  "captured" if not info["placeholder"]
+                  else f"placeholder: {info['thumb_error'][:200]}",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": not info["placeholder"],
+                                        **info})
+        if rest == "/history" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            hours = _int_range(params.get("hours", 24), 1, 24 * 31, "hours")
+            return self.send_json(200, {
+                "vm_id": vm_id, "hours": hours,
+                "samples": history_series(c, vm_id=vm_id, hours=hours),
+                "host_samples": history_series(
+                    c, host_id=vm_host_id(vm), hours=hours),
+                "trend": host_trends(c).get(vm_host_id(vm)),
+                "trend_text": trend_text(
+                    host_trends(c).get(vm_host_id(vm)))})
+        if rest == "/guest" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, guest_info(c, user, vm,
+                                                  self.client_ip()))
+        guest_m = re.match(r"^/guest/(run|copy-in|copy-out)$", rest)
+        if guest_m and m == "POST":
+            self.require_perm(c, "guest.operate")
+            vm = self.get_vm(c, vm_id)
+            if not vm_perms(c, user, vm_id)["operate"]:
+                raise ApiError(403, "Per-VM operate permission denied")
+            op = guest_m.group(1).replace("-", "_")
+            return self.send_json(200, execute_guest_op(
+                c, user, vm, op, body, self.client_ip()))
+        if rest == "/guest/vault" and m == "POST":
+            self.require_perm(c, "guest.operate")
+            vm = self.get_vm(c, vm_id)
+            username = str(body.get("guest_username")
+                           or body.get("username") or "").strip()
+            password = str(body.get("guest_password")
+                           or body.get("password") or "")
+            if not username or not password:
+                raise ApiError(400, "Guest username and password required")
+            c.execute("UPDATE vms SET guest_user_enc=?,guest_pass_enc=? "
+                      "WHERE id=?", (encrypt_secret(username),
+                                     encrypt_secret(password), vm_id))
+            audit(c, user["username"], "guest.vault.save", vm["name"],
+                  "guest credentials saved to encrypted vault",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                "message": "Guest credentials saved encrypted for "
+                           f"{vm['name']}"})
+        if rest == "/guest/vault" and m == "DELETE":
+            self.require_perm(c, "guest.operate")
+            vm = self.get_vm(c, vm_id)
+            c.execute("UPDATE vms SET guest_user_enc='',guest_pass_enc='' "
+                      "WHERE id=?", (vm_id,))
+            audit(c, user["username"], "guest.vault.clear", vm["name"],
+                  "guest credential vault cleared", self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                                        "message": "Vault cleared"})
+        if rest == "/nics" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, {"nics": _json_list(vm["nics_json"]),
+                                        "network": vm["network"]})
+        if rest == "/nics" and m == "POST":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            _require_stopped(vm, "adding a NIC")
+            chosen = {}
+            def _add(kv):
+                idx = next_nic_index(kv)
+                chosen["index"] = idx
+                return nic_updates(idx, body)
+            vmx_edit(c, user, vm, _add, "vm.nic.add",
+                     f"added ethernet{chosen.get('index')} "
+                     f"({body.get('connection_type') or 'nat'})",
+                     self.client_ip())
+            fresh = self.get_vm(c, vm_id)
+            return self.send_json(200, {"ok": True,
+                "message": f"Added ethernet{chosen['index']} to "
+                           f"{vm['name']} (.vmx backed up)",
+                "nics": _json_list(fresh["nics_json"])})
+        nic_m = re.match(r"^/nics/(\d+)$", rest)
+        if nic_m and m == "PATCH":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            _require_stopped(vm, "editing a NIC")
+            idx = int(nic_m.group(1))
+            def _edit(kv):
+                existing = [n for n in parse_nics(kv)
+                            if n["index"] == idx]
+                if not existing:
+                    raise ApiError(404, f"ethernet{idx} not found")
+                return nic_updates(idx, body, existing=existing[0])
+            vmx_edit(c, user, vm, _edit, "vm.nic.edit",
+                     f"ethernet{idx} -> "
+                     f"{body.get('connection_type') or body.get('network')}",
+                     self.client_ip())
+            fresh = self.get_vm(c, vm_id)
+            return self.send_json(200, {"ok": True,
+                "message": f"Updated ethernet{idx} on {vm['name']} "
+                           "(.vmx backed up)",
+                "nics": _json_list(fresh["nics_json"])})
+        if nic_m and m == "DELETE":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            _require_stopped(vm, "removing a NIC")
+            idx = int(nic_m.group(1))
+            approval_id, _new = create_approval(
+                c, user, "nic_remove", vm, "nic_remove",
+                {"vm_id": vm_id, "index": idx}, self.client_ip())
+            return self.send_json(202, {"ok": True,
+                "approval_required": True, "approval_id": approval_id,
+                "message": f"Removing ethernet{idx} from {vm['name']} "
+                           "requires approval"})
+        if rest == "/disks" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, {
+                "disks": _json_list(vm["disks_json"]),
+                "cdroms": _json_list(vm["cdroms_json"])})
+        if rest == "/disks" and m == "POST":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, execute_add_disk(
+                c, user, vm, body.get("size_gb"), self.client_ip()))
+        if rest == "/disks/resize" and m == "POST":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, execute_resize_disk(
+                c, user, vm, str(body.get("device") or ""),
+                body.get("new_size_gb"), self.client_ip()))
+        disk_m = re.match(r"^/disks/([a-z]+\d+:\d+)$", rest)
+        if disk_m and m == "DELETE":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            _require_stopped(vm, "removing a disk")
+            approval_id, _new = create_approval(
+                c, user, "disk_remove", vm, "disk_remove",
+                {"vm_id": vm_id, "device": disk_m.group(1),
+                 "delete_file": bool(body.get("delete_file"))},
+                self.client_ip())
+            return self.send_json(202, {"ok": True,
+                "approval_required": True, "approval_id": approval_id,
+                "message": f"Removing disk {disk_m.group(1)} from "
+                           f"{vm['name']} requires approval"})
+        if rest == "/cdrom" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200,
+                                  {"cdroms": _json_list(vm["cdroms_json"])})
+        if rest == "/cdrom" and m == "POST":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            iso = "" if body.get("detach") else str(
+                body.get("iso_path") or "")
+            if not body.get("detach") and not iso:
+                raise ApiError(400, "iso_path is required (or detach=true)")
+            return self.send_json(200, attach_cd(
+                c, user, vm, iso, body.get("device") or None,
+                self.client_ip()))
         raise ApiError(404, "Not found")
 
     def api_vm_bulk(self, c, user, body):
@@ -4858,6 +6504,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = execute_snapshot_op(c, user, vm, "delete",
                                              payload.get("snapshot", ""),
                                              self.client_ip())
+            elif row["kind"] == "nic_remove":
+                result = execute_remove_nic(
+                    c, user, vm, int(payload.get("index", 0)),
+                    self.client_ip())
+            elif row["kind"] == "disk_remove":
+                result = execute_remove_disk(
+                    c, user, vm, str(payload.get("device", "")),
+                    bool(payload.get("delete_file")), self.client_ip())
             elif row["kind"] == "schedule_action":
                 result = execute_vm_action(c, user, vm,
                                            payload.get("action", ""),
@@ -4919,7 +6573,7 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT * FROM audit ORDER BY id DESC LIMIT 2000").fetchall()]
         return build_report(template, vms=vms, host=public_host(get_host(c)),
                             audit=audit_rows, filters=filters or {},
-                            hosts=public_hosts(c))
+                            hosts=public_hosts(c), trends=host_trends(c))
 
     def api_report_export(self, c, user, params):
         template = params.get("template", "inventory")

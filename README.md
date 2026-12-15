@@ -12,7 +12,7 @@ MosVM fills that gap. It runs in Docker anywhere on your network and drives
 your Workstation host **agentlessly over SSH** using the already-installed
 `vmrun` — **nothing is installed on the Workstation host itself.**
 
-> Current version: **1.1.1**. See [CHANGELOG.md](CHANGELOG.md).
+> Current version: **1.2.0**. See [CHANGELOG.md](CHANGELOG.md).
 
 ![MosVM Enterprise Ops console in dark mode with demo data](docs/screenshots/console-dark.png)
 
@@ -102,6 +102,37 @@ dedupe, cooldown, ack/snooze, and optional SMTP/webhook delivery.
 
 ![MosVM alerts page in dark mode with demo data](docs/screenshots/alerts-dark.png)
 
+**Live screen grid (1.2.0)** — thumbnail tiles captured read-only
+(`vmrun captureScreen`, VNC framebuffer fallback), cached with a TTL,
+honest placeholder when a guest has no live screen.
+
+![MosVM grid view with demo thumbnails](docs/screenshots/grid-dark.png)
+
+**Resource history & capacity trend (1.2.0)** — host/VM CPU, RAM and
+disk charts from recorded samples, with a "disk full in ~X days"
+forecast when the history supports one.
+
+![MosVM monitor history charts in dark mode](docs/screenshots/monitor-dark.png)
+
+**Templates & deploy (1.2.0)** — mark templates and deploy full/linked
+clones with folder, tags and guest-customisation notes.
+
+![MosVM templates page in dark mode](docs/screenshots/templates-dark.png)
+
+**ISO library (1.2.0)** — browse, upload (streamed, progress, size
+guard), attach/detach CD/DVD and guarded delete.
+
+![MosVM ISO library in dark mode](docs/screenshots/iso-dark.png)
+
+**Guest operations & NIC editor (1.2.0)** — run programs and copy
+files in/out of guests with per-operation credentials (opt-in
+encrypted vault, full audit); per-VM NIC editing and a vmnet
+overview of which VMs sit on which network.
+
+![MosVM guest operations tab in dark mode](docs/screenshots/guest-dark.png)
+
+![MosVM networks overview in dark mode](docs/screenshots/networks-dark.png)
+
 **Login** — MosSuite login card, first-run Super Admin, no default
 credentials.
 
@@ -162,6 +193,15 @@ credentials.
   unexpected stops. Alerts centre with dedupe/cooldown, ack/snooze
   and history; SMTP email and generic webhook delivery only after
   you configure and enable a channel.
+- **Day-to-day operations (1.2.0)**: live VM thumbnails (grid view,
+  TTL cache, honest placeholders); resource-history sampling with
+  charts and capacity-trend forecast; templates + deploy wizard;
+  ISO library with streamed upload and CD attach/detach; guest
+  operations (run/copy, per-operation credentials, opt-in encrypted
+  vault, `guest.operate` RBAC, full audit); per-VM NIC editor and
+  vmnet overview; disk add/grow via `vmware-vdiskmanager`.
+  Structural edits need the VM stopped, back up the .vmx first, and
+  removing a NIC or disk needs approval.
 - **Logs & audit**: filter and CSV export across tasks and audit events.
 
 ## Architecture

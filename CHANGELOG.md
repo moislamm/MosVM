@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.2.0 — 2026-12-15
+
+Day-to-day operations release. No live VM is touched by the upgrade;
+new tables/columns migrate losslessly and every new feature is
+opt-in or read-only until used.
+
+- **Live VM thumbnails**: grid view with screen tiles captured
+  read-only via `vmrun captureScreen` over SSH, cached in the data
+  volume with a TTL, configurable grid refresh interval, manual
+  recapture, and an honest placeholder (with reason) when capture
+  fails or the VM is not running. When the VNC console is enabled, a
+  read-only framebuffer grab over the SSH tunnel is the fallback
+  (captureScreen needs guest login on some VMs).
+- **Resource history**: host + per-VM CPU/RAM/disk time series
+  recorded on refresh and by a background sampler (configurable
+  interval/retention, pruning), canvas charts in Monitor and on the
+  Hosts page, per-VM usage best-effort from host `vmware-vmx`
+  process stats, and a capacity trend ("disk full in ~X days") in
+  the host-capacity report, a new Capacity trend report, the Hosts
+  page and Monitor — only with enough shrinking history.
+- **Templates & deploy**: Templates page, mark/unmark template,
+  deploy wizard (full/linked clone, name, folder/tags, guest
+  customisation notes stored/shown on the new VM, start-after
+  optional, default off), templates-only filter and menu action.
+- **ISO library**: per-host browse (name/size/date), streamed SFTP
+  upload with size guard + progress + overwrite guard, attach/
+  detach CD/DVD in the .vmx with backup and running-VM guidance,
+  admin-only delete with confirmation and audit.
+- **Guest operations**: run program in guest, copy file in/out
+  (10 MB guard) via vmrun guest ops; credentials per-operation,
+  never stored unless opt-in encrypted per-VM vault (clearable);
+  guest IP/hostname/Tools panel; RBAC `guest.operate` (Operator+),
+  every op audited with truncated command, no passwords.
+- **Network editor**: per-VM NIC list from `ethernetN.*`
+  (bridged/NAT/host-only/custom VMnet), edit/add/remove with .vmx
+  backup and stopped-VM checks, plus a vmnet overview page.
+- **Hardware editor expansion**: add disk and grow-only resize via
+  `vmware-vdiskmanager` when present on the host (honest error when
+  missing), NIC add/remove (with Network editor), CD attach/detach;
+  all guarded, stopped checks, .vmx backups, and approval required
+  to remove a NIC or disk (disk files kept unless delete is chosen).
+- New permissions: `guest.operate` (Operator+), `iso.manage`
+  (admins). New settings: thumbnail TTL/refresh, history
+  interval/retention, ISO upload guard.
+
 ## 1.1.1 — 2026-12-15
 
 - Fix per-VM Actions menu: it was an inline absolutely-positioned menu
@@ -88,7 +133,8 @@
 - First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
 - Agentless SSH/`vmrun -T ws` engine for VMware Workstation 16.2.5 on Linux
   Mint; SSH password and private-key auth, encrypted secrets, host-key
-  fingerprint pinning. Wizard prefilled with example host values.
+  fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
+  `/home/you/vmware`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
   provisioning (clone full/linked, blank + ISO), snapshots, hardware edits
   with `.vmx` backups, per-VM VNC console management (streaming pending
