@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.1 — 2026-12-15
+
+- Fix per-VM Actions menu: it was an inline absolutely-positioned menu
+  inside the table's `overflow-x:auto` container (clipped, especially
+  on the last rows) and opening it re-rendered the table, resetting
+  scroll ("click Actions and it scrolls back"). Menus now open in a
+  fixed-position portal on `<body>` — fully visible, flips near
+  viewport edges, no scroll jump on open/close, outside-click/Escape
+  to close, keyboard navigable (arrows/Home/End, focus returns to the
+  button). Hovering the Actions button opens it after a short intent
+  delay and it stays open over the menu; click still works for
+  touch/keyboard. The Columns menu uses the same portal. The 30s
+  auto-refresh no longer re-renders under an open menu and preserves
+  scroll position.
+- Sortable table headers (click to toggle asc/desc, indicator shown,
+  persisted in local state and saved views): VM table, snapshots,
+  tasks, audit log and users.
+
 ## 1.1.0 — 2026-12-15
 
 - **Multi-host**: `hosts` table migrated losslessly from the single

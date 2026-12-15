@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -2476,13 +2476,25 @@ def raise_alert(c, key, severity, category, title, detail,
         if status == "snoozed" and existing["snoozed_until"] \
                 and existing["snoozed_until"] <= now:
             status = "active"
+        # Occurrence count tracks distinct episodes, not every 20s
+        # scheduler evaluation of a still-true condition.
+        try:
+            last = datetime.fromisoformat(existing["last_seen"])
+            stale = (datetime.now(timezone.utc) - last).total_seconds() > 600
+        except ValueError:
+            stale = True
         c.execute(
             "UPDATE alerts SET severity=?,title=?,detail=?,last_seen=?,"
-            "occurrence_count=occurrence_count+1,status=? WHERE id=?",
+            "occurrence_count=occurrence_count+?,status=? WHERE id=?",
             (severity if escalated else existing["severity"], title,
-             detail, now, status, existing["id"]))
+             detail, now, 1 if (stale or escalated) else 0, status,
+             existing["id"]))
         c.commit()
-        should_notify = notify and status == "active" and (
+        cfg = alert_settings(c)
+        channel = (cfg["smtp_enabled"] and cfg["smtp_host"]
+                   and cfg["smtp_to"]) or \
+                  (cfg["webhook_enabled"] and cfg["webhook_url"])
+        should_notify = notify and channel and status == "active" and (
             escalated or _cooldown_passed(c, existing))
         if should_notify:
             threading.Thread(target=dispatch_alert_notification,
@@ -2501,7 +2513,10 @@ def raise_alert(c, key, severity, category, title, detail,
         "SELECT notified_at FROM alerts WHERE alert_key=? AND id<>? AND "
         "notified_at<>'' ORDER BY id DESC LIMIT 1",
         (key, cur.lastrowid)).fetchone()
-    if notify and not (last and not _cooldown_passed(
+    cfg = alert_settings(c)
+    channel = (cfg["smtp_enabled"] and cfg["smtp_host"] and cfg["smtp_to"]) \
+        or (cfg["webhook_enabled"] and cfg["webhook_url"])
+    if notify and channel and not (last and not _cooldown_passed(
             c, {"notified_at": last[0]})):
         threading.Thread(target=dispatch_alert_notification,
                          args=(cur.lastrowid,), daemon=True).start()

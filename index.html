@@ -167,6 +167,12 @@ color:var(--ink);padding:7px 10px;border-radius:7px;font-size:12.5px;font-weight
 .menu button.danger{color:var(--bad)}
 .menu hr{border:0;border-top:1px solid var(--line);margin:5px 2px}
 .menu label.check{margin:4px 8px;font-size:12.5px}
+.menu.portal{position:fixed;z-index:200;max-height:calc(100vh - 16px);overflow-y:auto}
+.menu.portal button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
+th.sortable:hover{color:var(--accent)}
+th.sortable .sortind{font-size:10px;margin-left:3px}
+tr.vmrow:hover .vm-actions-btn{border-color:var(--accent);color:var(--accent)}
 .modalback{position:fixed;inset:0;background:rgba(2,6,23,.62);z-index:80;
 display:flex;align-items:center;justify-content:center;padding:18px}
 .modal{width:min(460px,94vw);background:var(--card);border:1px solid var(--line);
@@ -226,6 +232,7 @@ const COLUMNS=[['state','State'],['guest_os','Guest OS'],['ip','IP'],['vcpus','v
  ['ram','RAM'],['usage','Usage'],['network','Network'],['owner','Owner'],['tags','Tags'],
  ['health','Health'],['snapshots','Snaps']];
 let savedCols={};try{savedCols=JSON.parse(localStorage.getItem('mosvm-columns')||'{}')}catch(e){}
+let savedSort={};try{savedSort=JSON.parse(localStorage.getItem('mosvm-sort')||'{}')}catch(e){}
 const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:null,
  tab:'summary',checked:new Set(),views:[],columns:Object.fromEntries(
  COLUMNS.map(([k])=>[k,savedCols[k]!==false])),
@@ -237,7 +244,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  reportTemplate:'inventory',helpTopics:null,settings:null,consoleInfo:null,
  expandedSnaps:new Set(),modalOpen:false,refreshTimer:null,detailFor:null,
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
- hostFilter:'all',schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
+ hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
  editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null};
 
@@ -348,6 +355,103 @@ function downloadCsv(filename,rows){const q=v=>'"'+String(v??'').replace(/"/g,'"
  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
  a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);}
 
+/* ---------- sortable tables (1.1.1) ---------- */
+function sortState(table){return S.sort[table]||null;}
+function thSort(table,key,label){
+ const st=sortState(table),active=st&&st.key===key;
+ const ind=active?(st.dir>0?'▲':'▼'):'↕';
+ return `<th class="sortable" data-act="sort-th" data-table="${esc(table)}"
+  data-key="${esc(key)}" tabindex="0" role="button"
+  aria-sort="${active?(st.dir>0?'ascending':'descending'):'none'}"
+  title="Sort by ${esc(label)}">${esc(label)}<span class="sortind">${ind}</span></th>`;}
+function sortedRows(rows,table,getters){
+ const st=sortState(table);
+ if(!st||!getters[st.key])return rows;
+ const get=getters[st.key];
+ return [...rows].sort((a,b)=>{
+  let x=get(a),y=get(b);
+  if(typeof x==='number'&&typeof y==='number')return (x-y)*st.dir;
+  x=String(x??'').toLowerCase();y=String(y??'').toLowerCase();
+  return x<y?-st.dir:x>y?st.dir:0;});}
+function preserveScroll(fn){
+ const x=window.scrollX,y=window.scrollY;
+ const wrap=document.querySelector('#vmTableWrap > div');
+ const sl=wrap?wrap.scrollLeft:0;
+ fn();
+ window.scrollTo(x,y);
+ const wrap2=document.querySelector('#vmTableWrap > div');
+ if(wrap2)wrap2.scrollLeft=sl;}
+
+/* ---------- portal menus (1.1.1) ----------
+   Menus live in a fixed-position portal on <body>, so they are never
+   clipped by the table's overflow container and opening/closing one
+   never re-renders the table (which used to reset scroll — the
+   "click Actions and it scrolls back" bug). */
+let PORTAL={el:null,btn:null,vmId:null,hoverTimer:null,closeTimer:null};
+function portalEl(){
+ if(!PORTAL.el){PORTAL.el=document.createElement('div');
+  PORTAL.el.className='menu portal';PORTAL.el.id='menuPortal';
+  PORTAL.el.setAttribute('role','menu');PORTAL.el.style.display='none';
+  document.body.appendChild(PORTAL.el);
+  PORTAL.el.addEventListener('mouseenter',()=>clearTimeout(PORTAL.closeTimer));
+  PORTAL.el.addEventListener('mouseleave',schedulePortalClose);}
+ return PORTAL.el;}
+function positionPortal(){
+ const el=portalEl(),btn=PORTAL.btn;
+ if(!btn||!btn.isConnected){closePortal();return;}
+ const r=btn.getBoundingClientRect();
+ el.style.visibility='hidden';el.style.display='block';
+ const w=el.offsetWidth,h=el.offsetHeight;
+ let left=Math.min(r.right-w,window.innerWidth-w-8);
+ left=Math.max(8,left);
+ let top=r.bottom+4;
+ if(top+h>window.innerHeight-8)top=Math.max(8,r.top-h-4);
+ el.style.left=left+'px';el.style.top=top+'px';
+ el.style.visibility='visible';}
+function openPortal(btn,html,vmId=null){
+ const el=portalEl();
+ clearTimeout(PORTAL.closeTimer);
+ if(PORTAL.btn&&PORTAL.btn!==btn)
+  PORTAL.btn.setAttribute('aria-expanded','false');
+ PORTAL.btn=btn;PORTAL.vmId=vmId;
+ el.innerHTML=html;
+ btn.setAttribute('aria-expanded','true');
+ positionPortal();}
+function closePortal(returnFocus=false){
+ const el=portalEl();
+ el.style.display='none';el.innerHTML='';
+ if(PORTAL.btn){PORTAL.btn.setAttribute('aria-expanded','false');
+  if(returnFocus&&PORTAL.btn.isConnected)PORTAL.btn.focus();}
+ PORTAL.btn=null;PORTAL.vmId=null;
+ clearTimeout(PORTAL.hoverTimer);clearTimeout(PORTAL.closeTimer);}
+function portalOpen(){return !!PORTAL.btn;}
+function schedulePortalClose(){
+ clearTimeout(PORTAL.closeTimer);
+ PORTAL.closeTimer=setTimeout(()=>closePortal(),350);}
+function vmMenuItems(v){const running=String(v.state).toLowerCase()==='running';
+ const item=(action,label,cls='')=>`<button data-act="vm-action" data-id="${esc(v.id)}"
+   data-action="${action}" class="${cls}" role="menuitem">${esc(label)}</button>`;
+ let items='';
+ if(vmCan(v,'operate')){items+=running?
+   item('shutdown','Shutdown')+item('restart','Restart')+item('suspend','Suspend')
+   +item('pause','Pause')+item('power_cycle','Power cycle')
+   +item('hard_off','Hard power-off','danger')
+  :item('start','Start')+item('unpause','Unpause');}
+ items+=`<hr><button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary" role="menuitem">Edit metadata</button>
+  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary" role="menuitem">Hardware</button>
+  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="snapshots" role="menuitem">Snapshots</button>`;
+ if(can('vms.provision'))items+=item('clone','Clone…');
+ if(vmCan(v,'delete'))items+='<hr>'+item('delete','Delete…','danger');
+ if(!vmCan(v,'operate')&&!vmCan(v,'delete')&&!can('vms.provision'))
+  items='<div class="small muted" style="padding:7px 10px">Read-only for your account</div>'+items;
+ return items;}
+function openVmMenu(btn,id){
+ const v=vmById(id);if(!v)return;
+ openPortal(btn,vmMenuItems(v),id);}
+window.addEventListener('resize',()=>{if(portalOpen())positionPortal();});
+window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
+ {capture:true,passive:true});
+
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
@@ -420,7 +524,8 @@ async function refreshOverview(force){const d=await api('/api/overview');
  const active=document.activeElement;
  const typing=active&&['INPUT','TEXTAREA','SELECT'].includes(active.tagName)
   &&active.closest('#centre,#inspector');
- if(force||!typing){renderCentre();renderInspector();}
+ if(force||(!typing&&!portalOpen()))
+  preserveScroll(()=>{renderCentre();renderInspector();});
  renderBottom();}
 async function loadViews(){try{S.views=asList(await api('/api/views'),'views');
  if(S.page==='vms')renderCentre();}catch(e){S.views=[];}}
@@ -679,10 +784,8 @@ function viewVms(){const h=host(),f=S.filters;
    ${can('vms.delete')?'<button class="btn sm danger" data-act="bulk" data-action="delete">Delete (approval)</button>':''}
    <span class="muted small" id="checkedCount">${S.checked.size} selected</span>
    <span style="margin-left:auto" class="row">
-    <span class="menuwrap"><button class="btn sm" data-act="col-menu">Columns ▾</button>
-     ${S.colMenu?`<span class="menu">${COLUMNS.map(([k,l])=>
-      `<label class="check"><input type="checkbox" data-col="${k}" ${S.columns[k]?'checked':''}> ${esc(l)}</label>`).join('')}</span>`:''}
-    </span>
+    <button class="btn sm" data-act="col-menu" aria-haspopup="menu"
+     aria-expanded="false">Columns ▾</button>
     <button class="btn sm" data-act="export-vms">Export CSV</button>
    </span></div>`;
  const views=`<div class="row" style="margin-bottom:11px">
@@ -709,7 +812,12 @@ function viewVms(){const h=host(),f=S.filters;
    :'No host connected yet',
   bulk+views+filters+'<div id="vmTableWrap">'+vmTableHtml()+'</div>');
  return html;}
-function vmTableHtml(){const list=filteredVms(),h=host();
+const VM_SORT={name:v=>v.name,state:v=>v.state,guest_os:v=>v.guest_os||'',
+ ip:v=>v.ip||'',vcpus:v=>+v.vcpus||0,ram:v=>+v.ram_mb||0,
+ network:v=>v.network||'',owner:v=>v.owner||'',
+ tags:v=>(v.tags||[]).join(','),health:v=>v.health||'',
+ snapshots:v=>+v.snapshot_count||0};
+function vmTableHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host();
  if(!h.configured)return `<div class="empty"><b>No host connected</b>
   Connect the Mint host with the wizard above and MosVM will list the real VMs
   found in the VM folder. No sample VMs are shown.
@@ -740,7 +848,7 @@ function vmTableHtml(){const list=filteredVms(),h=host();
  return `<div style="overflow-x:auto"><table><thead><tr>
    <th><input type="checkbox" id="checkAll" aria-label="Select all shown VMs"
     ${list.length&&list.every(v=>S.checked.has(String(v.id)))?'checked':''}></th>
-   <th>Name</th>${cols.map(([,l])=>`<th>${esc(l)}</th>`).join('')}<th></th></tr></thead>
+   ${thSort('vms','name','Name')}${cols.map(([k,l])=>thSort('vms',k,l)).join('')}<th></th></tr></thead>
   <tbody>${list.map(v=>`<tr class="vmrow ${String(v.id)===String(S.selectedId)?'sel':''}"
     data-act="select-vm" data-id="${esc(v.id)}">
    <td><input type="checkbox" class="vmcheck" data-id="${esc(v.id)}"
@@ -753,24 +861,10 @@ function vmTableHtml(){const list=filteredVms(),h=host();
    Click a row to inspect it.</p>`;}
 function refreshVmTable(){const el=$('#vmTableWrap');if(el)el.innerHTML=vmTableHtml();
  const cc=$('#checkedCount');if(cc)cc.textContent=S.checked.size+' selected';}
-function vmMenu(v){const running=String(v.state).toLowerCase()==='running';
- const item=(action,label,cls='')=>`<button data-act="vm-action" data-id="${esc(v.id)}"
-   data-action="${action}" class="${cls}">${esc(label)}</button>`;
- let items='';
- if(vmCan(v,'operate')){items+=running?
-   item('shutdown','Shutdown')+item('restart','Restart')+item('suspend','Suspend')
-   +item('pause','Pause')+item('hard_off','Hard power-off','danger')
-  :item('start','Start')+item('unpause','Unpause');}
- items+=`<hr><button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary">Edit metadata</button>
-  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary">Hardware</button>
-  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="snapshots">Snapshots</button>`;
- if(can('vms.provision'))items+=item('clone','Clone…');
- if(vmCan(v,'delete'))items+='<hr>'+item('delete','Delete…','danger');
- if(!vmCan(v,'operate')&&!vmCan(v,'delete')&&!can('vms.provision'))
-  items='<div class="small muted" style="padding:7px 10px">Read-only for your account</div>'+items;
- return `<span class="menuwrap"><button class="btn sm" data-act="vm-menu"
-   data-id="${esc(v.id)}" aria-label="Actions for ${esc(v.name)}">Actions ▾</button>
-  ${String(S.menuFor)===String(v.id)?`<span class="menu">${items}</span>`:''}</span>`;}
+function vmMenu(v){
+ return `<button class="btn sm vm-actions-btn" data-act="vm-menu"
+   data-id="${esc(v.id)}" aria-haspopup="menu" aria-expanded="false"
+   aria-label="Actions for ${esc(v.name)}">Actions ▾</button>`;}
 
 /* ---------- inspector ---------- */
 async function loadDetail(id){if(String(S.detailFor)===String(id)&&S.detail)return;
@@ -1257,12 +1351,16 @@ function viewProvision(){if(!can('vms.provision'))
   </form>`);}
 
 /* ---------- snapshots overview ---------- */
-function viewSnapshots(){const list=vms();
+function viewSnapshots(){const list=sortedRows(vms(),'snapshots',
+ {name:v=>v.name,state:v=>v.state,folder:v=>v.folder||'',
+  snapshots:v=>+v.snapshot_count||0});
  const total=counts().snapshots??list.reduce((n,v)=>n+(v.snapshot_count??v.snapshots?.length??0),0);
  return card('snap-overview','Snapshots overview',
   `${total} snapshot(s) across ${list.length} VM(s). Expand a VM to revert, clone or delete.`,
-  list.length?`<div style="overflow-x:auto"><table><thead><tr><th></th><th>VM</th>
-   <th>State</th><th>Folder</th><th>Snapshots</th><th>Names</th></tr></thead><tbody>
+  list.length?`<div style="overflow-x:auto"><table><thead><tr><th></th>
+   ${thSort('snapshots','name','VM')}${thSort('snapshots','state','State')}
+   ${thSort('snapshots','folder','Folder')}${thSort('snapshots','snapshots','Snapshots')}
+   <th>Names</th></tr></thead><tbody>
    ${list.map(v=>{const open=S.expandedSnaps.has(String(v.id));
     return `<tr><td><button class="btn sm" data-act="snap-expand" data-id="${esc(v.id)}">${open?'▾':'▸'}</button></td>
      <td><b>${esc(v.name)}</b></td><td>${statePill(v)}</td><td>${esc(v.folder||'Unfiled')}</td>
@@ -1359,9 +1457,13 @@ function viewLogs(){if(!can('audit.view'))
     <a class="btn" href="/api/audit.csv">Export CSV</a>
    </div></form>
    ${rows===null?'<p class="small"><span class="spin"></span> Loading…</p>'
-    :rows.length?`<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>User</th>
-      <th>Action</th><th>Object</th><th>Detail</th></tr></thead><tbody>
-      ${rows.map(a=>`<tr><td class="mono">${esc(fmtDate(a.ts||a.created_at))}</td>
+    :rows.length?`<div style="overflow-x:auto"><table><thead><tr>
+      ${thSort('audit','ts','When')}${thSort('audit','username','User')}
+      ${thSort('audit','action','Action')}${thSort('audit','obj','Object')}
+      <th>Detail</th></tr></thead><tbody>
+      ${sortedRows(rows,'audit',{ts:a=>a.ts||a.created_at||'',
+        username:a=>a.username||'',action:a=>a.action||'',
+        obj:a=>a.obj||a.object||''}).map(a=>`<tr><td class="mono">${esc(fmtDate(a.ts||a.created_at))}</td>
        <td><b>${esc(a.username||'—')}</b></td><td>${esc(a.action||'—')}</td>
        <td>${esc(a.obj||a.object||'—')}</td><td>${esc(a.detail||'—')}</td></tr>`).join('')}
       </tbody></table></div>`
@@ -1389,9 +1491,15 @@ function viewUsers(){if(!can('users.manage'))
     </tr>`).join('')}</tbody></table></div>`
   :'<p class="small muted">The roles endpoint returned no permission matrix.</p>';
  return card('users','Users','Local accounts. Passwords are write-only and never shown.',
-  `<div style="overflow-x:auto"><table><thead><tr><th>User</th><th>Name</th><th>Email</th>
-   <th>Role</th><th>Status</th><th>Last login</th><th></th></tr></thead><tbody>
-   ${S.users.map(u=>`<tr><td><b>${esc(u.username)}</b></td><td>${esc(u.display_name||'—')}</td>
+  `<div style="overflow-x:auto"><table><thead><tr>
+   ${thSort('users','username','User')}${thSort('users','display_name','Name')}
+   ${thSort('users','email','Email')}${thSort('users','role','Role')}
+   ${thSort('users','active','Status')}${thSort('users','last_login','Last login')}
+   <th></th></tr></thead><tbody>
+   ${sortedRows(S.users,'users',{username:u=>u.username,
+     display_name:u=>u.display_name||'',email:u=>u.email||'',
+     role:u=>u.role||'',active:u=>u.active===false?0:1,
+     last_login:u=>u.last_login_at||u.last_login||''}).map(u=>`<tr><td><b>${esc(u.username)}</b></td><td>${esc(u.display_name||'—')}</td>
     <td>${esc(u.email||'—')}</td><td>${esc(u.role||'—')}</td>
     <td>${u.active===false||u.disabled?'<span class="pill bad">Disabled</span>':'<span class="pill">Active</span>'}</td>
     <td>${esc(fmtDate(u.last_login_at||u.last_login))}</td>
@@ -1475,10 +1583,14 @@ function viewTasks(){const q=S.tasksQ.trim().toLowerCase();
     </select>
     <button class="btn" data-act="export-tasks">Export CSV</button></div>
    ${S.tasksRows===null?'<p class="small"><span class="spin"></span> Loading…</p>'
-    :rows.length?`<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Created</th>
-    <th>Kind</th><th>VM</th><th>Action</th><th>Status</th><th>Progress</th>
-    <th>Requested by</th><th>Message</th></tr></thead><tbody>
-    ${rows.map(t=>`<tr><td>${esc(t.id)}</td><td>${esc(fmtDate(t.created_at))}</td>
+    :rows.length?`<div style="overflow-x:auto"><table><thead><tr><th>#</th>
+    ${thSort('tasks','created_at','Created')}${thSort('tasks','kind','Kind')}
+    ${thSort('tasks','vm_name','VM')}${thSort('tasks','action','Action')}
+    ${thSort('tasks','status','Status')}<th>Progress</th>
+    ${thSort('tasks','requested_by','Requested by')}<th>Message</th></tr></thead><tbody>
+    ${sortedRows(rows,'tasks',{created_at:t=>t.created_at||'',
+      kind:t=>t.kind||'',vm_name:t=>t.vm_name||'',action:t=>t.action||'',
+      status:t=>t.status||'',requested_by:t=>t.requested_by||''}).map(t=>`<tr><td>${esc(t.id)}</td><td>${esc(fmtDate(t.created_at))}</td>
      <td>${esc(t.kind||'—')}</td><td><b>${esc(t.vm_name||'—')}</b></td>
      <td>${esc(t.action||'—')}</td><td>${healthPill(t.status||'—')}</td>
      <td>${t.progress!=null?`<div class="bar" style="width:80px"><i style="width:${Math.min(100,Math.max(0,+t.progress))}%"></i></div> ${esc(t.progress)}%`:'—'}</td>
@@ -1925,7 +2037,7 @@ const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
  suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',power_cycle:'Power cycle',
  delete:'Delete',clone:'Clone'};
 async function vmAction(id,action,btn){const v=vmById(id);if(!v)return;
- S.menuFor=null;refreshVmTable();
+ closePortal();
  if(action==='clone'){const name=await confirmModal({title:'Clone '+v.name,
    body:'Create a full clone of this VM. The clone appears in the inventory when the task finishes.',
    confirmLabel:'Clone',inputLabel:'New VM name',inputPlaceholder:v.name+'-clone',
@@ -2006,8 +2118,11 @@ document.addEventListener('click',async e=>{
  const themeBtn=e.target.closest('.theme button');
  if(themeBtn){applyTheme(themeBtn.dataset.theme);return;}
  const el=e.target.closest('[data-act]');
- if(!el){if(e.target.closest('.menu'))return;
-  if(S.menuFor||S.colMenu){S.menuFor=null;S.colMenu=false;refreshVmTable();}return;}
+ if(!el){if(e.target.closest('#menuPortal'))return;
+  if(portalOpen())closePortal();return;}
+ if(portalOpen()&&!e.target.closest('#menuPortal')
+    &&el.dataset.act!=='vm-menu'&&el.dataset.act!=='col-menu')
+  closePortal();
  const act=el.dataset.act;
  if(act==='goto')gotoPage(el.dataset.page);
  else if(act==='logout'){try{await post('/api/logout',{});}catch(err){}
@@ -2046,13 +2161,22 @@ document.addEventListener('click',async e=>{
   S.selectedId=el.dataset.id;S.detailFor=null;S.detail=null;S.consoleInfo=null;S.permsFor=null;
   refreshVmTable();renderInspector();}
  else if(act==='vm-menu'){e.stopPropagation();
-  S.menuFor=String(S.menuFor)===String(el.dataset.id)?null:el.dataset.id;
-  S.colMenu=false;refreshVmTable();}
- else if(act==='col-menu'){e.stopPropagation();S.colMenu=!S.colMenu;
-  S.menuFor=null;refreshVmTable();}
+  if(portalOpen()&&String(PORTAL.vmId)===String(el.dataset.id))closePortal();
+  else openVmMenu(el,el.dataset.id);}
+ else if(act==='col-menu'){e.stopPropagation();
+  if(portalOpen()&&PORTAL.vmId==='__cols')closePortal();
+  else openPortal(el,COLUMNS.map(([k,l])=>
+   `<label class="check"><input type="checkbox" data-col="${k}" ${S.columns[k]?'checked':''}> ${esc(l)}</label>`).join(''),'__cols');}
+ else if(act==='sort-th'){
+  const table=el.dataset.table,key=el.dataset.key;
+  const cur=S.sort[table];
+  S.sort[table]={key,dir:cur&&cur.key===key?-cur.dir:1};
+  try{localStorage.setItem('mosvm-sort',JSON.stringify(S.sort));}catch(err){}
+  preserveScroll(()=>renderCentre());}
  else if(act==='vm-action')await vmAction(el.dataset.id,el.dataset.action,el);
- else if(act==='vm-goto-tab'){S.selectedId=el.dataset.id;S.tab=el.dataset.tab;
-  S.menuFor=null;S.detailFor=null;S.detail=null;S.consoleInfo=null;
+ else if(act==='vm-goto-tab'){closePortal();
+  S.selectedId=el.dataset.id;S.tab=el.dataset.tab;
+  S.detailFor=null;S.detail=null;S.consoleInfo=null;
   gotoPage('vms');}
  else if(act==='bulk')await bulkAction(el.dataset.action,el);
  else if(act==='console-connect')await consoleConnect(el.dataset.id);
@@ -2082,6 +2206,8 @@ document.addEventListener('click',async e=>{
   if(v){const f=v.filters||v.definition||{};
    S.filters={q:f.q||'',state:f.state||'',folder:f.folder||'',
     owner:f.owner||'',health:f.health||'',tag:f.tag||''};
+   if(f.sort){S.sort=f.sort;
+    try{localStorage.setItem('mosvm-sort',JSON.stringify(S.sort));}catch(err){}}
    const gs=$('#globalSearch');if(gs)gs.value=S.filters.q;
    renderTree();renderCentre();toast('View “'+v.name+'” applied.');}}
  else if(act==='view-save'){const name=await confirmModal({title:'Save current view',
@@ -2089,7 +2215,7 @@ document.addEventListener('click',async e=>{
    confirmLabel:'Save view',inputLabel:'View name',inputPlaceholder:'e.g. Production',
    inputRequired:true});
   if(name===null)return;
-  try{await post('/api/views',{name,filters:{...S.filters}});
+  try{await post('/api/views',{name,filters:{...S.filters,sort:S.sort}});
    toast('View saved.');await loadViews();}
   catch(err){toast(err.message,'err');}}
  else if(act==='view-delete'){try{await del('/api/views/'+encodeURIComponent(el.dataset.id));
@@ -2190,7 +2316,33 @@ document.addEventListener('change',e=>{const el=e.target;
 document.addEventListener('keydown',e=>{
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();
   const gs=$('#globalSearch');if(gs){gs.focus();gs.select();}}
- if(e.key==='Escape'&&S.modalOpen){const c=$('#modalCancel');if(c)c.click();}});
+ if(e.key==='Escape'&&portalOpen()){closePortal(true);return;}
+ if(e.key==='Escape'&&S.modalOpen){const c=$('#modalCancel');if(c)c.click();}
+ if(portalOpen()&&['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
+  const items=[...portalEl().querySelectorAll('button:not([disabled])')];
+  if(!items.length)return;
+  e.preventDefault();
+  const i=items.indexOf(document.activeElement);
+  const next=e.key==='Home'?0:e.key==='End'?items.length-1
+   :e.key==='ArrowDown'?(i+1)%items.length
+   :(i-1+items.length)%items.length;
+  items[next].focus();}
+ if(e.key==='Enter'&&e.target.classList?.contains('sortable')){
+  e.preventDefault();e.target.click();}});
+document.addEventListener('mouseover',e=>{
+ const btn=e.target.closest('[data-act="vm-menu"]');
+ if(btn){clearTimeout(PORTAL.closeTimer);
+  if(!(portalOpen()&&String(PORTAL.vmId)===String(btn.dataset.id))){
+   clearTimeout(PORTAL.hoverTimer);
+   PORTAL.hoverTimer=setTimeout(()=>openVmMenu(btn,btn.dataset.id),250);}
+  return;}
+ if(e.target.closest('#menuPortal'))clearTimeout(PORTAL.closeTimer);});
+document.addEventListener('mouseout',e=>{
+ const btn=e.target.closest('[data-act="vm-menu"]');
+ if(btn&&!btn.contains(e.relatedTarget)){
+  clearTimeout(PORTAL.hoverTimer);
+  if(portalOpen()&&String(PORTAL.vmId)===String(btn.dataset.id)
+     &&!portalEl().contains(e.relatedTarget))schedulePortalClose();}});
 
 /* ---------- forms ---------- */
 document.addEventListener('submit',async e=>{const form=e.target;

@@ -610,7 +610,14 @@ def test_alert_dedupe_cooldown():
             rows = c.execute("SELECT * FROM alerts WHERE alert_key="
                              "'host_disk_pct:1'").fetchall()
             check("alert deduped to one open row", len(rows) == 1
-                  and rows[0]["occurrence_count"] == 2)
+                  and rows[0]["occurrence_count"] == 1)
+            c.execute("UPDATE alerts SET last_seen='2026-01-01T00:00:00+00:00' "
+                      "WHERE id=?", (aid,)); c.commit()
+            app.raise_alert(c, "host_disk_pct:1", "warning",
+                            "host_threshold", "Disk high", "91%", host_id=1)
+            check("alert occurrence counts episodes",
+                  c.execute("SELECT occurrence_count FROM alerts WHERE id=?",
+                            (aid,)).fetchone()[0] == 2)
             check("no re-notify within cooldown (already notified path)",
                   len(sent) <= 1, str(sent))
             # Ack suppresses notification even on escalation-free re-raise.
