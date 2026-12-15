@@ -153,7 +153,7 @@ def test_api_smoke():
 
 def test_folders():
     folder = "/home/you/vmware"
-    check("root VM folder named after folder not Unfiled",
+    check("root VM folder is vmware not Unfiled",
           app.derive_vm_folder(f"{folder}/Ubuntu/Ubuntu.vmx", folder) == "vmware")
     check("group folder derived",
           app.derive_vm_folder(f"{folder}/Production/Web/Web.vmx", folder)
@@ -1200,6 +1200,404 @@ def test_vnc_grab():
     check("vnc grab requested raw update", bytes([3, 0]) in ch.sent)
 
 
+
+def test_enterprise_pure():
+    from datetime import datetime as _dt
+    # Backup command construction + dry-run safety.
+    cmd = app.rsync_backup_command("/vm/VM 1", "/nas/bk/VM-1/s1", True, True)
+    check("rsync dry-run flag", "--dry-run" in cmd and "--itemize" in cmd)
+    check("rsync excludes vmem/lck", "--exclude=*.vmem" in cmd
+          and "--exclude=*.lck" in cmd)
+    check("rsync paths quoted", "'/vm/VM 1/'" in cmd)
+    cmd2 = app.rsync_backup_command("/vm/A", "/nas/A", False)
+    check("rsync no vmem exclude when off", "'--exclude=*.vmem'" not in cmd2
+          and "--dry-run" not in cmd2)
+    tar = app.tar_backup_command("/vm/A B", "/nas/a.tar.gz", True)
+    check("tar fallback quoted", "/nas/a.tar.gz" in tar and "'A B'" in tar
+          and "--exclude=*.vmem" in tar)
+    check("backup dest versioned",
+          app.backup_dest_for("/nas/bk", "VM 1", "20261215-0200")
+          == "/nas/bk/VM-1/20261215-0200")
+    try:
+        app.valid_abs_path("/etc", "target"); bad = False
+    except app.ApiError:
+        bad = True
+    check("backup target rejects system dir", bad)
+    # Retention: only catalogued complete sets, keep-N.
+    rows = [{"id": i, "dest_path": f"/nas/VM/s{i}", "status": "complete"}
+            for i in range(1, 6)]
+    rows.append({"id": None, "dest_path": "/nas/VM/manual",
+                 "status": "complete"})
+    rows.append({"id": 99, "dest_path": "/nas/VM/failed",
+                 "status": "failed"})
+    cand = app.backup_retention_candidates(rows, 3, creating=1)
+    check("backup retention keep-N", [c["id"] for c in cand] == [1, 2, 3])
+    check("backup retention never manual/failed",
+          all(c["id"] for c in cand))
+    # Restore plan: new folder default, overwrite needs confirm.
+    plan = app.restore_plan({"dest_path": "/nas/VM/s1"}, "VM restored",
+                            "/vm", ["/vm/VM", "/vm/VM/VM.vmx"])
+    check("restore to new folder", plan["dest_dir"] == "/vm/VM restored")
+    try:
+        app.restore_plan({"dest_path": "/nas/VM/s1"}, "VM", "/vm",
+                         ["/vm/VM"]); bad = False
+    except app.ApiError:
+        bad = True
+    check("restore collision refused", bad)
+    try:
+        app.restore_plan({"dest_path": "/nas/VM/s1"}, "VM", "/vm",
+                         ["/vm/VM"], overwrite_live=True, confirm=False)
+        bad = False
+    except app.ApiError:
+        bad = True
+    check("restore overwrite needs confirm", bad)
+    # Maintenance windows incl. overnight.
+    win = {"days": [5, 6], "start_time": "22:00", "end_time": "06:00"}
+    check("window overnight evening",
+          app.in_change_window(win, _dt(2026, 12, 19, 23, 0)))  # Sat
+    check("window overnight morning",
+          app.in_change_window(win, _dt(2026, 12, 20, 5, 0)))   # Sun
+    check("window outside",
+          not app.in_change_window(win, _dt(2026, 12, 21, 12, 0)))  # Mon
+    day = {"days": [0], "start_time": "09:00", "end_time": "17:00"}
+    check("window same-day", app.in_change_window(day, _dt(2026, 12, 14, 10)))
+    check("maintenance off never blocks",
+          app.maintenance_decision("off", True, True, False)["allowed"])
+    check("maintenance warn allows",
+          app.maintenance_decision("warn", True)["warn"])
+    check("maintenance block blocks",
+          app.maintenance_decision("block", True)["blocked"])
+    check("maintenance override reason allows",
+          app.maintenance_decision("block", True, override_reason="fix")
+          ["allowed"])
+    # Chargeback.
+    vms = [{"id": 1, "owner": "Mo", "folder": "Lab", "host_id": 1,
+            "vcpus": 2, "ram_mb": 4096, "disk_gb": 40, "state": "running"},
+           {"id": 2, "owner": "Mo", "folder": "Prod", "host_id": 1,
+            "vcpus": 4, "ram_mb": 8192, "disk_gb": 80, "state": "stopped"},
+           {"id": 3, "owner": "", "folder": "Lab", "host_id": 2,
+            "vcpus": 1, "ram_mb": 1024, "disk_gb": 10, "state": "running"}]
+    rates = {"vcpu": 10, "ram_gb": 5, "disk_gb": 0.5}
+    check("vm monthly cost", app.vm_monthly_cost(vms[0], rates) == 60.0)
+    grouped = app.chargeback_rows(vms, rates, "owner", {1: 100.0, 2: 0})
+    mo = [g for g in grouped if g["group"] == "Mo"][0]
+    check("chargeback group totals", mo["vms"] == 2
+          and mo["monthly_cost"] == 180.0
+          and mo["powered_on_hours_est"] == 100.0)
+    hours, n = app.powered_on_hours(
+        [(0, "running"), (3600, "running"), (7200, "stopped"),
+         (100000, "running")], max_gap_s=1800)
+    check("powered hours capped estimate", hours == 1.0 and n == 4)
+    # API tokens.
+    plain, prefix, digest = app.generate_api_token()
+    check("token hashed", digest == app.hash_api_token(plain)
+          and plain not in digest and plain.startswith("mosvm_"))
+    row = {"token_hash": digest, "scope": "read", "revoked": 0,
+           "expires_at": 0}
+    check("token validates", app.validate_token_record(row, plain)[0])
+    check("token wrong rejected",
+          not app.validate_token_record(row, plain + "x")[0])
+    check("token expired rejected", not app.validate_token_record(
+        {**row, "expires_at": 100}, plain, now_epoch=200)[0])
+    check("token revoked rejected", not app.validate_token_record(
+        {**row, "revoked": 1}, plain)[0])
+    check("token scope hierarchy",
+          app.token_scope_allows("admin", "operate")
+          and not app.token_scope_allows("read", "operate"))
+    limiter = app.TokenRateLimiter(2)
+    check("token rate limit", limiter.allow(1, 60000)
+          and limiter.allow(1, 60001) and not limiter.allow(1, 60002)
+          and limiter.allow(1, 60060))
+    # Webhook signing.
+    body = b'{"event":"vm.power"}'
+    sig = app.webhook_signature("s3cret", body)
+    check("webhook signature verifies",
+          app.verify_webhook_signature("s3cret", body, sig))
+    check("webhook signature rejects tamper",
+          not app.verify_webhook_signature("s3cret", body + b"x", sig))
+    check("webhook event match",
+          app.webhook_event_matches(["vm.power"], "vm.power")
+          and app.webhook_event_matches(["*"], "alert.raised")
+          and not app.webhook_event_matches(["vm.power"], "alert.raised"))
+    # TOTP RFC 6238 vectors (SHA1, secret "12345678901234567890").
+    secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    check("totp rfc6238 t=59",
+          app.totp_code(secret, 59, digits=8) == "94287082")
+    check("totp rfc6238 t=1111111109",
+          app.totp_code(secret, 1111111109, digits=8) == "07081804")
+    check("totp verify window",
+          app.verify_totp(secret, app.totp_code(secret, 100000), 100000)
+          and not app.verify_totp(secret, "000000", 100000))
+    check("otpauth uri", app.otpauth_uri("mo", secret).startswith(
+        "otpauth://totp/MosVM%3Amo?secret="))
+    codes = app.generate_recovery_codes(3)
+    hashed = [app.hash_recovery_code(c) for c in codes]
+    ok, remaining = app.check_recovery_code(codes[0].lower(), hashed)
+    check("recovery code consumed", ok and len(remaining) == 2)
+    # LDAP config / filter / group mapping / BER.
+    check("ldap filter escape",
+          app.ldap_user_filter("(uid={username})", "a*b(c)\\d")
+          == r"(uid=a\2ab\28c\29\5cd)")
+    check("ldap group role highest wins", app.role_for_groups(
+        ["cn=ops,dc=x", "cn=admins,dc=x"],
+        {"cn=ops,dc=x": "Operator", "admins": "VM Admin"}) == "VM Admin")
+    try:
+        app.validate_ldap_config({"enabled": 1, "server": "",
+                                  "base_dn": "dc=x"}); bad = False
+    except app.ApiError:
+        bad = True
+    check("ldap config validation", bad)
+    try:
+        app.parse_ldap_group_map({"g": "Root"}); bad = False
+    except app.ApiError:
+        bad = True
+    check("ldap group map role validation", bad)
+    bind = app.ldap_bind_request(1, "cn=admin,dc=x", "pw")
+    check("ldap bind ber", bind[0] == 0x30 and b"cn=admin,dc=x" in bind)
+    search = app.ldap_search_request(2, "dc=x", "(uid=mo)", ["memberOf"])
+    check("ldap search ber", search[0] == 0x30 and b"memberOf" in search)
+    resp = app._ber(0x30, app._ber_int(1) + app._ber(
+        0x61, app._ber_int(0, 0x0A) + app._ber_str("") + app._ber_str("")))
+    parsed = app.parse_ldap_message(resp)
+    check("ldap bind response parse", parsed["result_code"] == 0
+          and parsed["msg_id"] == 1)
+    entry = app._ber(0x30, app._ber_int(2) + app._ber(0x64,
+        app._ber_str("uid=mo,dc=x") + app._ber(0x30, app._ber(0x30,
+            app._ber_str("memberOf") + app._ber(
+                0x31, app._ber_str("cn=admins,dc=x"))))))
+    parsed = app.parse_ldap_message(entry)
+    check("ldap search entry parse",
+          parsed["entries"][0]["dn"] == "uid=mo,dc=x"
+          and parsed["entries"][0]["attributes"]["memberOf"]
+          == ["cn=admins,dc=x"])
+    # OVF + clone plan.
+    check("ovf export command", app.ovftool_export_command(
+        "/usr/bin/ovftool", "/vm/A/A.vmx", "/out/A.ova")
+        == "/usr/bin/ovftool --overwrite /vm/A/A.vmx /out/A.ova")
+    check("ovf import command", "--name=NewVM" in
+          app.ovftool_import_command("ovftool", "/in/a.ovf", "/vm", "NewVM"))
+    try:
+        app.validate_ovf_path("/out/a.vmx"); bad = False
+    except app.ApiError:
+        bad = True
+    check("ovf path validation", bad)
+    check("ovftool version parse", app.parse_ovftool_version(
+        "VMware ovftool 4.6.2 (build-123)") == "4.6.2")
+    try:
+        app.clone_plan({"host_id": 1}, 1, "Copy"); bad = False
+    except app.ApiError:
+        bad = True
+    check("clone same-host refused", bad)
+    try:
+        app.clone_plan({"host_id": 1}, 2, "Copy", ["copy"]); bad = False
+    except app.ApiError:
+        bad = True
+    check("clone name collision refused", bad)
+    check("clone file filter", app.clone_file_included("a.vmdk")
+          and not app.clone_file_included("a.vmem")
+          and not app.clone_file_included("a.vmx.lck"))
+
+
+def test_api_130():
+    old_db = _fresh_db("mosvm-api130-")
+    from http.server import ThreadingHTTPServer
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True); t.start()
+    base = f"http://127.0.0.1:{port}"
+    def req(method, path, body=None, cookie=None, headers=None):
+        r = urllib.request.Request(base + path, method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json",
+                     **({"Cookie": cookie} if cookie else {}),
+                     **(headers or {})})
+        try:
+            with urllib.request.urlopen(r, timeout=15) as resp:
+                return resp.status, json.loads(resp.read() or b"{}"), resp.headers
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}"), e.headers
+    try:
+        s, b, h = req("POST", "/api/setup", {"username": "admin",
+                       "password": "test-password-123"})
+        cookie = h.get("Set-Cookie", "").split(";")[0]
+        if not cookie:
+            s, b, h = req("POST", "/api/login", {"username": "admin",
+                           "password": "test-password-123"})
+            cookie = h.get("Set-Cookie", "").split(";")[0]
+        with app.connect() as c:
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state,owner,"
+                      "vcpus,ram_mb,disk_gb,folder) VALUES(1,"
+                      "'/vm/Lab1/Lab1.vmx','Lab1','stopped','Mo',2,4096,"
+                      "40,'Lab')")
+            vm_id = c.execute("SELECT id FROM vms").fetchone()[0]
+            now = app.now_ts()
+            for i in range(3):
+                app.record_metric_sample(c, 1, vm_id=vm_id,
+                                         ts_epoch=now - (2 - i) * 1800,
+                                         state="running")
+            c.commit()
+        # Safe defaults.
+        s, b, _ = req("GET", "/api/backups/jobs", cookie=cookie)
+        check("api130 no backup jobs by default", s == 200 and b["jobs"] == [])
+        s, b, _ = req("GET", "/api/maintenance", cookie=cookie)
+        check("api130 maintenance off by default",
+              b["settings"]["mode"] == "off" and not b["status"]["active"])
+        s, b, _ = req("GET", "/api/api-tokens", cookie=cookie)
+        check("api130 no tokens by default", b["tokens"] == [])
+        s, b, _ = req("GET", "/api/webhooks", cookie=cookie)
+        check("api130 no webhooks by default", b["endpoints"] == [])
+        s, b, _ = req("GET", "/api/identity", cookie=cookie)
+        check("api130 ldap+totp off by default",
+              not b["ldap"]["enabled"] and not b["totp"]["enabled"])
+        s, b, _ = req("GET", "/api/overview", cookie=cookie)
+        check("api130 overview maintenance", "maintenance" in b)
+        # Backup job create + dry-run (folder target, no SSH needed
+        # only if no targets; use tag with no match).
+        s, b, _ = req("POST", "/api/backups/jobs",
+                      {"name": "bad", "target_type": "tag",
+                       "target_value": "NOPE", "dest_path": "relative"},
+                      cookie=cookie)
+        check("api130 backup dest must be absolute", s == 400, str(b))
+        s, b, _ = req("POST", "/api/backups/jobs",
+                      {"name": "Nightly", "target_type": "tag",
+                       "target_value": "NOPE", "dest_path": "/nas/backups",
+                       "preset": "daily", "time": "02:00", "keep_n": 3},
+                      cookie=cookie)
+        check("api130 backup job create", s == 200 and b["job"]["cron"]
+              == "0 2 * * *", str(b))
+        job_id = b["job"]["id"]
+        s, b, _ = req("POST", f"/api/backups/jobs/{job_id}/dry-run", {},
+                      cookie=cookie)
+        check("api130 backup dry-run no targets",
+              s == 200 and b["dry_run"] and b["plan"] == [], str(b))
+        # Maintenance block + override approval.
+        req("POST", "/api/maintenance/settings",
+            {"mode": "block", "global": True, "global_reason": "test",
+             "override_approval": True}, cookie=cookie)
+        s, b, _ = req("POST", f"/api/vms/{vm_id}/action",
+                      {"action": "start"}, cookie=cookie)
+        check("api130 maintenance blocks power", s == 409
+              and "blocked" in b["error"], str(b))
+        s, b, _ = req("POST", f"/api/vms/{vm_id}/action",
+                      {"action": "start", "override_reason": "urgent fix"},
+                      cookie=cookie)
+        check("api130 override needs approval", s == 202
+              and b["approval_required"], str(b))
+        appr_id = b["approval_id"]
+        s, b, _ = req("POST", f"/api/approvals/{appr_id}/reject",
+                      {"reason": "no"}, cookie=cookie)
+        check("api130 override rejected", s == 200, str(b))
+        req("POST", "/api/maintenance/settings",
+            {"mode": "off", "global": False, "override_approval": False},
+            cookie=cookie)
+        # Chargeback.
+        s, b, _ = req("POST", "/api/chargeback/rates",
+                      {"vcpu": 10, "ram_gb": 5, "disk_gb": 0.5,
+                       "currency": "GBP"}, cookie=cookie)
+        check("api130 rates save", s == 200, str(b))
+        s, b, _ = req("GET", "/api/chargeback?group_by=owner&days=30",
+                      cookie=cookie)
+        check("api130 chargeback report", s == 200
+              and b["summary"]["monthly_total"] == 60.0
+              and "estimate" in b["summary"]["hours_note"], str(b)[:300])
+        s, b, _ = req("POST", "/api/reports/preview",
+                      {"template": "chargeback",
+                       "filters": {"group_by": "folder"}}, cookie=cookie)
+        check("api130 chargeback via reports", s == 200
+              and b["rows"][0][0] == "Lab", str(b)[:200])
+        # API tokens + v1.
+        s, b, _ = req("POST", "/api/api-tokens",
+                      {"name": "reader", "scope": "read"}, cookie=cookie)
+        check("api130 token create shown once", s == 200
+              and b["token"].startswith("mosvm_"), str(b)[:200])
+        token, token_id = b["token"], b["id"]
+        auth = {"Authorization": f"Bearer {token}"}
+        s, b, _ = req("GET", "/api/v1/vms", headers=auth)
+        check("api130 v1 read vms", s == 200 and len(b["vms"]) == 1)
+        s, b, _ = req("POST", f"/api/v1/vms/{vm_id}/action",
+                      {"action": "start"}, headers=auth)
+        check("api130 v1 read token cannot operate", s == 403, str(b))
+        s, b, _ = req("GET", "/api/v1/users", headers=auth)
+        check("api130 v1 read token cannot admin", s == 403)
+        s, b, _ = req("DELETE", f"/api/api-tokens/{token_id}", {},
+                      cookie=cookie)
+        check("api130 token revoke", s == 200)
+        s, b, _ = req("GET", "/api/v1/vms", headers=auth)
+        check("api130 revoked token rejected", s == 401)
+        s, b, _ = req("GET", "/api/api-docs", cookie=cookie)
+        check("api130 api docs", s == 200 and b["endpoints"])
+        # Webhooks disabled by default + test delivery recorded.
+        s, b, _ = req("POST", "/api/webhooks",
+                      {"name": "hook", "url": "http://127.0.0.1:9/hook",
+                       "events": ["vm.power"]}, cookie=cookie)
+        check("api130 webhook created disabled", s == 200
+              and not b["endpoint"]["enabled"] and b["secret"], str(b))
+        wh_id = b["endpoint"]["id"]
+        s, b, _ = req("POST", f"/api/webhooks/{wh_id}/test", {},
+                      cookie=cookie)
+        check("api130 webhook test recorded failure", s == 200
+              and not b["ok"], str(b))
+        s, b, _ = req("GET", "/api/webhooks/deliveries", cookie=cookie)
+        check("api130 webhook delivery history",
+              len(b["deliveries"]) == 1)
+        # LDAP validation + failed test bind is honest, stays disabled.
+        s, b, _ = req("POST", "/api/identity/ldap",
+                      {"enabled": True, "server": "", "base_dn": "dc=x"},
+                      cookie=cookie)
+        check("api130 ldap invalid rejected", s == 400, str(b))
+        s, b, _ = req("POST", "/api/identity/ldap",
+                      {"enabled": False, "server": "127.0.0.1", "port": 9,
+                       "base_dn": "dc=x", "bind_dn": "cn=a,dc=x",
+                       "bind_password": "pw"}, cookie=cookie)
+        check("api130 ldap save disabled", s == 200
+              and not b["ldap"]["enabled"]
+              and b["ldap"]["has_bind_password"], str(b))
+        s, b, _ = req("POST", "/api/identity/ldap/test", {}, cookie=cookie)
+        check("api130 ldap test bind honest failure", s == 200
+              and not b["ok"], str(b))
+        # OVF validation + clone same-host guard (no SSH touched).
+        s, b, _ = req("POST", "/api/ovf/export",
+                      {"vm_id": vm_id, "dest_path": "/out/a.vmx"},
+                      cookie=cookie)
+        check("api130 ovf export path validation", s == 400, str(b))
+        s, b, _ = req("POST", f"/api/vms/{vm_id}/clone-cross-host",
+                      {"dest_host_id": 1, "name": "Copy"}, cookie=cookie)
+        check("api130 clone same host refused", s == 400, str(b))
+        # TOTP enrol -> login enforcement -> recovery code.
+        s, b, _ = req("POST", "/api/identity/totp/enrol", {}, cookie=cookie)
+        secret = b["secret"]
+        check("api130 totp enrol", s == 200 and b["otpauth_uri"]
+              .startswith("otpauth://"), str(b)[:200])
+        code = app.totp_code(secret)
+        s, b, _ = req("POST", "/api/identity/totp/verify",
+                      {"code": code}, cookie=cookie)
+        check("api130 totp verify + recovery codes", s == 200
+              and len(b["recovery_codes"]) == 8, str(b)[:200])
+        recovery = b["recovery_codes"][0]
+        req("POST", "/api/logout", {}, cookie=cookie)
+        s, b, _ = req("POST", "/api/login", {"username": "admin",
+                       "password": "test-password-123"})
+        check("api130 login requires totp", s == 401
+              and b.get("totp_required"), str(b))
+        s, b, h = req("POST", "/api/login", {"username": "admin",
+                       "password": "test-password-123",
+                       "totp_code": app.totp_code(secret)})
+        check("api130 login with totp", s == 200, str(b))
+        cookie = h.get("Set-Cookie", "").split(";")[0]
+        req("POST", "/api/logout", {}, cookie=cookie)
+        s, b, h = req("POST", "/api/login", {"username": "admin",
+                       "password": "test-password-123",
+                       "totp_code": recovery})
+        check("api130 login with recovery code", s == 200, str(b))
+        cookie = h.get("Set-Cookie", "").split(";")[0]
+        s, b, _ = req("POST", "/api/identity/totp/disable",
+                      {"password": "test-password-123",
+                       "code": app.totp_code(secret)}, cookie=cookie)
+        check("api130 totp disable", s == 200, str(b))
+    finally:
+        server.shutdown()
+        app.DB_PATH = old_db
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -1213,6 +1611,7 @@ if __name__ == "__main__":
     test_thumbnails(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
+    test_enterprise_pure(); test_api_130()
     failed = [n for n, ok in PASS if not ok]
     print(f"\n{len(PASS) - len(failed)}/{len(PASS)} checks passed")
     sys.exit(1 if failed else 0)

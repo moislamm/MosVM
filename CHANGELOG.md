@@ -1,5 +1,71 @@
 # Changelog
 
+## 1.3.0 — 2026-12-15
+
+Enterprise release — final stage of "build all suggested features".
+No live VM is touched by the upgrade; new tables/columns migrate
+losslessly. Safe defaults: no backup jobs, maintenance blocking OFF,
+no API tokens, LDAP off, webhooks disabled until configured.
+
+- **Backup jobs**: scheduled (cron/preset) VM-folder backup per VM/
+  folder/tag to a configurable target path (host-local/NAS mount, or
+  a second host via SFTP relay) using host-side rsync over SSH when
+  present (detected read-only), tar archive fallback otherwise.
+  Versioned sets (`<target>/<vm>/<timestamp>/`), keep-N retention
+  that only ever removes MosVM-catalogued sets, optional
+  `*.vmem`/`*.lck` exclusion, dry-run preview (file list, size and a
+  real `rsync --dry-run` against a /tmp preview target — copies
+  nothing), run history + audit. Restore wizard lists catalogued
+  sets and restores to a new folder/name; overwriting a live VM
+  needs explicit confirm + approval. Running-VM backups warn
+  (crash-consistent at best).
+- **Maintenance mode + change windows**: global/per-host/per-VM
+  maintenance flags with reasons, change windows (days/times,
+  overnight aware, global/host/VM scope), power actions blocked or
+  warned in maintenance / outside windows (configurable
+  block/warn/off, default off), override with reason + audit,
+  optional approval routing, UI banner.
+- **Ownership & chargeback**: cost rates (per vCPU / RAM GB / disk
+  GB per month + currency), usage/chargeback report grouped by
+  owner/folder/host with CSV/PDF export (also a Reports template),
+  powered-on hours estimated from history state samples (gaps
+  capped, labelled as estimates; no samples = 0, said honestly).
+- **REST API + tokens + webhooks**: `/api/v1` (status, hosts, VMs,
+  power action, backups, chargeback, users) with scoped tokens
+  (read/operate/admin; shown once, SHA-256 hashed at rest, optional
+  expiry, revocable, last-used/use-count, per-token rate limit;
+  creator role permissions also apply) and an API docs page with
+  examples. Outbound webhooks for `vm.power`, `vm.snapshot`,
+  `alert.raised`, `backup.completed/failed`: HMAC-SHA256 signing,
+  test button, delivery history, disabled by default.
+- **SSO/LDAP + TOTP**: LDAP bind config (server/port/LDAPS, base DN,
+  bind DN/password encrypted, user filter with RFC 4515 escaping,
+  group→role mapping, default role, JIT user creation, test bind);
+  minimal built-in LDAPv3 bind/search codec (no new dependency),
+  unit-tested with fake messages — **not yet proven against a live
+  directory**. Local admin login always remains as fallback. TOTP
+  enrolment per user (secret encrypted, otpauth URI + manual key,
+  verify-to-enable, recovery codes shown once and stored hashed,
+  consumed on use); login enforces TOTP when enrolled (local and
+  LDAP users).
+- **OVF/OVA + cross-host clone**: read-only detection of
+  rsync/ovftool/vmware-vdiskmanager/tar on the host; export VM to
+  OVF/OVA and import OVF/OVA as a new VM via `ovftool` with job
+  history — when ovftool is missing the UI shows detection plus
+  exact install guidance. Clone-to-another-host copies the VM
+  folder through the MosVM SFTP relay (progress on the task,
+  name-collision guard, stopped-VM requirement, post-copy file-count
+  + .vmx-parse verification, dry-run size estimate).
+- New permissions: `backup.manage`, `maintenance.manage`,
+  `api.manage`, `identity.manage` (VM Admin and above).
+- Tests: 308 checks (backup retention/dry-run safety, maintenance
+  window logic, chargeback maths, token hashing/scope/expiry/rate
+  limit, webhook signing, TOTP RFC 6238 vectors, LDAP config/filter/
+  BER parsing, OVF command construction, clone plan validation, and
+  an API smoke covering safe defaults, maintenance block + override
+  approval, tokens, webhooks, LDAP failure honesty and the full
+  TOTP login/recovery flow).
+
 ## 1.2.0 — 2026-12-15
 
 Day-to-day operations release. No live VM is touched by the upgrade;

@@ -256,7 +256,12 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
- networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null};
+ networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
+ backupJobs:null,backupRuns:null,backups:null,backupQ:'',backupDry:null,
+ editingBackupJob:null,maintenance:null,chargeback:null,chargeGroup:'owner',
+ chargeDays:30,apiTokens:null,webhooks:null,apiDocs:null,tokenOnce:null,
+ webhookSecret:null,identity:null,totpEnrol:null,recoveryCodes:null,
+ ovfJobs:null,ovfTools:null,ovfHost:null,loginTotp:false};
 
 function can(p){const perms=S.user?.permissions||[];
  return perms.includes(p)||perms.includes('*');}
@@ -288,7 +293,8 @@ async function api(path,opts={}){const r=await fetch(path,{headers:{'Content-Typ
  credentials:'same-origin',...opts});
  const d=await r.json().catch(()=>({}));
  if(r.status===401&&S.user){S.user=null;renderLogin('Your session has expired — please sign in again.');}
- if(!r.ok)throw new Error(d.error||d.message||('Request failed ('+r.status+')'));
+ if(!r.ok){const err=new Error(d.error||d.message||('Request failed ('+r.status+')'));
+  err.data=d;err.status=r.status;throw err;}
  return d;}
 const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body??{})});
 const patch=(path,body)=>api(path,{method:'PATCH',body:JSON.stringify(body??{})});
@@ -454,6 +460,9 @@ function vmMenuItems(v){const running=String(v.state).toLowerCase()==='running';
   <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="snapshots" role="menuitem">Snapshots</button>`;
  if(v.template&&can('vms.provision'))items+=`<button data-act="tpl-deploy-pick" data-id="${esc(v.id)}" role="menuitem">Deploy from template…</button>`;
  if(can('vms.provision'))items+=item('clone','Clone…');
+ items+=`<button data-act="goto" data-page="backups" role="menuitem">Backups…</button>
+  <button data-act="goto" data-page="ovf" role="menuitem">Export OVF / clone to host…</button>
+  <button data-act="goto" data-page="maintenance" role="menuitem">Maintenance${v.maintenance?' (ON)':''}…</button>`;
  if(vmCan(v,'delete'))items+='<hr>'+item('delete','Delete…','danger');
  if(!vmCan(v,'operate')&&!vmCan(v,'delete')&&!can('vms.provision'))
   items='<div class="small muted" style="padding:7px 10px">Read-only for your account</div>'+items;
@@ -512,15 +521,21 @@ function renderLogin(msg=''){clearInterval(S.refreshTimer);
  <form id="loginForm">
   <label>Username</label><input name="username" required autocomplete="username">
   <label>Password</label><input name="password" type="password" required autocomplete="current-password">
+  <label>Authenticator code (if TOTP enabled)</label>
+  <input name="totp_code" inputmode="numeric" autocomplete="one-time-code"
+   placeholder="${S.loginTotp?'Required for your account':'Leave blank if not enrolled'}">
   <button class="btn primary" type="submit">Sign in</button>
  </form>${themeSwitcher()}
  <div class="authfoot">MosVM ${esc(S.status?.version||'')} · MosSuite</div></div></div>`;
  $('#loginForm').onsubmit=async e=>{e.preventDefault();const f=e.target;
   const d=Object.fromEntries(new FormData(f));
   await busy(f.querySelector('button[type=submit]'),async()=>{try{
-   await post('/api/login',{username:d.username.trim(),password:d.password});
+   await post('/api/login',{username:d.username.trim(),password:d.password,
+    totp_code:(d.totp_code||'').trim()});
+   S.loginTotp=false;
    S.status=await api('/api/status');S.user=S.status.user;await enterApp();
-  }catch(err){renderLogin(err.message);}});};}
+  }catch(err){if(err.data?.totp_required)S.loginTotp=true;
+   renderLogin(err.message);}});};}
 
 async function enterApp(){renderShell();
  await refreshOverview(true).catch(e=>toast(e.message,'err'));
@@ -557,6 +572,9 @@ const PAGES=[['vms','Virtual Machines'],['hosts','Hosts'],['provision','Provisio
  ['templates','Templates'],['isos','ISO library'],['networks','Networks'],
  ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
  ['policies','Snapshot policies'],['alerts','Alerts'],
+ ['backups','Backups'],['maintenance','Maintenance & windows'],
+ ['chargeback','Chargeback'],['ovf','OVF & migration'],
+ ['api','API & webhooks'],['identity','Identity (SSO/TOTP)'],
  ['reports','Reports & schedules'],
  ['logs','Logs & audit'],['users','Users & roles'],['approvals','Approvals'],
  ['tasks','Tasks'],['host','Host & SSH settings'],['help','Help']];
@@ -565,6 +583,7 @@ function pageVisible(p){if(p==='users')return can('users.manage');
  if(p==='provision')return can('vms.provision');
  if(p==='approvals')return can('approvals.approve')||can('vms.operate')||can('vms.delete');
  if(p==='alerts')return can('alerts.view');
+ if(p==='api')return can('api.manage')||can('vms.view');
  return true;}
 function renderShell(){const u=S.user||{};
  $('#app').innerHTML=`
@@ -753,10 +772,12 @@ function renderCentre(){const el=$('#centre');if(!el)return;
  const fn={vms:viewVms,hosts:viewHosts,provision:viewProvision,
   templates:viewTemplates,isos:viewIsos,networks:viewNetworks,
   snapshots:viewSnapshots,schedules:viewSchedules,policies:viewPolicies,
-  alerts:viewAlerts,reports:viewReports,logs:viewLogs,users:viewUsers,
+  alerts:viewAlerts,backups:viewBackups,maintenance:viewMaintenance,
+  chargeback:viewChargeback,ovf:viewOvf,api:viewApi,identity:viewIdentity,
+  reports:viewReports,logs:viewLogs,users:viewUsers,
   approvals:viewApprovals,tasks:viewTasks,host:viewHost,
   help:viewHelp}[S.page]||viewVms;
- el.innerHTML=fn();bindCentre();}
+ el.innerHTML=maintenanceBanner()+fn();bindCentre();}
 function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='users'&&S.users===null)loadUsers();
  if(S.page==='reports'&&S.definitions===null)loadDefinitions();
@@ -770,7 +791,13 @@ function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='alerts'&&S.alertsData===null)loadAlerts();
  if(S.page==='isos'&&S.isoLib===null)loadIsoLibrary();
  if(S.page==='networks'&&S.networks===null)loadNetworks();
- if(S.page==='hosts'&&S.history===null)loadHistory(null);}
+ if(S.page==='hosts'&&S.history===null)loadHistory(null);
+ if(S.page==='backups'&&S.backupJobs===null)loadBackups();
+ if(S.page==='maintenance'&&S.maintenance===null)loadMaintenance();
+ if(S.page==='chargeback'&&S.chargeback===null)loadChargeback();
+ if(S.page==='api'&&S.apiTokens===null)loadApiPage();
+ if(S.page==='identity'&&S.identity===null)loadIdentity();
+ if(S.page==='ovf'&&S.ovfJobs===null)loadOvf();}
 function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
@@ -935,7 +962,8 @@ function renderInspector(){const el=$('#inspector');if(!el)return;
  el.innerHTML=`
   <div class="row"><h2>${esc(v.name)}</h2>${statePill(v)}${healthPill(v.health)}
    ${(v.tags||[]).map(tagChip).join(' ')}${v.critical?tagChip('CRITICAL'):''}
-   ${v.template?tagChip('TEMPLATE'):''}</div>
+   ${v.template?tagChip('TEMPLATE'):''}
+   ${v.maintenance?'<span class="pill bad">maintenance</span>':''}</div>
   ${power}
   <div class="tabs">${tabs.map(([k,l])=>`<button data-act="insp-tab" data-tab="${k}"
    class="${S.tab===k?'active':''}">${l}</button>`).join('')}</div>
@@ -1422,7 +1450,7 @@ function viewSnapshots(){const list=sortedRows(vms(),'snapshots',
 const REPORT_TEMPLATES=[['inventory','VM inventory'],['host_capacity','Host capacity'],
  ['capacity_trend','Capacity trend'],
  ['snapshot_age','Snapshot age'],['user_activity','User activity'],
- ['power_events','Power events']];
+ ['power_events','Power events'],['chargeback','Ownership, usage & chargeback']];
 function reportFiltersFromForm(form){const d=Object.fromEntries(new FormData(form));
  return {state:d.f_state||'',folder:d.f_folder||'',owner:d.f_owner||'',tag:d.f_tag||''};}
 function viewReports(){const t=S.reportTemplate;
@@ -2138,8 +2166,21 @@ async function vmAction(id,action,btn){const v=vmById(id);if(!v)return;
     :'Ask the guest OS to restart cleanly via VMware Tools.',
    confirmLabel:ACTION_LABEL[action]});
   if(!ok)return;}
- return runAction(btn,()=>post('/api/vms/'+encodeURIComponent(id)+'/action',{action}),
-  ACTION_LABEL[action]+' sent for '+v.name+'.');}
+ await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(id)+'/action',{action});
+   actionToast(r,ACTION_LABEL[action]+' sent for '+v.name+'.');
+  }catch(e){
+   if(/blocked/i.test(e.message)){
+    const reason=await confirmModal({title:'Maintenance / change-window block',
+     body:e.message+' Enter an override reason to proceed (audited; may need approval).',
+     confirmLabel:'Override',inputLabel:'Override reason',inputRequired:true});
+    if(reason===null)return;
+    try{const r=await post('/api/vms/'+encodeURIComponent(id)+'/action',
+      {action,override_reason:reason});
+     actionToast(r,'Override accepted.');}
+    catch(e2){toast(e2.message,'err');}
+   }else toast(e.message,'err');}
+  S.detailFor=null;await refreshOverview(false).catch(()=>{});});}
 async function runAction(btn,fn,fallback){await busy(btn,async()=>{try{
   const r=await fn();actionToast(r,fallback);
   S.detailFor=null;await refreshOverview(false).catch(()=>{});
@@ -3301,6 +3342,650 @@ document.addEventListener('submit',async e=>{const form=e.target;
     {iso_path:f.iso_path.trim()});
    actionToast(r,'ISO attached.');S.detailFor=null;
    await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+});
+
+
+/* ---------- 1.3.0 enterprise: backups, maintenance, chargeback,
+   API/tokens/webhooks, identity (LDAP/TOTP), OVF & cross-host clone -- */
+function fmtBytes(n){n=+n||0;if(n<1024)return n+' B';
+ const u=['KB','MB','GB','TB'];let i=-1;do{n/=1024;i++;}while(n>=1024&&i<3);
+ return n.toFixed(n>=100?0:1)+' '+u[i];}
+function vmOptions(sel){return allVms().map(v=>
+ `<option value="${esc(v.id)}" ${String(sel)===String(v.id)?'selected':''}>${esc(v.name)} (${esc(hostName(v.host_id||1))})</option>`).join('');}
+function hostOptions(sel,blank){return (blank?`<option value="">${esc(blank)}</option>`:'')
+ +hosts().map(h=>`<option value="${esc(h.id)}" ${String(sel)===String(h.id)?'selected':''}>${esc(h.name||h.address)}</option>`).join('');}
+
+async function loadBackups(){try{
+ const [j,b]=await Promise.all([api('/api/backups/jobs'),api('/api/backups')]);
+ S.backupJobs=j.jobs||[];S.backupRuns=j.runs||[];S.backups=b.backups||[];
+}catch(e){S.backupJobs=[];S.backupRuns=[];S.backups=[];
+ toast('Backups: '+e.message,'err');}
+ if(S.page==='backups')renderCentre();}
+function viewBackups(){
+ const jobs=S.backupJobs,sets=S.backups;
+ const q=(S.backupQ||'').toLowerCase();
+ const shownJobs=(jobs||[]).filter(j=>!q||JSON.stringify(j).toLowerCase().includes(q));
+ const shownSets=(sets||[]).filter(b=>!q||JSON.stringify(b).toLowerCase().includes(q));
+ const edit=S.editingBackupJob;
+ return card('backups','Backup jobs',
+  'Scheduled VM-folder backups to a host/NAS path via rsync (tar fallback), keep-N retention, dry-run preview. No jobs run until you create and enable them.',
+  `<div class="row"><input id="backupQ" type="search" placeholder="Filter jobs & backup sets…"
+     value="${esc(S.backupQ||'')}" style="flex:1;min-width:200px">
+    <button class="btn sm" data-act="backup-tools">Detect host tools</button>
+    <span class="small muted" id="backupToolsOut"></span></div>
+   ${jobs===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+   :shownJobs.length?`<div style="overflow-x:auto"><table><thead><tr>
+     ${thSort('backups','name','Job')}${thSort('backups','dest','Target path')}
+     <th>Schedule</th><th>Keep</th><th>Enabled</th><th>Last run</th><th></th>
+     </tr></thead><tbody>
+     ${sortedRows(shownJobs,'backups',{name:j=>j.name,dest:j=>j.dest_path}).map(j=>`<tr>
+      <td><b>${esc(j.name)}</b><br><span class="small muted">${esc(j.target_type)} ${esc(j.target_value||'')}</span></td>
+      <td class="mono small">${esc(j.dest_path)}${j.dest_host_id?'<br>on '+esc(hostName(j.dest_host_id)):''}</td>
+      <td>${esc(j.cron||'manual')}<br><span class="small muted">${j.next_run_at?'next '+esc(fmtDate(j.next_run_at)):''}</span></td>
+      <td>${esc(j.keep_n)}</td><td>${j.enabled?'Yes':'No'}</td>
+      <td>${esc(fmtDate(j.last_run_at))}<br><span class="small muted">${esc(j.last_status||'')}</span></td>
+      <td><span class="row">
+       ${can('backup.manage')?`<button class="btn sm" data-act="backup-dry" data-id="${esc(j.id)}">Dry run</button>
+       <button class="btn sm primary" data-act="backup-run" data-id="${esc(j.id)}">Run now</button>
+       <button class="btn sm" data-act="backup-edit" data-id="${esc(j.id)}">Edit</button>
+       <button class="btn sm danger" data-act="backup-del" data-id="${esc(j.id)}">Delete</button>`:''}
+      </span></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No backup jobs yet — create one below. Nothing is backed up automatically until then.</p>'}
+   <div id="backupDryOut">${S.backupDry?backupDryHtml(S.backupDry):''}</div>
+   ${can('backup.manage')?`<form id="backupJobForm"><h3 style="font-size:13px">${edit?'Edit backup job':'New backup job'}</h3>
+    <div class="formgrid">
+     <div><label>Job name</label><input name="name" required value="${esc(edit?.name||'')}" placeholder="Nightly lab backup"></div>
+     <div><label>Target type</label><select name="target_type" id="backupTargetType">
+      ${['vm','folder','tag'].map(t=>`<option ${edit?.target_type===t?'selected':''}>${t}</option>`).join('')}</select></div>
+     <div><label>VM (for VM target)</label><select name="vm_id">${vmOptions(edit?.vm_id)}</select></div>
+     <div><label>Folder / tag value</label><input name="target_value" value="${esc(edit?.target_value||'')}" placeholder="Folder name or TAG"></div>
+     <div><label>Backup target path (on host / NAS mount)</label>
+      <input name="dest_path" required value="${esc(edit?.dest_path||'')}" placeholder="/mnt/nas/mosvm-backups"></div>
+     <div><label>Destination host</label><select name="dest_host_id">${hostOptions(edit?.dest_host_id,'Same host as VM')}</select></div>
+     <div><label>Schedule preset</label><select name="preset">
+      ${[['','Manual only'],['daily','Daily'],['weekdays','Weekdays'],['weekly','Weekly'],['custom','Custom cron']]
+       .map(([v,l])=>`<option value="${v}" ${edit?.preset===v?'selected':''}>${l}</option>`).join('')}</select></div>
+     <div><label>Time</label><input name="time" type="time" value="02:00"></div>
+     <div><label>Custom cron (5-field)</label><input name="cron" value="${esc(edit?.preset==='custom'?edit.cron:'')}" placeholder="0 2 * * *"></div>
+     <div><label>Keep N sets</label><input name="keep_n" type="number" min="1" max="100" value="${esc(edit?.keep_n||3)}"></div>
+    </div>
+    <label class="check"><input type="checkbox" name="exclude_vmem" ${!edit||edit.exclude_vmem?'checked':''}>
+     Exclude memory/lock files (*.vmem, *.lck)</label>
+    <label class="check"><input type="checkbox" name="enabled" ${!edit||edit.enabled?'checked':''}> Enabled</label>
+    <p class="small muted">Backing up a running VM copies files as-is (crash-consistent at best) — stop/suspend for a clean copy. Retention only removes sets MosVM catalogued.</p>
+    <div class="actions"><button class="btn primary" type="submit">${edit?'Save job':'Create job'}</button>
+    ${edit?'<button class="btn" type="button" data-act="backup-edit-cancel">Cancel edit</button>':''}</div>
+   </form>`:'<p class="small muted">Creating/running jobs needs backup.manage.</p>'}`)
+ +card('backup-sets','Backup sets & restore',
+  'Catalogued backup sets. Restore goes to a new folder/name; overwriting a live VM needs confirmation + approval.',
+  sets===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+  :shownSets.length?`<div style="overflow-x:auto"><table><thead><tr>
+    <th>VM</th><th>Created</th><th>Method</th><th>Size</th><th>Files</th><th>Status</th><th>Path</th><th></th>
+    </tr></thead><tbody>
+    ${shownSets.map(b=>`<tr><td><b>${esc(b.vm_name)}</b></td>
+     <td>${esc(fmtDate(b.created_at))}</td><td>${esc(b.method)}</td>
+     <td>${esc(fmtBytes(b.size_bytes))}</td><td>${esc(b.file_count)}</td>
+     <td>${esc(b.status)}</td><td class="mono small">${esc(b.dest_path)}</td>
+     <td>${b.status==='complete'&&can('backup.manage')?
+       `<button class="btn sm primary" data-act="backup-restore" data-id="${esc(b.id)}"
+         data-name="${esc(b.vm_name)}">Restore…</button>`:''}</td></tr>`).join('')}
+    </tbody></table></div>`
+  :'<p class="small muted">No backup sets catalogued yet.</p>')
+ +card('backup-runs','Backup run history','',
+  (S.backupRuns||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>Started</th><th>Status</th><th>Trigger</th><th>Detail</th></tr></thead><tbody>
+   ${S.backupRuns.map(r=>`<tr><td>${esc(fmtDate(r.started_at))}</td>
+    <td>${esc(r.status)}</td><td>${esc(r.trigger_kind)}</td>
+    <td class="small">${esc(r.detail||'')}</td></tr>`).join('')}</tbody></table></div>`
+  :'<p class="small muted">No runs yet.</p>');}
+function backupDryHtml(d){return `<div class="notice" style="margin-top:10px">
+ <b>Dry run — nothing copied.</b> Total ${esc(fmtBytes(d.total_bytes))}.
+ ${(d.plan||[]).map(p=>`<div class="small" style="margin-top:6px">
+   <b>${esc(p.vm_name)}</b> · ${esc(p.method||'')} · ${esc(p.file_count??'—')} file(s) ·
+   ${esc(fmtBytes(p.size_bytes))}<br>
+   <span class="mono">${esc(p.source_dir)} → ${esc(p.dest_path)}</span>
+   ${p.rsync_dry_run_ok!=null?`<br>rsync --dry-run: ${p.rsync_dry_run_ok?'OK':'failed'} (${esc(p.rsync_dry_run_lines??0)} lines)`:''}
+   ${p.warning?`<br><span style="color:var(--warn)">${esc(p.warning)}</span>`:''}
+   ${p.error?`<br><span style="color:var(--bad)">${esc(p.error)}</span>`:''}</div>`).join('')}
+ </div>`;}
+
+async function loadMaintenance(){try{S.maintenance=await api('/api/maintenance');}
+ catch(e){S.maintenance={error:e.message};}
+ if(S.page==='maintenance')renderCentre();}
+function viewMaintenance(){
+ const d=S.maintenance;
+ if(!d)return loadingCard('Maintenance & change windows');
+ if(d.error)return card('maint','Maintenance','',`<div class="error">${esc(d.error)}</div>`);
+ const st=d.settings||{},status=d.status||{};
+ const dayNames=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+ return card('maint','Maintenance mode',
+  'Global / per-host / per-VM flags. Power-action gating is OFF by default — nothing is blocked until you choose warn or block.',
+  `${status.active?`<div class="warnbox"><b>Maintenance active:</b> ${esc((status.reasons||[]).join('; '))}</div>`:''}
+   <form id="maintSettingsForm"><div class="formgrid">
+    <div><label>Power actions in maintenance / outside windows</label>
+     <select name="mode">${[['off','Off — never block (default)'],['warn','Warn but allow'],['block','Block (override with reason)']]
+      .map(([v,l])=>`<option value="${v}" ${st.mode===v?'selected':''}>${l}</option>`).join('')}</select></div>
+    <div><label>Global maintenance reason</label>
+     <input name="global_reason" value="${esc(st.global_reason||'')}" placeholder="e.g. NAS upgrade"></div>
+   </div>
+   <label class="check"><input type="checkbox" name="global" ${st.global?'checked':''}> Global maintenance ON</label>
+   <label class="check"><input type="checkbox" name="override_approval" ${st.override_approval?'checked':''}>
+    Overrides need approval (otherwise a reason + audit is enough)</label>
+   <div class="actions"><button class="btn primary" type="submit" ${can('maintenance.manage')?'':'disabled'}>Save maintenance settings</button></div>
+   </form>
+   <h3 style="font-size:13px">Per-host / per-VM flags</h3>
+   <div class="row">${hosts().map(h=>`<button class="btn sm ${h.maintenance?'danger':''}"
+     data-act="maint-host" data-id="${esc(h.id)}" data-on="${h.maintenance?'0':'1'}">
+     ${esc(h.name||h.address)}: maintenance ${h.maintenance?'ON — turn off':'off — turn on'}</button>`).join('')}</div>
+   <div class="row" style="margin-top:8px"><select id="maintVmSel">${vmOptions(S.selectedId)}</select>
+    <button class="btn sm" data-act="maint-vm" data-on="1">VM maintenance ON</button>
+    <button class="btn sm" data-act="maint-vm" data-on="0">VM maintenance off</button></div>
+   <p class="small muted">VMs in maintenance: ${esc(allVms().filter(v=>v.maintenance).map(v=>v.name).join(', ')||'none')}</p>`)
+ +card('windows','Change windows',
+  'Power actions are expected inside these windows (days/times, overnight supported).',
+  `${(d.windows||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+    <th>Name</th><th>Scope</th><th>Days</th><th>Time</th><th>Now</th><th>Enabled</th><th></th>
+    </tr></thead><tbody>
+    ${d.windows.map(w=>`<tr><td><b>${esc(w.name)}</b></td><td>${esc(w.scope)}</td>
+     <td>${esc((w.days||[]).map(x=>dayNames[x]).join(', '))}</td>
+     <td>${esc(w.start_time)}–${esc(w.end_time)}</td>
+     <td>${w.in_window_now?'<span class="pill">in window</span>':'outside'}</td>
+     <td>${w.enabled?'Yes':'No'}</td>
+     <td>${can('maintenance.manage')?`<button class="btn sm danger" data-act="window-del" data-id="${esc(w.id)}">Delete</button>`:''}</td>
+     </tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No change windows — power actions are not time-restricted.</p>'}
+   ${can('maintenance.manage')?`<form id="windowForm"><div class="formgrid">
+    <div><label>Window name</label><input name="name" required placeholder="Weekend changes"></div>
+    <div><label>Scope</label><select name="scope"><option>global</option><option>host</option><option>vm</option></select></div>
+    <div><label>Host (host scope)</label><select name="host_id">${hostOptions('')}</select></div>
+    <div><label>VM (VM scope)</label><select name="vm_id">${vmOptions('')}</select></div>
+    <div><label>Start</label><input name="start_time" type="time" value="22:00" required></div>
+    <div><label>End</label><input name="end_time" type="time" value="06:00" required></div>
+   </div>
+   <label>Days</label><div class="row">${dayNames.map((n,i)=>
+    `<label class="check" style="margin:0"><input type="checkbox" name="day${i}" ${i>=5?'checked':''}> ${n}</label>`).join('')}</div>
+   <div class="actions"><button class="btn primary" type="submit">Add change window</button></div>
+   </form>`:''}`);}
+
+async function loadChargeback(){try{
+ S.chargeback=await api('/api/chargeback?group_by='+
+  encodeURIComponent(S.chargeGroup||'owner')+'&days='+(S.chargeDays||30));
+}catch(e){S.chargeback={error:e.message};}
+ if(S.page==='chargeback')renderCentre();}
+function viewChargeback(){
+ const d=S.chargeback;
+ if(!d)return loadingCard('Ownership, usage & chargeback');
+ if(d.error)return card('charge','Chargeback','',`<div class="error">${esc(d.error)}</div>`);
+ const r=d.rates||{};
+ return card('charge','Ownership, usage & chargeback',
+  'Grouped by owner, folder or host. Powered-on hours are estimates from history samples.',
+  `<div class="row"><label class="small">Group by
+    <select id="chargeGroup">${['owner','folder','host'].map(g=>
+     `<option ${S.chargeGroup===g?'selected':''}>${g}</option>`).join('')}</select></label>
+   <label class="small">Days <input id="chargeDays" type="number" min="1" max="365"
+     value="${esc(S.chargeDays||30)}" style="width:70px"></label>
+   <button class="btn sm" data-act="charge-reload">Reload</button>
+   <a class="btn sm" href="/api/reports/export?template=chargeback&format=csv&group_by=${esc(S.chargeGroup||'owner')}&days=${esc(S.chargeDays||30)}">Export CSV</a>
+   <a class="btn sm" href="/api/reports/export?template=chargeback&format=pdf&group_by=${esc(S.chargeGroup||'owner')}&days=${esc(S.chargeDays||30)}">Export PDF</a></div>
+   <p class="small muted">${esc(d.summary?.hours_note||'')}</p>
+   <div style="overflow-x:auto"><table><thead><tr>
+    ${(d.columns||[]).map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>
+    ${(d.rows||[]).map(row=>`<tr>${row.map((v,i)=>
+     `<td>${i===0?'<b>'+esc(v)+'</b>':esc(v)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>
+   <p><b>Total: ${esc(d.summary?.monthly_total??0)} ${esc(r.currency||'')} / month</b>
+    across ${esc(d.summary?.vms??0)} VM(s)</p>`)
+ +card('rates','Cost rates',
+  'Per vCPU / RAM GB / disk GB per month. Zero rates = usage only, no pricing.',
+  `<form id="ratesForm"><div class="formgrid">
+    <div><label>Per vCPU / month</label><input name="vcpu" type="number" step="0.01" min="0" value="${esc(r.vcpu??0)}"></div>
+    <div><label>Per RAM GB / month</label><input name="ram_gb" type="number" step="0.01" min="0" value="${esc(r.ram_gb??0)}"></div>
+    <div><label>Per disk GB / month</label><input name="disk_gb" type="number" step="0.01" min="0" value="${esc(r.disk_gb??0)}"></div>
+    <div><label>Currency</label><input name="currency" maxlength="3" value="${esc(r.currency||'GBP')}"></div>
+   </div><div class="actions"><button class="btn primary" type="submit">Save rates</button></div></form>
+   <p class="small muted">Set a VM owner in the VM inspector (Edit metadata) to group by owner.</p>`);}
+
+async function loadApiPage(){try{
+ const [t,w,docs]=await Promise.all([
+  can('api.manage')?api('/api/api-tokens'):{tokens:[]},
+  can('api.manage')?api('/api/webhooks'):{endpoints:[],deliveries:[],events:[]},
+  api('/api/api-docs')]);
+ S.apiTokens=t.tokens||[];S.webhooks=w;S.apiDocs=docs;
+}catch(e){S.apiTokens=[];S.webhooks={endpoints:[],deliveries:[]};
+ toast('API: '+e.message,'err');}
+ if(S.page==='api')renderCentre();}
+function viewApi(){
+ const docs=S.apiDocs;
+ return card('tokens','REST API tokens',
+  'Scoped tokens (read < operate < admin), shown once, stored hashed, revocable. No tokens exist until you create one.',
+  `${S.apiTokens===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+   :(S.apiTokens||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+     <th>Name</th><th>Prefix</th><th>Scope</th><th>Created</th><th>Expires</th>
+     <th>Last used</th><th>Uses</th><th>Status</th><th></th></tr></thead><tbody>
+     ${S.apiTokens.map(t=>`<tr><td><b>${esc(t.name)}</b></td>
+      <td class="mono small">${esc(t.prefix)}…</td><td>${esc(t.scope)}</td>
+      <td>${esc(fmtDate(t.created_at))}</td>
+      <td>${t.expires_at?esc(fmtDate(new Date(t.expires_at*1000).toISOString())):'never'}</td>
+      <td>${esc(fmtDate(t.last_used_at))}</td><td>${esc(t.use_count)}</td>
+      <td>${t.revoked?'<span class="pill bad">revoked</span>':'active'}</td>
+      <td>${!t.revoked&&can('api.manage')?`<button class="btn sm danger" data-act="token-revoke" data-id="${esc(t.id)}">Revoke</button>`:''}</td>
+      </tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No API tokens.</p>'}
+   <div id="tokenOnce">${S.tokenOnce?`<div class="warnbox"><b>Copy now — shown once:</b>
+     <span class="mono" style="word-break:break-all">${esc(S.tokenOnce)}</span></div>`:''}</div>
+   ${can('api.manage')?`<form id="tokenForm"><div class="formgrid">
+    <div><label>Token name</label><input name="name" required placeholder="Monitoring script"></div>
+    <div><label>Scope</label><select name="scope"><option>read</option><option>operate</option><option>admin</option></select></div>
+    <div><label>Expires in days (blank = never)</label><input name="expires_days" type="number" min="1" max="3650"></div>
+   </div><div class="actions"><button class="btn primary" type="submit">Create token</button></div></form>`
+   :'<p class="small muted">Token management needs api.manage.</p>'}`)
+ +card('apidocs','API documentation',
+  docs?esc(docs.auth):'',
+  docs?`<div style="overflow-x:auto"><table><thead><tr><th>Method</th><th>Path</th><th>Scope</th></tr></thead>
+   <tbody>${(docs.endpoints||[]).map(e=>`<tr><td>${esc(e.method)}</td>
+    <td class="mono small">${esc(e.path)}${e.body?'<br>'+esc(JSON.stringify(e.body)):''}</td>
+    <td>${esc(e.scope)}</td></tr>`).join('')}</tbody></table></div>
+   ${(docs.examples||[]).map(x=>`<pre class="mono small" style="white-space:pre-wrap">${esc(x)}</pre>`).join('')}`
+  :'<p class="small"><span class="spin"></span> Loading…</p>')
+ +card('webhooks','Outbound webhooks',
+  'Signed (HMAC-SHA256, X-MosVM-Signature) VM power / snapshot / alert / backup events. Disabled until you configure and enable an endpoint.',
+  `${(S.webhooks?.endpoints||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+    <th>Name</th><th>URL</th><th>Events</th><th>Enabled</th><th>Last delivery</th><th></th>
+    </tr></thead><tbody>
+    ${S.webhooks.endpoints.map(w=>`<tr><td><b>${esc(w.name)}</b></td>
+     <td class="mono small">${esc(w.url)}</td><td class="small">${esc((w.events||[]).join(', '))}</td>
+     <td>${w.enabled?'Yes':'No'}</td><td class="small">${esc(w.last_status||'—')}</td>
+     <td><span class="row">
+      <button class="btn sm" data-act="webhook-test" data-id="${esc(w.id)}">Test</button>
+      <button class="btn sm" data-act="webhook-toggle" data-id="${esc(w.id)}" data-on="${w.enabled?'0':'1'}">${w.enabled?'Disable':'Enable'}</button>
+      <button class="btn sm danger" data-act="webhook-del" data-id="${esc(w.id)}">Delete</button>
+     </span></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No webhook endpoints — nothing is sent externally.</p>'}
+   <div id="webhookSecret">${S.webhookSecret?`<div class="warnbox"><b>Signing secret — shown once:</b>
+     <span class="mono" style="word-break:break-all">${esc(S.webhookSecret)}</span></div>`:''}</div>
+   ${can('api.manage')?`<form id="webhookForm"><div class="formgrid">
+    <div><label>Name</label><input name="name" required placeholder="Home automation"></div>
+    <div><label>URL</label><input name="url" required placeholder="https://example.local/hook"></div>
+    <div><label>Signing secret (blank = generate)</label><input name="secret" type="password" autocomplete="new-password"></div>
+   </div><label>Events</label><div class="row">
+    ${['vm.power','vm.snapshot','alert.raised','backup.completed','backup.failed'].map(ev=>
+     `<label class="check" style="margin:0"><input type="checkbox" name="ev_${esc(ev)}" checked> ${esc(ev)}</label>`).join('')}
+   </div>
+   <label class="check"><input type="checkbox" name="enabled"> Enable immediately</label>
+   <div class="actions"><button class="btn primary" type="submit">Create webhook</button></div></form>`:''}
+   <h3 style="font-size:13px">Delivery history</h3>
+   ${(S.webhooks?.deliveries||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+     <th>When</th><th>Event</th><th>Status</th><th>HTTP</th><th>Detail</th></tr></thead><tbody>
+     ${S.webhooks.deliveries.map(dl=>`<tr><td>${esc(fmtDate(dl.created_at))}</td>
+      <td>${esc(dl.event)}</td><td>${esc(dl.status)}</td><td>${esc(dl.http_status||'—')}</td>
+      <td class="small">${esc(dl.detail||'')}</td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No deliveries yet.</p>'}`);}
+
+async function loadIdentity(){try{S.identity=await api('/api/identity');}
+ catch(e){S.identity={error:e.message};}
+ if(S.page==='identity')renderCentre();}
+function viewIdentity(){
+ const d=S.identity;
+ if(!d)return loadingCard('Identity — SSO/LDAP & TOTP');
+ if(d.error)return card('identity','Identity','',`<div class="error">${esc(d.error)}</div>`);
+ const ldap=d.ldap||{},totp=d.totp||{};
+ return card('totp','Two-factor authentication (TOTP) — your account',
+  totp.enabled?'TOTP is ON: login requires an authenticator code (or a recovery code).'
+              :'TOTP is off. Enrol to require an authenticator code at login.',
+  `<p class="small">Recovery codes left: <b>${esc(totp.recovery_codes_left??0)}</b> ·
+    Signed in via: <b>${esc(d.auth_source||'local')}</b></p>
+   <div id="totpEnrol">${S.totpEnrol?`<div class="notice">
+     <b>Manual key:</b> <span class="mono" style="word-break:break-all">${esc(S.totpEnrol.secret)}</span><br>
+     <b>otpauth URI:</b> <span class="mono small" style="word-break:break-all">${esc(S.totpEnrol.otpauth_uri)}</span>
+     <form id="totpVerifyForm"><label>Code from your authenticator</label>
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" required>
+      <div class="actions"><button class="btn primary" type="submit">Verify &amp; enable TOTP</button></div>
+     </form></div>`:''}</div>
+   <div id="totpCodes">${S.recoveryCodes?`<div class="warnbox"><b>Recovery codes — save now, shown once:</b><br>
+     <span class="mono">${S.recoveryCodes.map(esc).join('<br>')}</span></div>`:''}</div>
+   <div class="row">
+    ${!totp.enabled?'<button class="btn primary" data-act="totp-enrol">Enrol TOTP</button>':''}
+   </div>
+   ${totp.enabled?`<form id="totpDisableForm"><div class="formgrid">
+     <div><label>Password</label><input name="password" type="password" required autocomplete="current-password"></div>
+     <div><label>TOTP / recovery code</label><input name="code" required autocomplete="one-time-code"></div>
+    </div><div class="actions">
+     <button class="btn danger" type="submit">Disable TOTP</button>
+     <button class="btn" type="button" data-act="totp-recovery">Regenerate recovery codes</button>
+    </div></form>`:''}`)
+ +card('ldap','SSO / LDAP',
+  'Optional directory login with group→role mapping and just-in-time users. Local admin login always remains as fallback. LDAP is off by default and not yet proven against a live directory — use Test bind first.',
+  can('identity.manage')?`<form id="ldapForm"><div class="formgrid">
+    <div><label>LDAP server</label><input name="server" value="${esc(ldap.server||'')}" placeholder="ldap.example.local"></div>
+    <div><label>Port</label><input name="port" type="number" min="1" max="65535" value="${esc(ldap.port||389)}"></div>
+    <div><label>Base DN</label><input name="base_dn" value="${esc(ldap.base_dn||'')}" placeholder="dc=example,dc=local"></div>
+    <div><label>Bind DN</label><input name="bind_dn" value="${esc(ldap.bind_dn||'')}" placeholder="cn=mosvm,dc=example,dc=local"></div>
+    <div><label>Bind password ${ldap.has_bind_password?'(saved — blank keeps)':''}</label>
+     <input name="bind_password" type="password" autocomplete="new-password"></div>
+    <div><label>User filter</label><input name="user_filter" value="${esc(ldap.user_filter||'(uid={username})')}"></div>
+    <div><label>Default role</label><select name="default_role">
+     ${['Super Admin','VM Admin','Operator','Read-only'].map(r=>
+      `<option ${ldap.default_role===r?'selected':''}>${r}</option>`).join('')}</select></div>
+    <div><label>Group → role mapping (JSON)</label>
+     <input name="group_map" value="${esc(JSON.stringify(ldap.group_map||{}))}"
+      placeholder='{"cn=vm-admins,ou=groups,dc=example,dc=local":"VM Admin"}'></div>
+   </div>
+   <label class="check"><input type="checkbox" name="enabled" ${ldap.enabled?'checked':''}> LDAP login enabled</label>
+   <label class="check"><input type="checkbox" name="use_tls" ${ldap.use_tls?'checked':''}> LDAPS (TLS)</label>
+   <label class="check"><input type="checkbox" name="jit" ${ldap.jit?'checked':''}> Just-in-time user creation</label>
+   <div class="actions">
+    <button class="btn" type="button" data-act="ldap-test">Test bind</button>
+    <button class="btn primary" type="submit">Save LDAP settings</button></div>
+   <div id="ldapTestOut"></div></form>`
+  :`<p class="small muted">LDAP is ${ldap.enabled?'enabled':'disabled'}. Configuration needs identity.manage.</p>`);}
+
+async function loadOvf(){try{
+ const j=await api('/api/ovf/jobs');S.ovfJobs=j.jobs||[];
+}catch(e){S.ovfJobs=[];}
+ if(S.page==='ovf')renderCentre();}
+function toolsHtml(t){if(!t)return '';
+ const row=(label,path)=>`<tr><td>${esc(label)}</td>
+  <td>${path?'<span class="mono small">'+esc(path)+'</span>'
+            :'<span class="pill bad">not found</span>'}</td></tr>`;
+ return `<div style="overflow-x:auto"><table><tbody>
+  ${row('rsync (backups)',t.rsync)}${row('ovftool (OVF/OVA)',t.ovftool)}
+  ${row('vmware-vdiskmanager',t.vmware_vdiskmanager)}${row('tar (fallback)',t.tar)}
+  </tbody></table></div>
+  ${t.ovftool_version?`<p class="small">ovftool version ${esc(t.ovftool_version)}</p>`:''}
+  ${t.ovf_install_guidance?`<div class="warnbox">${esc(t.ovf_install_guidance)}</div>`:''}`;}
+function viewOvf(){
+ return card('ovf','OVF / OVA import & export',
+  'Uses ovftool on the host when present. Detection is read-only; MosVM installs nothing on the host.',
+  `<div class="row"><label class="small">Host <select id="ovfHostSel">${hostOptions(S.ovfHost||host().id)}</select></label>
+    <button class="btn sm" data-act="ovf-tools">Detect tools</button></div>
+   <div id="ovfToolsOut">${S.ovfTools?toolsHtml(S.ovfTools):''}</div>
+   <form id="ovfExportForm"><h3 style="font-size:13px">Export VM to OVF/OVA</h3>
+    <div class="formgrid">
+     <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
+     <div><label>Destination (.ovf/.ova on host)</label>
+      <input name="dest_path" required placeholder="/srv/exports/vm.ova"></div>
+    </div><div class="actions"><button class="btn primary" type="submit"
+     ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
+   <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
+    <div class="formgrid">
+     <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
+     <div><label>Source (.ovf/.ova on host)</label>
+      <input name="source_path" required placeholder="/srv/exports/vm.ova"></div>
+     <div><label>New VM name</label><input name="name" required></div>
+    </div><div class="actions"><button class="btn primary" type="submit"
+     ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)
+ +card('xclone','Clone to another host',
+  'Copies the VM folder host→host through MosVM (SFTP relay) with dry-run size estimate, collision guard and verification. VM must be stopped.',
+  hosts().length<2?'<p class="small muted">Only one host is configured — add a second host on the Hosts page to use cross-host clone. (Plan validation is unit-tested; live copy needs two hosts.)</p>'
+  :`<form id="xcloneForm"><div class="formgrid">
+     <div><label>Source VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
+     <div><label>Destination host</label><select name="dest_host_id">${hostOptions('')}</select></div>
+     <div><label>New name</label><input name="name" required></div>
+    </div><div class="actions">
+     <button class="btn" type="button" data-act="xclone-dry">Dry-run size estimate</button>
+     <button class="btn primary" type="submit">Clone to host</button></div>
+    <div id="xcloneOut"></div></form>`)
+ +card('ovfjobs','OVF job history','',
+  (S.ovfJobs||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>Kind</th><th>VM</th><th>Status</th><th>Detail</th><th>When</th></tr></thead><tbody>
+   ${S.ovfJobs.map(j=>`<tr><td>${esc(j.kind)}</td><td>${esc(j.vm_name)}</td>
+    <td>${esc(j.status)}</td><td class="small">${esc(j.detail||'')}</td>
+    <td>${esc(fmtDate(j.created_at))}</td></tr>`).join('')}</tbody></table></div>`
+  :'<p class="small muted">No OVF jobs yet.</p>');}
+
+function maintenanceBanner(){
+ const st=S.overview?.maintenance;
+ if(!st||(!st.active&&!(st.mode!=='off'&&st.has_windows&&!st.in_window)))return '';
+ const bits=[...(st.reasons||[])];
+ if(st.has_windows&&!st.in_window)bits.push('outside change window');
+ return `<div class="warnbox" style="margin:0 0 12px"><b>Maintenance:</b>
+  ${esc(bits.join('; '))} · power-action mode: <b>${esc(st.mode)}</b>
+  <button class="btn sm" data-act="goto" data-page="maintenance" style="margin-left:8px">Manage</button></div>`;}
+
+/* ---------- 1.3.0 events ---------- */
+document.addEventListener('click',async e=>{
+ const el=e.target.closest('[data-act]');if(!el)return;
+ const act=el.dataset.act,id=el.dataset.id;
+ const reload=()=>{S.backupJobs=null;loadBackups();};
+ if(act==='backup-tools'){await busy(el,async()=>{try{
+   const r=await api('/api/backups/tools');
+   const out=document.getElementById('backupToolsOut');
+   if(out)out.innerHTML='rsync: '+esc(r.tools.rsync||'missing')+
+    ' · ovftool: '+esc(r.tools.ovftool||'missing')+
+    ' · vdiskmanager: '+esc(r.tools.vmware_vdiskmanager||'missing');
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='backup-dry'){await busy(el,async()=>{try{
+   S.backupDry=await post('/api/backups/jobs/'+encodeURIComponent(id)+'/dry-run',{});
+   renderCentre();toast('Dry run complete — nothing copied.');
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='backup-run'){
+  const ok=await confirmModal({title:'Run backup now?',
+   body:'This copies VM folders to the job target path. Running VMs are copied as-is (crash-consistent at best).',
+   confirmLabel:'Run backup'});if(!ok)return;
+  await busy(el,async()=>{try{
+   const r=await post('/api/backups/jobs/'+encodeURIComponent(id)+'/run',{});
+   toast(r.detail||'Backup finished.',r.ok?'':'err');reload();
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='backup-edit'){
+  S.editingBackupJob=(S.backupJobs||[]).find(j=>String(j.id)===String(id))||null;
+  renderCentre();}
+ else if(act==='backup-edit-cancel'){S.editingBackupJob=null;renderCentre();}
+ else if(act==='backup-del'){
+  const ok=await confirmModal({title:'Delete backup job?',
+   body:'The job is removed; existing backup sets are left in place.',
+   confirmLabel:'Delete job',danger:true});if(!ok)return;
+  await busy(el,async()=>{try{
+   await del('/api/backups/jobs/'+encodeURIComponent(id));
+   toast('Backup job deleted.');S.editingBackupJob=null;reload();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='backup-restore'){
+  const name=await confirmModal({title:'Restore '+el.dataset.name,
+   body:'Restores to a NEW folder/name in the VM folder — the live VM is not overwritten. '+
+    'Type the new VM name, or OVERWRITE to request restoring over the live VM (confirmation + approval).',
+   confirmLabel:'Restore',inputLabel:'New VM name (or OVERWRITE)',
+   inputPlaceholder:el.dataset.name+' restored',inputRequired:true});
+  if(name===null)return;
+  await busy(el,async()=>{try{
+   const body=name==='OVERWRITE'
+    ?{name:el.dataset.name,overwrite_live:true,confirm:true}:{name};
+   const r=await post('/api/backups/'+encodeURIComponent(id)+'/restore',body);
+   actionToast(r,'Restore complete.');reload();
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='maint-host'||act==='maint-vm'){
+  const on=el.dataset.on==='1';
+  const reason=on?await confirmModal({title:'Turn maintenance ON?',
+   body:'Power actions may be warned/blocked depending on the maintenance mode.',
+   confirmLabel:'Turn on',inputLabel:'Reason',inputPlaceholder:'e.g. patching'}):'';
+  if(reason===null)return;
+  await busy(el,async()=>{try{
+   const body=act==='maint-host'
+    ?{scope:'host',host_id:+id,enabled:on,reason:reason||''}
+    :{scope:'vm',vm_id:+document.getElementById('maintVmSel').value,
+      enabled:on,reason:reason||''};
+   const r=await post('/api/maintenance/flag',body);
+   toast(r.message);S.maintenance=null;loadMaintenance();
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='window-del'){
+  await busy(el,async()=>{try{
+   await del('/api/maintenance/windows/'+encodeURIComponent(id));
+   toast('Change window deleted.');S.maintenance=null;loadMaintenance();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='charge-reload'){
+  S.chargeGroup=document.getElementById('chargeGroup').value;
+  S.chargeDays=+document.getElementById('chargeDays').value||30;
+  S.chargeback=null;renderCentre();loadChargeback();}
+ else if(act==='token-revoke'){
+  const ok=await confirmModal({title:'Revoke token?',
+   body:'Anything using this token stops working immediately.',
+   confirmLabel:'Revoke',danger:true});if(!ok)return;
+  await busy(el,async()=>{try{
+   await del('/api/api-tokens/'+encodeURIComponent(id));
+   toast('Token revoked.');S.apiTokens=null;loadApiPage();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='webhook-test'){await busy(el,async()=>{try{
+   const r=await post('/api/webhooks/'+encodeURIComponent(id)+'/test',{});
+   toast(r.message,r.ok?'':'err');loadApiPage();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='webhook-toggle'){await busy(el,async()=>{try{
+   const w=(S.webhooks?.endpoints||[]).find(x=>String(x.id)===String(id));
+   await patch('/api/webhooks/'+encodeURIComponent(id),
+    {...w,enabled:el.dataset.on==='1'});
+   toast('Webhook '+(el.dataset.on==='1'?'enabled.':'disabled.'));
+   loadApiPage();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='webhook-del'){
+  const ok=await confirmModal({title:'Delete webhook endpoint?',
+   confirmLabel:'Delete',danger:true,body:'Deliveries to this endpoint stop.'});
+  if(!ok)return;
+  await busy(el,async()=>{try{
+   await del('/api/webhooks/'+encodeURIComponent(id));
+   toast('Webhook deleted.');loadApiPage();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='totp-enrol'){await busy(el,async()=>{try{
+   S.totpEnrol=await post('/api/identity/totp/enrol',{});
+   S.recoveryCodes=null;renderCentre();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='totp-recovery'){
+  const pw=await confirmModal({title:'Regenerate recovery codes?',
+   body:'Old recovery codes stop working. Enter your password to confirm.',
+   confirmLabel:'Regenerate',inputLabel:'Password',inputRequired:true});
+  if(pw===null)return;
+  await busy(el,async()=>{try{
+   const r=await post('/api/identity/totp/recovery',{password:pw});
+   S.recoveryCodes=r.recovery_codes;renderCentre();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='ldap-test'){await busy(el,async()=>{try{
+   const r=await post('/api/identity/ldap/test',{});
+   const out=document.getElementById('ldapTestOut');
+   if(out)out.innerHTML=`<div class="${r.ok?'notice':'error'}">${esc(r.message)}</div>`;
+   toast(r.message,r.ok?'':'err');
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='ovf-tools'){await busy(el,async()=>{try{
+   const hid=document.getElementById('ovfHostSel')?.value;
+   const r=await api('/api/ovf/tools'+(hid?'?host_id='+encodeURIComponent(hid):''));
+   S.ovfTools=r.tools;S.ovfHost=hid;renderCentre();
+  }catch(err){toast(err.message,'err');}});}
+ else if(act==='xclone-dry'){await busy(el,async()=>{try{
+   const f=document.getElementById('xcloneForm');
+   const d=Object.fromEntries(new FormData(f));
+   const r=await post('/api/vms/'+encodeURIComponent(d.vm_id)+'/clone-cross-host',
+    {dest_host_id:+d.dest_host_id,name:d.name.trim(),dry_run:true});
+   const out=document.getElementById('xcloneOut');
+   if(out)out.innerHTML=`<div class="notice">Dry run: ${esc(r.plan.file_count)} file(s),
+     ${esc(fmtBytes(r.plan.size_bytes))} from <span class="mono">${esc(r.plan.source_dir)}</span>
+     — nothing copied.</div>`;
+  }catch(err){toast(err.message,'err');}});}
+});
+document.addEventListener('input',e=>{const el=e.target;
+ if(el.id==='backupQ'){S.backupQ=el.value;const pos=el.selectionStart;
+  renderCentre();const nq=document.getElementById('backupQ');
+  if(nq){nq.focus();nq.setSelectionRange(pos,pos);}}});
+document.addEventListener('submit',async e=>{
+ const form=e.target;
+ const btn=form.querySelector('button[type=submit]');
+ const d=()=>Object.fromEntries(new FormData(form));
+ if(form.id==='backupJobForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const body={name:f.name.trim(),target_type:f.target_type,
+    vm_id:f.vm_id?+f.vm_id:null,target_value:f.target_value.trim(),
+    dest_path:f.dest_path.trim(),
+    dest_host_id:f.dest_host_id?+f.dest_host_id:null,
+    preset:f.preset,time:f.time,cron:f.cron.trim(),keep_n:+f.keep_n,
+    exclude_vmem:!!form.elements.exclude_vmem.checked,
+    enabled:!!form.elements.enabled.checked};
+   const edit=S.editingBackupJob;
+   const r=edit?await patch('/api/backups/jobs/'+edit.id,body)
+               :await post('/api/backups/jobs',body);
+   toast(r.message||'Backup job saved.');S.editingBackupJob=null;
+   S.backupJobs=null;loadBackups();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='maintSettingsForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   await post('/api/maintenance/settings',{mode:f.mode,
+    global:!!form.elements.global.checked,
+    global_reason:f.global_reason.trim(),
+    override_approval:!!form.elements.override_approval.checked});
+   toast('Maintenance settings saved.');S.maintenance=null;
+   loadMaintenance();await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='windowForm'){e.preventDefault();const f=d();
+  const days=[0,1,2,3,4,5,6].filter(i=>form.elements['day'+i].checked);
+  await busy(btn,async()=>{try{
+   await post('/api/maintenance/windows',{name:f.name.trim(),
+    scope:f.scope,host_id:f.host_id?+f.host_id:null,
+    vm_id:f.vm_id?+f.vm_id:null,days,start_time:f.start_time,
+    end_time:f.end_time,enabled:true});
+   toast('Change window added.');S.maintenance=null;loadMaintenance();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='ratesForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   await post('/api/chargeback/rates',{vcpu:+f.vcpu,ram_gb:+f.ram_gb,
+    disk_gb:+f.disk_gb,currency:f.currency.trim()});
+   toast('Cost rates saved.');S.chargeback=null;loadChargeback();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='tokenForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/api-tokens',{name:f.name.trim(),
+    scope:f.scope,expires_days:f.expires_days?+f.expires_days:null});
+   S.tokenOnce=r.token;toast(r.message);loadApiPage();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='webhookForm'){e.preventDefault();const f=d();
+  const events=['vm.power','vm.snapshot','alert.raised',
+   'backup.completed','backup.failed']
+   .filter(ev=>form.elements['ev_'+ev].checked);
+  await busy(btn,async()=>{try{
+   const r=await post('/api/webhooks',{name:f.name.trim(),
+    url:f.url.trim(),secret:f.secret,events,
+    enabled:!!form.elements.enabled.checked});
+   S.webhookSecret=r.secret;toast(r.message);loadApiPage();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='ldapForm'){e.preventDefault();const f=d();
+  let groupMap={};try{groupMap=JSON.parse(f.group_map||'{}');}
+  catch(err){toast('Group mapping must be JSON.','err');return;}
+  await busy(btn,async()=>{try{
+   const r=await post('/api/identity/ldap',{server:f.server.trim(),
+    port:+f.port,base_dn:f.base_dn.trim(),bind_dn:f.bind_dn.trim(),
+    bind_password:f.bind_password,user_filter:f.user_filter.trim(),
+    default_role:f.default_role,group_map:groupMap,
+    enabled:!!form.elements.enabled.checked,
+    use_tls:!!form.elements.use_tls.checked,
+    jit:!!form.elements.jit.checked});
+   toast(r.message);S.identity=null;loadIdentity();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='totpVerifyForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/identity/totp/verify',{code:f.code.trim()});
+   S.recoveryCodes=r.recovery_codes;S.totpEnrol=null;
+   toast(r.message);S.identity=null;loadIdentity();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='totpDisableForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/identity/totp/disable',
+    {password:f.password,code:f.code.trim()});
+   toast(r.message);S.recoveryCodes=null;S.identity=null;loadIdentity();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='ovfExportForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/ovf/export',
+    {vm_id:+f.vm_id,dest_path:f.dest_path.trim()});
+   toast(r.message);S.ovfJobs=null;loadOvf();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='ovfImportForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/ovf/import',{host_id:+f.host_id,
+    source_path:f.source_path.trim(),name:f.name.trim()});
+   toast(r.message);S.ovfJobs=null;loadOvf();
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='xcloneForm'){e.preventDefault();const f=d();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(f.vm_id)+'/clone-cross-host',
+    {dest_host_id:+f.dest_host_id,name:f.name.trim()});
+   toast(r.message);await refreshOverview(false).catch(()=>{});
   }catch(err){toast(err.message,'err');}});}
 });
 
