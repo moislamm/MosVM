@@ -328,11 +328,54 @@ def test_console_ws_rfb():
     check("console token ok once", app.consume_console_token(tok, 1, 7)
           and not app.consume_console_token(tok, 1, 7))
 
+def test_console_preflight():
+    # VNC enabled + running but nothing listening (enabled after the VM
+    # had already powered on; guest restart does not reload the .vmx).
+    class FakeTransport:
+        def open_channel(self, *a, **k):
+            raise Exception("ChannelException(2, 'Connect failed')")
+    class FakeClient:
+        def get_transport(self): return FakeTransport()
+        def close(self): pass
+    orig_connect, orig_host = app.ssh_connect, app.require_host
+    app.ssh_connect = lambda cfg: (FakeClient(), "SHA256:test")
+    app.require_host = lambda c: (None, {"address": "192.0.2.10"})
+    try:
+        vm = {"name": "Demo", "state": "running", "vnc_enabled": 1,
+              "vnc_port": 5901}
+        ok, detail = app.console_preflight(None, vm)
+        check("console preflight refused not ok", not ok)
+        check("console preflight explains power cycle",
+              "full power off/on" in detail
+              and "guest restart is not enough" in detail
+              and "5901" in detail, detail)
+        # Listening case: banner read succeeds.
+        class FakeChannel:
+            def settimeout(self, s): pass
+            def recv(self, n): return b"RFB 003.008\n"[:n]
+            def close(self): pass
+        class FakeTransport2:
+            def open_channel(self, *a, **k): return FakeChannel()
+        class FakeClient2:
+            def get_transport(self): return FakeTransport2()
+            def close(self): pass
+        app.ssh_connect = lambda cfg: (FakeClient2(), "SHA256:test")
+        ok, detail = app.console_preflight(None, vm)
+        check("console preflight listening ok", ok and "RFB" in detail)
+        ok, detail = app.console_preflight(
+            None, {"name": "Off", "state": "stopped", "vnc_enabled": 1,
+                   "vnc_port": 5901})
+        check("console preflight stopped vm", not ok and "not running" in detail)
+    finally:
+        app.ssh_connect, app.require_host = orig_connect, orig_host
+    check("power_cycle action registered", "power_cycle" in app.VM_ACTIONS)
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
     test_rbac(); test_api_smoke(); test_folders()
     test_refresh_enrichment_isolation(); test_console_ws_rfb()
+    test_console_preflight()
     failed = [n for n, ok in PASS if not ok]
     print(f"\n{len(PASS) - len(failed)}/{len(PASS)} checks passed")
     sys.exit(1 if failed else 0)

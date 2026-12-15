@@ -872,8 +872,11 @@ function consoleTab(v){const info=S.consoleInfo;
  return `<p class="small muted" style="line-height:1.6">In-browser console, streamed
    over an SSH tunnel to loopback VNC on the Mint host. Raw VNC is never exposed
    on the LAN and the VNC password never reaches your browser.</p>
-  ${!enabled?'<div class="warnbox">VNC is <b>disabled</b> for this VM. Enable it below, then restart the VM — it takes effect at power-on.</div>':''}
+  ${!enabled?'<div class="warnbox">VNC is <b>disabled</b> for this VM. Enable it below, then <b>power cycle</b> the VM (full power off/on) — a guest restart is not enough, it does not reload the .vmx.</div>':''}
   ${enabled&&!running?'<div class="warnbox">VNC is enabled but the VM is not running. Start the VM, then connect.</div>':''}
+  ${info.needs_power_cycle?`<div class="warnbox"><b>Console not listening yet.</b> ${esc(info.message||'')} </div>
+   <div class="actions"><button class="btn primary sm" data-act="console-power-cycle" data-id="${esc(v.id)}" ${vmCan(v,'operate')?'':'disabled'}>Power cycle now</button></div>`:''}
+  ${enabled&&running&&info.listening?'<div class="notice">VNC is listening on the host — Connect console should work.</div>':''}
   <dl class="kv"><dt>VNC</dt><dd>${enabled?'<span class="pill">Enabled</span>':'<span class="pill grey">Disabled</span>'}</dd>
    <dt>Loopback port</dt><dd class="mono">${esc(port||'—')}</dd>
    <dt>State</dt><dd>${esc(v.state)}</dd></dl>
@@ -1005,8 +1008,8 @@ async function consoleConnect(id){
   CONSOLE.buf=merged;rfbProcess();
  };
  ws.onclose=()=>{if(CONSOLE.ws===ws){CONSOLE.ws=null;
-  consoleStatus('Console disconnected. If VNC was just enabled, restart the VM and reconnect.');}};
- ws.onerror=()=>consoleStatus('Console connection failed — check VNC is enabled and the VM was restarted after enabling.');
+  consoleStatus('Console disconnected. If VNC was just enabled, power cycle the VM (full power off/on — a guest restart is not enough) and reconnect.');}};
+ ws.onerror=()=>consoleStatus('Console connection failed — if VNC was just enabled, power cycle the VM (full power off/on) and reconnect.');
  const canvas=document.getElementById('consoleCanvas');
  if(canvas&&!canvas.dataset.bound){canvas.dataset.bound='1';
   const pos=e=>{const r=canvas.getBoundingClientRect();
@@ -1500,7 +1503,7 @@ async function loadHelp(){try{const d=await api('/api/help');
 
 /* ---------- actions ---------- */
 const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
- suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',
+ suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',power_cycle:'Power cycle',
  delete:'Delete',clone:'Clone'};
 async function vmAction(id,action,btn){const v=vmById(id);if(!v)return;
  S.menuFor=null;refreshVmTable();
@@ -1524,6 +1527,12 @@ async function vmAction(id,action,btn){const v=vmById(id);if(!v)return;
     'and data can be lost.'+(v.critical?' This VM is CRITICAL, so approval may be required.':''),
    confirmLabel:'Hard power-off',danger:true});
   if(!ok)return;}
+ if(action==='power_cycle'){const ok=await confirmModal({
+   title:'Power cycle '+v.name+'?',
+   body:'Cleanly shut the guest down, wait for it to power off, then start it again. '+
+    'This reloads the .vmx, which is what makes console/VNC changes take effect — a guest restart does not. '+
+    'If the guest does not shut down within 90 seconds, MosVM stops and leaves the VM as-is.',
+   confirmLabel:'Power cycle'});if(!ok)return;}
  if(action==='restart'||action==='shutdown'){const ok=await confirmModal({
    title:ACTION_LABEL[action]+' '+v.name+'?',
    body:action==='shutdown'?'Ask the guest OS to shut down cleanly via VMware Tools.'
@@ -1619,6 +1628,7 @@ document.addEventListener('click',async e=>{
   gotoPage('vms');}
  else if(act==='bulk')await bulkAction(el.dataset.action,el);
  else if(act==='console-connect')await consoleConnect(el.dataset.id);
+ else if(act==='console-power-cycle'){await vmAction(el.dataset.id,'power_cycle',el);S.consoleInfo=null;renderInspector();}
  else if(act==='console-disconnect')consoleDisconnect(false);
  else if(act==='console-cad'){[0xffe3,0xffe9,0xffff].forEach(k=>rfbKey(k,true));
   [0xffff,0xffe9,0xffe3].forEach(k=>rfbKey(k,false));}

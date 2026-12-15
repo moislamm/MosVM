@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -53,13 +53,13 @@ REPORT_TEMPLATES = {
     "power_events": "Power events",
 }
 VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
-              "unpause", "hard_off")
+              "unpause", "hard_off", "power_cycle")
 HELP = {
     "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Mint host over SSH (vmrun + .vmx files).",
     "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
     "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation 16.2); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Mint host.",
     "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
-    "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Mint host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect at next power-on.",
+    "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Mint host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab.",
     "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
     "Host & SSH": "MosVM installs nothing on the Mint host; it connects over SSH (password or key) and uses the already-installed vmrun. Secrets are encrypted at rest and never displayed. If the SSH host key fingerprint changes, MosVM flags it and does not silently trust the new key — re-save the host settings (or tick accept) only if you expected the change.",
     "Users & roles": "Super Admin, VM Admin, Operator and Read-only roles, plus per-VM operate/delete overrides in the VM inspector. Overrides only restrict: the role must also grant the permission. Super Admin bypasses per-VM overrides.",
@@ -1322,6 +1322,61 @@ def refresh_host(c, user, ip=""):
                 pass
 
 # --------------------------------------------------------- VM power actions
+def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
+    """Clean shutdown, wait for the vmx process to exit, then start.
+
+    This is what makes .vmx changes (e.g. enabling VNC) take effect;
+    a guest restart keeps the same vmx process and does not reload it.
+    Never forces a hard stop: if the guest does not shut down in time
+    it reports that and leaves the VM as-is.
+    """
+    def _list_running():
+        rc, out, _e = ssh_exec(client, " ".join(shlex.quote(x) for x in
+                                                [vmrun, "-T", "ws", "list"]))
+        return set(parse_vmrun_list(out)) if rc == 0 else set()
+    out_all = ""
+    if vm["vmx_path"] in _list_running():
+        rc, out, err = ssh_exec(
+            client, vmrun_command("shutdown", vm["vmx_path"], vmrun),
+            timeout=120)
+        out_all += out or ""
+        if rc != 0:
+            msg = (err or out).strip() or "guest shutdown failed"
+            raise SSHError(f"Power cycle stopped: {msg[:400]} — the VM "
+                           "was left running; shut it down manually or "
+                           "use hard power-off")
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            if vm["vmx_path"] not in _list_running():
+                break
+            time.sleep(3)
+        else:
+            raise SSHError("Power cycle timed out waiting for the guest "
+                           "to shut down (90s) — the VM was left as-is; "
+                           "check the guest or use hard power-off")
+    rc, out, err = ssh_exec(
+        client, vmrun_command("start", vm["vmx_path"], vmrun), timeout=120)
+    out_all += out or ""
+    if rc != 0:
+        msg = (err or out).strip() or f"vmrun start failed (exit {rc})"
+        raise SSHError(f"Power cycle: VM shut down but start failed: "
+                       f"{msg[:400]}")
+    c.execute("UPDATE vms SET state='running',health=?,last_seen=? "
+              "WHERE id=?",
+              (health_for("running", vm["critical"], vm["missing"]),
+               now_iso(), vm["id"]))
+    message = (f"{vm['name']}: power cycle completed — .vmx changes "
+               "(e.g. VNC console) are now in effect")
+    if changed:
+        message += " (warning: SSH host key fingerprint changed)"
+    finish_task(c, task_id, True, message, out_all)
+    audit(c, user["username"], "vm.power_cycle", vm["name"], message, ip)
+    c.commit()
+    fresh = c.execute("SELECT * FROM vms WHERE id=?",
+                      (vm["id"],)).fetchone()
+    return {"ok": True, "message": message, "task_id": task_id,
+            "vm": public_vm(c, user, fresh)}
+
 def execute_vm_action(c, user, vm, action, ip=""):
     """Run a power action via vmrun. Returns result dict; raises ApiError."""
     row, cfg = require_host(c)
@@ -1333,6 +1388,9 @@ def execute_vm_action(c, user, vm, action, ip=""):
         client, fingerprint = ssh_connect(cfg)
         changed = note_fingerprint(c, cfg, fingerprint)
         vmrun = resolve_vmrun(client, cfg)
+        if action == "power_cycle":
+            return _power_cycle(c, client, vmrun, vm, user, task_id,
+                                changed, ip)
         cmd = vmrun_command(action, vm["vmx_path"], vmrun)
         rc, out, err = ssh_exec(client, cmd, timeout=120)
         if rc != 0:
@@ -1564,6 +1622,57 @@ def consume_console_token(token, user_id, vm_id):
         entry = _console_tokens.pop(token or "", None)
     return bool(entry and entry[0] == user_id and entry[1] == vm_id
                 and entry[2] >= time.time())
+
+def console_not_listening_message(port):
+    return (f"VNC is not listening on the host loopback port {port} — "
+            "the VM needs a full power off/on after enabling VNC "
+            "(a guest restart is not enough, it does not reload the "
+            ".vmx). Use 'Power cycle now' in the Console tab, then "
+            "connect again.")
+
+def console_preflight(c, vm):
+    """Check VNC answers through the SSH tunnel. Returns (ok, detail).
+
+    Opens a direct-tcpip channel to 127.0.0.1:<port> on the Mint host
+    and reads the RFB banner, then closes. Never raises for a refused
+    VNC connection — that is the expected 'needs power cycle' state.
+    """
+    port = int(vm["vnc_port"] or 0)
+    if not vm["vnc_enabled"] or not port:
+        return False, "VNC console is not enabled for this VM"
+    if vm["state"] not in ("running", "paused"):
+        return False, ("VM is not running — start it first; VNC takes "
+                       "effect at power-on")
+    _row, cfg = require_host(c)
+    client = channel = None
+    try:
+        client, _fp = ssh_connect(cfg)
+        channel = client.get_transport().open_channel(
+            "direct-tcpip", ("127.0.0.1", port), ("127.0.0.1", 0),
+            timeout=8)
+        channel.settimeout(8)
+        banner = b""
+        while len(banner) < 12:
+            chunk = channel.recv(12 - len(banner))
+            if not chunk:
+                break
+            banner += chunk
+        if banner.startswith(b"RFB "):
+            return True, banner.decode("utf-8", "replace").strip()
+        return False, (f"Something answered on host loopback port {port} "
+                       "but it is not a VNC server")
+    except Exception as exc:
+        text = str(exc).lower()
+        if "refused" in text or "connect failed" in text or \
+                "channel" in type(exc).__name__.lower():
+            return False, console_not_listening_message(port)
+        return False, f"Console preflight failed: {exc}"
+    finally:
+        for obj in (channel, client):
+            try:
+                if obj: obj.close()
+            except Exception:
+                pass
 
 def ws_accept_key(key):
     digest = hashlib.sha1(
@@ -1914,9 +2023,15 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             msg = str(exc) if isinstance(exc, SSHError) else \
                 f"Could not open console tunnel: {exc}"
-            if "refused" in msg.lower() or "closed" in msg.lower():
-                msg += (" — if VNC was just enabled, restart the VM so it "
-                        "takes effect")
+            if "refused" in msg.lower() or "connect failed" in msg.lower():
+                msg = console_not_listening_message(port)
+            try:
+                with connect() as c:
+                    audit(c, username, "vm.console.connect_failed",
+                          vm_name, msg, self.client_ip())
+                    c.commit()
+            except Exception:
+                pass
             return self.error(502, msg)
         # Upgrade only after tunnel + RFB auth succeeded.
         self.send_response(101, "Switching Protocols")
@@ -2657,15 +2772,23 @@ class Handler(BaseHTTPRequestHandler):
             self.require_perm(c, "vms.view")
             vm = self.get_vm(c, vm_id)
             running = vm["state"] in ("running", "paused")
+            listening, detail = (None, "")
+            if vm["vnc_enabled"] and running:
+                listening, detail = console_preflight(c, vm)
             return self.send_json(200, {
                 "enabled": bool(vm["vnc_enabled"]), "port": vm["vnc_port"],
                 "streaming": True, "state": vm["state"],
+                "listening": listening,
+                "needs_power_cycle": bool(vm["vnc_enabled"] and running
+                                          and listening is False),
                 "needs_restart": bool(vm["vnc_enabled"] and not running),
                 "has_password": bool(vm["vnc_password_enc"]),
-                "message": "In-browser console streams over an SSH tunnel "
-                           "to loopback VNC on the Mint host; raw VNC is "
-                           "never exposed on the LAN. Enabling VNC takes "
-                           "effect at next VM power-on."})
+                "message": detail or (
+                    "In-browser console streams over an SSH tunnel "
+                    "to loopback VNC on the Mint host; raw VNC is "
+                    "never exposed on the LAN. Enabling VNC takes "
+                    "effect only after a full power off/on — a guest "
+                    "restart is not enough.")})
         if rest == "/console/token" and m == "POST":
             self.require_perm(c, "vms.operate")
             vm = self.get_vm(c, vm_id)
@@ -2673,10 +2796,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(403, "Per-VM operate permission denied")
             if not vm["vnc_enabled"] or not vm["vnc_port"]:
                 raise ApiError(409, "VNC console is not enabled for this VM "
-                                    "— enable it below, then restart the VM")
+                                    "— enable it below, then power cycle the VM")
             if vm["state"] not in ("running", "paused"):
                 raise ApiError(409, "VM is not running — start it first; "
                                     "VNC takes effect at power-on")
+            ok, detail = console_preflight(c, vm)
+            if not ok:
+                audit(c, user["username"], "vm.console.connect_failed",
+                      vm["name"], detail, self.client_ip())
+                c.commit()
+                raise ApiError(409, detail)
             return self.send_json(200, {
                 "ok": True,
                 "token": issue_console_token(user["id"], vm_id),
@@ -2821,7 +2950,9 @@ class Handler(BaseHTTPRequestHandler):
         message = (f"VNC {'enabled' if enabled else 'disabled'} for {vm['name']}"
                    + (f" on loopback port {port}" if enabled else ""))
         if vm["state"] in ("running", "paused"):
-            message += "; takes effect at next power-on"
+            message += ("; takes effect only after a full power off/on "
+                        "— a guest restart is not enough. Use 'Power "
+                        "cycle now' in the Console tab")
         return self.send_json(200, {"ok": True, "message": message,
                                     "enabled": enabled, "port": port,
                                     "vm": public_vm(c, user,
@@ -3285,7 +3416,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())
