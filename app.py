@@ -1,0 +1,3333 @@
+#!/usr/bin/env python3
+"""MosVM — MosSuite web UI for VMware Workstation (agentless, over SSH).
+
+Runs in Docker on the NetBox VM and drives VMware Workstation 16.2.5 on a
+Linux Mint host over SSH using the already-installed ``vmrun -T ws`` plus
+.vmx reads/edits over SFTP. Nothing is installed on the Mint host.
+
+Single-file stdlib HTTP app. paramiko / argon2-cffi / cryptography exist in
+the Docker image but are imported lazily so this module compiles and its
+pure helpers unit-test on a bare Python 3.12:
+  * argon2 missing      -> hashlib.pbkdf2_hmac password hashes
+  * cryptography missing-> clearly-marked XOR+HMAC *dev* secret fallback
+                           (prefix "dev1:"); production uses Fernet.
+  * paramiko missing    -> SSH operations fail with an honest error.
+Secrets are encrypted at rest and never logged, audited or returned.
+"""
+import base64, csv, hashlib, hmac, io, ipaddress, json, os, posixpath, re
+import secrets, select, shlex, socket, sqlite3, ssl, struct, threading, time
+from datetime import datetime, timedelta, timezone
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+VERSION = "1.0.1"
+APP_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
+DB_PATH = DATA_DIR / "mosvm.db"
+HOST = os.environ.get("MOSVM_HOST", "0.0.0.0")
+PORT = int(os.environ.get("MOSVM_PORT", "8080"))
+HTTPS_PORT = int(os.environ.get("MOSVM_HTTPS_PORT", "8443"))
+_db_lock = threading.RLock()
+
+PERMISSIONS = [
+    "dashboard.view", "vms.view", "vms.operate", "vms.provision",
+    "vms.delete", "vms.manage", "snapshots.manage", "host.manage",
+    "users.manage", "approvals.view", "approvals.approve",
+    "reports.view", "reports.export", "audit.view", "settings.manage",
+]
+ROLES = {
+    "Super Admin": list(PERMISSIONS),
+    "VM Admin": [p for p in PERMISSIONS
+                 if p not in ("users.manage", "settings.manage")],
+    "Operator": ["dashboard.view", "vms.view", "vms.operate",
+                 "snapshots.manage", "approvals.view", "reports.view"],
+    "Read-only": ["dashboard.view", "vms.view", "reports.view"],
+}
+REPORT_TEMPLATES = {
+    "inventory": "VM inventory & status",
+    "host_capacity": "Host capacity & utilisation",
+    "snapshot_age": "Snapshot report",
+    "user_activity": "User activity",
+    "power_events": "Power events",
+}
+VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
+              "unpause", "hard_off")
+HELP = {
+    "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Mint host over SSH (vmrun + .vmx files).",
+    "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
+    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation 16.2); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Mint host.",
+    "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
+    "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Mint host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect at next power-on.",
+    "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
+    "Host & SSH": "MosVM installs nothing on the Mint host; it connects over SSH (password or key) and uses the already-installed vmrun. Secrets are encrypted at rest and never displayed. If the SSH host key fingerprint changes, MosVM flags it and does not silently trust the new key — re-save the host settings (or tick accept) only if you expected the change.",
+    "Users & roles": "Super Admin, VM Admin, Operator and Read-only roles, plus per-VM operate/delete overrides in the VM inspector. Overrides only restrict: the role must also grant the permission. Super Admin bypasses per-VM overrides.",
+    "Approvals": "Deletes, hard power-off of critical VMs and snapshot deletes on critical VMs wait for approval. With two-person mode on, the requester cannot approve their own request while another approver exists.",
+    "Reports": "Inventory, host capacity, snapshots, user activity and power events — preview, CSV/PDF export, saved definitions and daily/weekly scheduled runs (recorded in-app; no email is sent).",
+    "Audit": "Logins, host changes, power/clone/snapshot/delete, approvals, users, reports and settings are audited with user, object, detail and IP. Secrets are never written to the audit log.",
+    "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
+}
+
+# ------------------------------------------------------------------ helpers
+def now_ts():
+    return int(time.time())
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+class ApiError(Exception):
+    def __init__(self, status, message, task_id=None):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.task_id = task_id
+
+def role_permissions(role):
+    """Pure: permission list for a built-in role name ([] if unknown)."""
+    return list(ROLES.get(role or "", []))
+
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
+
+def valid_vm_name(name):
+    return bool(isinstance(name, str) and _NAME_RE.match(name)
+                and name == name.strip() and not name.endswith(".")
+                and ".." not in name)
+
+def valid_snapshot_name(name):
+    return valid_vm_name(name)
+
+def _int_range(value, lo, hi, label):
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        raise ApiError(400, f"{label} must be a whole number")
+    if not lo <= v <= hi:
+        raise ApiError(400, f"{label} must be between {lo} and {hi}")
+    return v
+
+def path_under(path, folder):
+    """True if absolute `path` is inside absolute `folder` (posix paths)."""
+    if not path or not folder:
+        return False
+    p = posixpath.normpath(str(path))
+    f = posixpath.normpath(str(folder)).rstrip("/")
+    return p.startswith(f + "/")
+
+# ------------------------------------------------------- secrets / passwords
+def master_key():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    env = os.environ.get("MOSVM_MASTER_KEY", "")
+    if env:
+        return hashlib.sha256(env.encode()).digest()
+    p = DATA_DIR / "master.key"
+    if not p.exists():
+        p.write_bytes(secrets.token_bytes(32))
+        try:
+            p.chmod(0o600)
+        except OSError:
+            pass
+    return p.read_bytes()[:32].ljust(32, b"\0")
+
+def _dev_stream(key, nonce, length):
+    out, counter = b"", 0
+    while len(out) < length:
+        out += hmac.new(key, nonce + struct.pack(">I", counter),
+                        hashlib.sha256).digest()
+        counter += 1
+    return out[:length]
+
+def encrypt_secret(plain):
+    if plain is None or plain == "":
+        return ""
+    key = master_key()
+    try:
+        from cryptography.fernet import Fernet
+        return "fernet:" + Fernet(base64.urlsafe_b64encode(key)).encrypt(
+            str(plain).encode()).decode()
+    except Exception:
+        # Dev fallback only (cryptography absent): XOR keystream + HMAC tag.
+        nonce = secrets.token_bytes(16)
+        data = str(plain).encode()
+        cipher = bytes(a ^ b for a, b in zip(data, _dev_stream(key, nonce, len(data))))
+        tag = hmac.new(key, b"tag" + nonce + cipher, hashlib.sha256).digest()
+        return "dev1:" + base64.urlsafe_b64encode(nonce + tag + cipher).decode()
+
+def decrypt_secret(token):
+    if not token:
+        return ""
+    key = master_key()
+    if token.startswith("fernet:"):
+        from cryptography.fernet import Fernet
+        return Fernet(base64.urlsafe_b64encode(key)).decrypt(
+            token[7:].encode()).decode()
+    if token.startswith("dev1:"):
+        raw = base64.urlsafe_b64decode(token[5:].encode())
+        nonce, tag, cipher = raw[:16], raw[16:48], raw[48:]
+        expect = hmac.new(key, b"tag" + nonce + cipher, hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expect):
+            raise ValueError("secret integrity check failed")
+        return bytes(a ^ b for a, b in
+                     zip(cipher, _dev_stream(key, nonce, len(cipher)))).decode()
+    return ""
+
+def hash_password(password):
+    try:
+        from argon2 import PasswordHasher
+        return PasswordHasher().hash(password)
+    except Exception:
+        salt = secrets.token_bytes(16)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
+        return "pbkdf2$600000$" + base64.b64encode(salt).decode() + "$" + \
+            base64.b64encode(dk).decode()
+
+def check_password(password, stored):
+    if not stored:
+        return False
+    try:
+        if stored.startswith("$argon2"):
+            from argon2 import PasswordHasher
+            from argon2.exceptions import VerifyMismatchError
+            try:
+                return PasswordHasher().verify(stored, password)
+            except VerifyMismatchError:
+                return False
+        if stored.startswith("pbkdf2$"):
+            _, iters, salt_b64, dk_b64 = stored.split("$", 3)
+            dk = hashlib.pbkdf2_hmac("sha256", password.encode(),
+                                     base64.b64decode(salt_b64), int(iters))
+            return hmac.compare_digest(dk, base64.b64decode(dk_b64))
+    except Exception:
+        return False
+    return False
+
+def redact_text(text):
+    out = str(text or "")
+    out = re.sub(r"(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+",
+                 r"\1=***REDACTED***", out)
+    out = re.sub(r"RemoteDisplay\.vnc\.password\s*=\s*\"[^\"]*\"",
+                 'RemoteDisplay.vnc.password = "***REDACTED***"', out)
+    return out
+
+# ---------------------------------------------------------------- .vmx pure
+def parse_vmx(text):
+    """Parse .vmx content -> dict with lower-cased keys, unquoted values."""
+    out = {}
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            value = value[1:-1]
+        out[key.strip().lower()] = value
+    return out
+
+def set_vmx_keys(text, updates):
+    """Set/remove (value None) .vmx keys, preserving other lines/order."""
+    remaining = {str(k).lower(): (k, v) for k, v in (updates or {}).items()}
+    lines = []
+    for line in str(text or "").splitlines():
+        m = re.match(r"\s*([^=]+?)\s*=", line)
+        if m and m.group(1).strip().lower() in remaining:
+            key, value = remaining.pop(m.group(1).strip().lower())
+            if value is not None:
+                lines.append(f'{key} = "{value}"')
+        else:
+            lines.append(line)
+    for key, value in remaining.values():
+        if value is not None:
+            lines.append(f'{key} = "{value}"')
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+def normalise_vmnet(vmnet):
+    """'2' / 'VMnet2' -> 'VMnet2'; '' stays ''. Raises ApiError if invalid."""
+    if vmnet in (None, ""):
+        return ""
+    m = re.match(r"^(?:vmnet)?(\d{1,2})$", str(vmnet).strip(), re.I)
+    if not m or not 0 <= int(m.group(1)) <= 19:
+        raise ApiError(400, "vmnet must be a VMnet number between 0 and 19")
+    return f"VMnet{int(m.group(1))}"
+
+def build_vmx(name, vcpus=2, ram_mb=4096, guest_os="ubuntu-64",
+              network="nat", vmnet="", iso_path="", firmware="bios",
+              vnc_enabled=False, vnc_port=None, vnc_password="",
+              disk_file=None):
+    """Pure: .vmx text for a blank VM (conservative for Workstation 16.2)."""
+    conn = {"bridged": "bridged", "nat": "nat", "hostonly": "hostonly",
+            "host-only": "hostonly", "custom": "custom"}.get(str(network or "nat").lower(), "nat")
+    lines = [
+        '.encoding = "UTF-8"',
+        'config.version = "8"',
+        'virtualHW.version = "19"',
+        'vmci0.present = "TRUE"',
+        f'displayName = "{name}"',
+        f'guestOS = "{guest_os or "ubuntu-64"}"',
+        f'memsize = "{int(ram_mb)}"',
+        f'numvcpus = "{int(vcpus)}"',
+        f'cpuid.coresPerSocket = "{int(vcpus)}"',
+        'scsi0.present = "TRUE"',
+        'scsi0.virtualDev = "lsilogic"',
+        'scsi0:0.present = "TRUE"',
+        f'scsi0:0.fileName = "{disk_file or (str(name) + ".vmdk")}"',
+        'ide1:0.present = "TRUE"',
+    ]
+    if iso_path:
+        lines += [f'ide1:0.fileName = "{iso_path}"',
+                  'ide1:0.deviceType = "cdrom-image"',
+                  'ide1:0.startConnected = "TRUE"']
+    else:
+        lines += ['ide1:0.deviceType = "cdrom-raw"',
+                  'ide1:0.autodetect = "TRUE"',
+                  'ide1:0.startConnected = "FALSE"']
+    lines += [
+        'ethernet0.present = "TRUE"',
+        f'ethernet0.connectionType = "{conn}"',
+        'ethernet0.virtualDev = "e1000e"',
+        'ethernet0.addressType = "generated"',
+    ]
+    if conn == "custom" and vmnet:
+        lines.append(f'ethernet0.vnet = "{normalise_vmnet(vmnet)}"')
+    if str(firmware or "bios").lower() == "efi":
+        lines += ['firmware = "efi"', 'uefi.secureBoot.enabled = "FALSE"']
+    lines += ['usb.present = "TRUE"', 'floppy0.present = "FALSE"',
+              'tools.syncTime = "TRUE"']
+    if vnc_enabled:
+        lines += ['RemoteDisplay.vnc.enabled = "TRUE"',
+                  f'RemoteDisplay.vnc.port = "{int(vnc_port or 5901)}"',
+                  f'RemoteDisplay.vnc.password = "{vnc_password}"',
+                  'RemoteDisplay.vnc.ip = "127.0.0.1"']
+    return "\n".join(lines) + "\n"
+
+def vmrun_command(action, vmx_path, vmrun="vmrun"):
+    """Pure: shell-quoted `vmrun -T ws ...` command for a power action."""
+    exe = vmrun or "vmrun"
+    tail = {
+        "start": ["start", vmx_path, "nogui"],
+        "shutdown": ["stop", vmx_path, "soft"],
+        "restart": ["reset", vmx_path, "soft"],
+        "suspend": ["suspend", vmx_path, "soft"],
+        "pause": ["pause", vmx_path],
+        "unpause": ["unpause", vmx_path],
+        "hard_off": ["stop", vmx_path, "hard"],
+    }.get(action)
+    if tail is None:
+        raise ValueError(f"unknown VM action: {action}")
+    return " ".join(shlex.quote(str(x)) for x in [exe, "-T", "ws"] + tail)
+
+def parse_vmrun_list(output):
+    """`vmrun list` output -> list of running .vmx paths."""
+    paths = []
+    for line in str(output or "").splitlines():
+        line = line.strip()
+        if line and not line.lower().startswith("total running vms"):
+            paths.append(line)
+    return paths
+
+def parse_snapshot_list(output):
+    """`vmrun listSnapshots` output -> [{'name': ...}, ...] (no dates)."""
+    snaps = []
+    for line in str(output or "").splitlines():
+        name = line.strip()
+        if name and not name.lower().startswith("total snapshots"):
+            snaps.append({"name": name})
+    return snaps
+
+def parse_inventory_vmls(text):
+    """~/.vmware/inventory.vmls -> {vmx_path: folder_path}.
+
+    Entries look like vmlist<N>.config/.DisplayName/.ParentID/.ItemID;
+    folders have an empty config (or a folder type marker). Root entries
+    (ParentID 0, 'My Computer') are excluded from folder paths.
+    """
+    items = {}
+    for line in str(text or "").splitlines():
+        m = re.match(r'\s*vmlist(\d+)\.(\w+)\s*=\s*"(.*)"\s*$', line)
+        if m:
+            items.setdefault(int(m.group(1)), {})[m.group(2).lower()] = m.group(3)
+    by_id = {}
+    for entry in items.values():
+        item_id = entry.get("itemid", "")
+        if item_id:
+            by_id[item_id] = entry
+    def is_folder(entry):
+        return (not entry.get("config")
+                or entry.get("type", "").lower() == "folder"
+                or entry.get("isfolder", "").lower() == "true")
+    def folder_path(entry):
+        parts, seen_ids, cur = [], set(), entry
+        while cur is not None:
+            parent_id = cur.get("parentid", "")
+            if not parent_id or parent_id == "0" or parent_id in seen_ids:
+                break
+            seen_ids.add(parent_id)
+            cur = by_id.get(parent_id)
+            if cur is None:
+                break
+            name = (cur.get("displayname") or "").strip()
+            if name and name.lower() not in ("my computer", "root"):
+                parts.append(name)
+        return "/".join(reversed(parts))
+    result = {}
+    for entry in items.values():
+        config = (entry.get("config") or "").strip()
+        if config and not is_folder(entry):
+            result[posixpath.normpath(config)] = folder_path(entry)
+    return result
+
+def derive_vm_folder(vmx_path, vm_folder, inventory=None):
+    """Folder for a VM: Workstation inventory first, then path layout.
+
+    VMs directly under <vm_folder>/<VM>/<vm>.vmx belong to the root folder
+    named after vm_folder, never 'Unfiled'. VMs nested in
+    group folders (<vm_folder>/Group/<VM>/...) use the group path.
+    """
+    root_name = posixpath.basename((vm_folder or "").rstrip("/")) or "All VMs"
+    if inventory:
+        folder = inventory.get(posixpath.normpath(vmx_path))
+        if folder:
+            return folder
+        if posixpath.normpath(vmx_path) in inventory:
+            return root_name
+    rel = posixpath.relpath(posixpath.dirname(vmx_path), vm_folder)
+    parts = [p for p in rel.split("/") if p and p != "."]
+    if len(parts) >= 2:
+        return "/".join(parts[:-1])
+    return root_name
+
+def parse_meminfo(text):
+    vals = {}
+    for line in str(text or "").splitlines():
+        m = re.match(r"(\w+):\s+(\d+)\s*kB", line)
+        if m:
+            vals[m.group(1)] = int(m.group(2))
+    total_mb = vals.get("MemTotal", 0) // 1024
+    avail_mb = vals.get("MemAvailable", vals.get("MemFree", 0)) // 1024
+    used_mb = max(0, total_mb - avail_mb)
+    return total_mb, used_mb
+
+# ------------------------------------------------------------------ reports
+def _vm_matches(vm, filters):
+    f = filters or {}
+    if f.get("state") and vm.get("state") != f["state"]:
+        return False
+    if f.get("folder") and vm.get("folder") != f["folder"]:
+        return False
+    if f.get("owner") and vm.get("owner") != f["owner"]:
+        return False
+    if f.get("tag") and f["tag"] not in (vm.get("tags") or []):
+        return False
+    if f.get("q"):
+        hay = " ".join(str(vm.get(k, "")) for k in
+                       ("name", "guest_os", "ip", "owner", "folder", "vmx_path"))
+        hay += " " + " ".join(vm.get("tags") or [])
+        if str(f["q"]).lower() not in hay.lower():
+            return False
+    return True
+
+def build_report(template, vms=None, host=None, audit=None, filters=None):
+    """Pure report builder from already-loaded rows (dicts)."""
+    vms = [v for v in (vms or []) if _vm_matches(v, filters)]
+    host = host or {}
+    audit = audit or []
+    title = REPORT_TEMPLATES.get(template, template)
+    if template == "inventory":
+        columns = ["Name", "State", "Guest OS", "IP", "vCPUs", "RAM MB",
+                   "Disk GB", "Network", "Folder", "Owner", "Tags",
+                   "Critical", "Template", "Snapshots", "Health", "Missing"]
+        rows = [[v["name"], v["state"], v.get("guest_os", ""), v.get("ip", ""),
+                 v.get("vcpus", 0), v.get("ram_mb", 0), v.get("disk_gb", 0),
+                 v.get("network", ""), v.get("folder", ""), v.get("owner", ""),
+                 ",".join(v.get("tags") or []),
+                 "yes" if v.get("critical") else "no",
+                 "yes" if v.get("template") else "no",
+                 v.get("snapshot_count", 0), v.get("health", ""),
+                 "yes" if v.get("missing") else "no"] for v in vms]
+        summary = {"total": len(vms),
+                   "running": sum(1 for v in vms if v["state"] == "running"),
+                   "stopped": sum(1 for v in vms if v["state"] == "stopped"),
+                   "critical": sum(1 for v in vms if v.get("critical")),
+                   "templates": sum(1 for v in vms if v.get("template")),
+                   "snapshots": sum(v.get("snapshot_count", 0) for v in vms)}
+    elif template == "host_capacity":
+        columns = ["Metric", "Value"]
+        running = [v for v in vms if v["state"] == "running"]
+        rows = [
+            ["Host", host.get("address", "")],
+            ["State", host.get("state", "")],
+            ["Workstation version", host.get("workstation_version", "")],
+            ["CPU %", host.get("cpu_pct", 0)],
+            ["Memory total MB", host.get("mem_total_mb", 0)],
+            ["Memory used MB", host.get("mem_used_mb", 0)],
+            ["Memory %", host.get("mem_pct", 0)],
+            ["Disk total GB", host.get("disk_total_gb", 0)],
+            ["Disk free GB", host.get("disk_free_gb", 0)],
+            ["Disk %", host.get("disk_pct", 0)],
+            ["Uptime seconds", host.get("uptime_s", 0)],
+            ["VMs total", len(vms)],
+            ["VMs running", len(running)],
+            ["Allocated vCPUs (all)", sum(v.get("vcpus", 0) for v in vms)],
+            ["Allocated vCPUs (running)", sum(v.get("vcpus", 0) for v in running)],
+            ["Allocated RAM MB (all)", sum(v.get("ram_mb", 0) for v in vms)],
+            ["Allocated RAM MB (running)", sum(v.get("ram_mb", 0) for v in running)],
+            ["Allocated disk GB (all)", round(sum(v.get("disk_gb", 0) for v in vms), 1)],
+        ]
+        summary = {"vms": len(vms), "running": len(running),
+                   "mem_pct": host.get("mem_pct", 0),
+                   "disk_pct": host.get("disk_pct", 0)}
+    elif template == "snapshot_age":
+        columns = ["VM", "State", "Snapshot count", "Snapshots", "Critical"]
+        with_snaps = [v for v in vms if v.get("snapshot_count")]
+        rows = [[v["name"], v["state"], v.get("snapshot_count", 0),
+                 ", ".join(s.get("name", "") for s in (v.get("snapshots") or [])),
+                 "yes" if v.get("critical") else "no"] for v in with_snaps]
+        summary = {"total_snapshots": sum(v.get("snapshot_count", 0) for v in vms),
+                   "vms_with_snapshots": len(with_snaps),
+                   "note": "vmrun does not expose snapshot creation dates; "
+                           "names and counts only."}
+    elif template == "user_activity":
+        columns = ["Username", "Action", "Count", "Last seen"]
+        agg = {}
+        for a in audit:
+            key = (a.get("username", ""), a.get("action", ""))
+            agg.setdefault(key, [0, ""])
+            agg[key][0] += 1
+            agg[key][1] = max(agg[key][1], a.get("ts", ""))
+        rows = [[u, act, n, last] for (u, act), (n, last) in sorted(agg.items())]
+        summary = {"events": len(audit), "users": len({a.get("username") for a in audit})}
+    elif template == "power_events":
+        columns = ["Time", "User", "Action", "VM / object", "Detail"]
+        events = [a for a in audit
+                  if str(a.get("action", "")).startswith(("vm.", "snapshot."))]
+        rows = [[a.get("ts", ""), a.get("username", ""), a.get("action", ""),
+                 a.get("obj", ""), a.get("detail", "")] for a in events]
+        summary = {"events": len(events)}
+    else:
+        raise ApiError(400, f"unknown report template: {template}")
+    return {"template": template, "title": title, "generated_at": now_iso(),
+            "columns": columns, "rows": rows, "summary": summary}
+
+def report_csv(report):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([f"MosVM — {report['title']}"])
+    w.writerow([f"Generated: {report['generated_at']}"])
+    w.writerow([])
+    w.writerow(report["columns"])
+    w.writerows(report["rows"])
+    return buf.getvalue()
+
+def report_pdf(report, generated_by=""):
+    summary = "; ".join(f"{k}: {v}" for k, v in (report.get("summary") or {}).items())
+    lines = [f"MosVM — {report['title']}",
+             f"Generated: {report['generated_at']}  By: {generated_by}",
+             summary, "", " | ".join(str(c) for c in report["columns"])]
+    for row in report["rows"]:
+        lines.append(" | ".join(str(v) for v in row))
+    pages, chunk, header = [], 42, lines[:5]
+    body = lines[5:] or ["(no rows)"]
+    for i in range(0, len(body), chunk):
+        pages.append(header + body[i:i + chunk] + [f"Page {len(pages)+1}"])
+    objects = []
+    def add(obj):
+        objects.append(obj if isinstance(obj, bytes) else obj.encode())
+        return len(objects)
+    font_id = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    page_ids, content_ids = [], []
+    for page in pages:
+        stream_lines = ["BT /F1 9 Tf 36 806 Td 13 TL"]
+        for line in page:
+            safe = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            safe = safe.encode("latin-1", "replace").decode("latin-1")[:165]
+            stream_lines.append(f"({safe}) Tj T*")
+        stream_lines.append("ET")
+        stream = "\n".join(stream_lines).encode("latin-1", "replace")
+        content_ids.append(add(b"<< /Length " + str(len(stream)).encode() +
+                               b" >>\nstream\n" + stream + b"\nendstream"))
+    pages_placeholder = len(objects) + len(pages) + 1
+    for cid in content_ids:
+        page_ids.append(add(
+            f"<< /Type /Page /Parent {pages_placeholder} 0 R "
+            f"/MediaBox [0 0 595 842] /Contents {cid} 0 R "
+            f"/Resources << /Font << /F1 {font_id} 0 R >> >> >>"))
+    pages_id = add("<< /Type /Pages /Kids [" +
+                   " ".join(f"{p} 0 R" for p in page_ids) +
+                   f"] /Count {len(page_ids)} >>")
+    add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+    out = io.BytesIO()
+    out.write(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(out.tell())
+        out.write(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = out.tell()
+    out.write(f"xref\n0 {len(objects)+1}\n".encode())
+    out.write(b"0000000000 65535 f \n")
+    for off in offsets:
+        out.write(f"{off:010d} 00000 n \n".encode())
+    out.write(f"trailer << /Size {len(objects)+1} /Root {len(objects)} 0 R >>\n"
+              f"startxref\n{xref}\n%%EOF".encode())
+    return out.getvalue()
+
+# ----------------------------------------------------------------------- DB
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'Read-only',
+  active INTEGER NOT NULL DEFAULT 1, failed_logins INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '',
+  last_login TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS host_config(id INTEGER PRIMARY KEY CHECK(id=1),
+  address TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 22,
+  ssh_user TEXT NOT NULL DEFAULT '', auth_method TEXT NOT NULL DEFAULT 'password',
+  password_enc TEXT NOT NULL DEFAULT '', key_enc TEXT NOT NULL DEFAULT '',
+  key_pass_enc TEXT NOT NULL DEFAULT '', vm_folder TEXT NOT NULL DEFAULT '',
+  iso_folder TEXT NOT NULL DEFAULT '', vmrun_path TEXT NOT NULL DEFAULT '',
+  workstation_version TEXT NOT NULL DEFAULT '',
+  host_key_fingerprint TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'unknown', last_seen TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '', cpu_pct REAL NOT NULL DEFAULT 0,
+  mem_pct REAL NOT NULL DEFAULT 0, mem_total_mb INTEGER NOT NULL DEFAULT 0,
+  mem_used_mb INTEGER NOT NULL DEFAULT 0, disk_pct REAL NOT NULL DEFAULT 0,
+  disk_total_gb REAL NOT NULL DEFAULT 0, disk_free_gb REAL NOT NULL DEFAULT 0,
+  uptime_s INTEGER NOT NULL DEFAULT 0, configured INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL DEFAULT '', guest_os TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'stopped', ip TEXT NOT NULL DEFAULT '',
+  ip_state TEXT NOT NULL DEFAULT '', vcpus INTEGER NOT NULL DEFAULT 0,
+  ram_mb INTEGER NOT NULL DEFAULT 0, disk_gb REAL NOT NULL DEFAULT 0,
+  network TEXT NOT NULL DEFAULT '', firmware TEXT NOT NULL DEFAULT 'bios',
+  folder TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]',
+  owner TEXT NOT NULL DEFAULT '', critical INTEGER NOT NULL DEFAULT 0,
+  template INTEGER NOT NULL DEFAULT 0, health TEXT NOT NULL DEFAULT 'unknown',
+  snapshot_count INTEGER NOT NULL DEFAULT 0,
+  snapshots_json TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
+  vnc_enabled INTEGER NOT NULL DEFAULT 0, vnc_port INTEGER,
+  vnc_password_enc TEXT NOT NULL DEFAULT '', last_seen TEXT NOT NULL DEFAULT '',
+  missing INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS vm_permissions(vm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  operate INTEGER NOT NULL DEFAULT 1, delete_perm INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(vm_id, user_id));
+CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT '',
+  vm_id INTEGER, vm_name TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'running', progress INTEGER NOT NULL DEFAULT 0,
+  message TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL DEFAULT '', finished_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT '',
+  vm_id INTEGER, vm_name TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending',
+  requested_by TEXT NOT NULL DEFAULT '', decided_by TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+  decided_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT '',
+  obj TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS saved_views(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '', filters_json TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS report_definitions(id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '', template TEXT NOT NULL DEFAULT 'inventory',
+  filters_json TEXT NOT NULL DEFAULT '{}', schedule TEXT NOT NULL DEFAULT 'none',
+  schedule_time TEXT NOT NULL DEFAULT '09:00', created_by TEXT NOT NULL DEFAULT '',
+  last_run TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS report_runs(id INTEGER PRIMARY KEY, definition_id INTEGER,
+  template TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'success',
+  rows INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT '');
+"""
+DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12"}
+
+class DBConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        result = super().__exit__(*args)
+        self.close()
+        return result
+
+def connect():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(DB_PATH, timeout=30, factory=DBConnection)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA foreign_keys=ON")
+    c.execute("PRAGMA busy_timeout=30000")
+    return c
+
+def init_db():
+    with _db_lock, connect() as c:
+        c.executescript(SCHEMA)
+        for k, v in DEFAULT_SETTINGS.items():
+            c.execute("INSERT OR IGNORE INTO settings(k,v) VALUES(?,?)", (k, v))
+        c.execute(
+            "INSERT OR IGNORE INTO host_config(id,address,port,ssh_user,"
+            "auth_method,vm_folder,iso_folder,vmrun_path,workstation_version,"
+            "configured) VALUES(1,'192.168.1.10',22,'youruser','password',"
+            "'/home/you/vmware',"
+            "'/home/you/vmware','','16.2.5',0)")
+        c.commit()
+
+def get_setting(c, key, default=""):
+    row = c.execute("SELECT v FROM settings WHERE k=?", (key,)).fetchone()
+    return row[0] if row else default
+
+def set_setting(c, key, value):
+    c.execute("INSERT INTO settings(k,v) VALUES(?,?) "
+              "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, str(value)))
+
+def audit(c, username, action, obj="", detail="", ip=""):
+    c.execute("INSERT INTO audit(ts,username,action,obj,detail,ip) "
+              "VALUES(?,?,?,?,?,?)",
+              (now_iso(), username or "", action, str(obj)[:300],
+               redact_text(detail)[:1000], ip or ""))
+
+def setup_required(c):
+    return c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+def get_host(c):
+    return c.execute("SELECT * FROM host_config WHERE id=1").fetchone()
+
+def public_host(row):
+    if not row:
+        return {"configured": False, "state": "unknown",
+                "has_password": False, "has_key": False}
+    d = dict(row)
+    return {
+        "id": d["id"], "address": d["address"], "port": d["port"],
+        "ssh_user": d["ssh_user"], "auth_method": d["auth_method"],
+        "vm_folder": d["vm_folder"], "iso_folder": d["iso_folder"],
+        "vmrun_path": d["vmrun_path"],
+        "workstation_version": d["workstation_version"],
+        "host_key_fingerprint": d["host_key_fingerprint"],
+        "state": d["state"], "last_seen": d["last_seen"],
+        "last_error": d["last_error"], "cpu_pct": d["cpu_pct"],
+        "mem_pct": d["mem_pct"], "mem_total_mb": d["mem_total_mb"],
+        "mem_used_mb": d["mem_used_mb"], "disk_pct": d["disk_pct"],
+        "disk_total_gb": d["disk_total_gb"], "disk_free_gb": d["disk_free_gb"],
+        "uptime_s": d["uptime_s"], "configured": bool(d["configured"]),
+        "has_password": bool(d["password_enc"]),
+        "has_key": bool(d["key_enc"]),
+        "has_key_passphrase": bool(d["key_pass_enc"]),
+    }
+
+def public_user(user):
+    return {"id": user["id"], "username": user["username"],
+            "display_name": user["display_name"], "email": user["email"],
+            "role": user["role"], "permissions": role_permissions(user["role"]),
+            "active": bool(user["active"]), "created_at": user["created_at"],
+            "last_login": user["last_login"]}
+
+def _json_list(text):
+    try:
+        v = json.loads(text or "[]")
+        return v if isinstance(v, list) else []
+    except Exception:
+        return []
+
+def vm_perms(c, user, vm_id):
+    """Effective per-VM operate/delete: role grant AND override (if any)."""
+    perms = role_permissions(user["role"])
+    operate = "vms.operate" in perms
+    delete = "vms.delete" in perms
+    if user["role"] != "Super Admin":
+        row = c.execute("SELECT operate,delete_perm FROM vm_permissions "
+                        "WHERE vm_id=? AND user_id=?",
+                        (vm_id, user["id"])).fetchone()
+        if row:
+            operate = operate and bool(row["operate"])
+            delete = delete and bool(row["delete_perm"])
+    return {"operate": operate, "delete": delete}
+
+def public_vm(c, user, row):
+    d = dict(row)
+    return {
+        "id": d["id"], "name": d["name"], "vmx_path": d["vmx_path"],
+        "guest_os": d["guest_os"], "state": d["state"], "ip": d["ip"],
+        "ip_state": d["ip_state"], "vcpus": d["vcpus"], "ram_mb": d["ram_mb"],
+        "disk_gb": d["disk_gb"], "network": d["network"],
+        "firmware": d["firmware"], "folder": d["folder"],
+        "tags": _json_list(d["tags"]), "owner": d["owner"],
+        "critical": bool(d["critical"]), "template": bool(d["template"]),
+        "health": d["health"], "snapshot_count": d["snapshot_count"],
+        "snapshots": _json_list(d["snapshots_json"]), "notes": d["notes"],
+        "vnc_enabled": bool(d["vnc_enabled"]), "vnc_port": d["vnc_port"],
+        "last_seen": d["last_seen"], "missing": bool(d["missing"]),
+        "perms": vm_perms(c, user, d["id"]) if user else
+                 {"operate": False, "delete": False},
+    }
+
+def task_public(row):
+    d = dict(row)
+    return {k: d[k] for k in ("id", "kind", "vm_id", "vm_name", "action",
+            "status", "progress", "message", "output", "requested_by",
+            "created_at", "started_at", "finished_at")}
+
+def audit_public(row):
+    d = dict(row)
+    return {k: d[k] for k in ("id", "ts", "username", "action", "obj",
+                              "detail", "ip")}
+
+def approval_public(row):
+    d = dict(row)
+    try:
+        payload = json.loads(d["payload_json"] or "{}")
+    except Exception:
+        payload = {}
+    return {"id": d["id"], "kind": d["kind"], "vm_id": d["vm_id"],
+            "vm_name": d["vm_name"], "action": d["action"], "payload": payload,
+            "status": d["status"], "requested_by": d["requested_by"],
+            "decided_by": d["decided_by"], "reason": d["reason"],
+            "created_at": d["created_at"], "decided_at": d["decided_at"]}
+
+def counts(c):
+    vms = c.execute("SELECT state,critical,template,snapshot_count FROM vms").fetchall()
+    return {
+        "total": len(vms),
+        "running": sum(1 for v in vms if v["state"] == "running"),
+        "stopped": sum(1 for v in vms if v["state"] == "stopped"),
+        "suspended": sum(1 for v in vms if v["state"] == "suspended"),
+        "paused": sum(1 for v in vms if v["state"] == "paused"),
+        "critical": sum(1 for v in vms if v["critical"]),
+        "templates": sum(1 for v in vms if v["template"]),
+        "snapshots": sum(v["snapshot_count"] or 0 for v in vms),
+        "pending_approvals": c.execute(
+            "SELECT COUNT(*) FROM approvals WHERE status='pending'").fetchone()[0],
+        "running_tasks": c.execute(
+            "SELECT COUNT(*) FROM tasks WHERE status IN ('running','queued')").fetchone()[0],
+        "failed_tasks": c.execute(
+            "SELECT COUNT(*) FROM tasks WHERE status='failed'").fetchone()[0],
+    }
+
+def create_task(c, kind, vm, action, username, message=""):
+    cur = c.execute(
+        "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,message,"
+        "requested_by,created_at,started_at) VALUES(?,?,?,?, 'running',10,?,?,?,?)",
+        (kind, vm["id"] if vm else None, vm["name"] if vm else "",
+         action, message, username, now_iso(), now_iso()))
+    c.commit()
+    return cur.lastrowid
+
+def finish_task(c, task_id, ok, message, output=""):
+    c.execute("UPDATE tasks SET status=?,progress=?,message=?,output=?,"
+              "finished_at=? WHERE id=?",
+              ("success" if ok else "failed", 100 if ok else 0,
+               str(message)[:500], redact_text(output)[:4000], now_iso(), task_id))
+    c.commit()
+
+def create_approval(c, user, kind, vm, action, payload, ip=""):
+    existing = c.execute(
+        "SELECT id FROM approvals WHERE kind=? AND vm_id=? AND status='pending' "
+        "AND payload_json=?", (kind, vm["id"] if vm else None,
+                               json.dumps(payload, sort_keys=True))).fetchone()
+    if existing:
+        return existing[0], False
+    cur = c.execute(
+        "INSERT INTO approvals(kind,vm_id,vm_name,action,payload_json,status,"
+        "requested_by,created_at) VALUES(?,?,?,?,?,'pending',?,?)",
+        (kind, vm["id"] if vm else None, vm["name"] if vm else "", action,
+         json.dumps(payload, sort_keys=True), user["username"], now_iso()))
+    audit(c, user["username"], "approval.request", vm["name"] if vm else "",
+          f"{kind}: {action} awaiting approval", ip)
+    c.commit()
+    return cur.lastrowid, True
+
+# ---------------------------------------------------------------- SSH engine
+class SSHError(Exception):
+    pass
+
+def host_cfg(row, overrides=None):
+    """Connection config dict; overrides (plaintext) win over saved secrets."""
+    o = overrides or {}
+    def pick(key, saved):
+        v = o.get(key)
+        return saved if v in (None, "") else v
+    cfg = {
+        "address": pick("address", row["address"] if row else ""),
+        "port": int(pick("port", row["port"] if row else 22) or 22),
+        "ssh_user": pick("ssh_user", row["ssh_user"] if row else ""),
+        "auth_method": pick("auth_method",
+                            row["auth_method"] if row else "password"),
+        "vm_folder": pick("vm_folder", row["vm_folder"] if row else ""),
+        "iso_folder": o.get("iso_folder") if o.get("iso_folder") is not None
+                      else (row["iso_folder"] if row else ""),
+        "vmrun_path": o.get("vmrun_path") if o.get("vmrun_path") is not None
+                      else (row["vmrun_path"] if row else ""),
+        "workstation_version": pick("workstation_version",
+                                    row["workstation_version"] if row else ""),
+        "password": o.get("password") or
+                    (decrypt_secret(row["password_enc"]) if row else ""),
+        "private_key": o.get("private_key") or
+                       (decrypt_secret(row["key_enc"]) if row else ""),
+        "key_passphrase": o.get("key_passphrase") or
+                          (decrypt_secret(row["key_pass_enc"]) if row else ""),
+        "stored_fingerprint": row["host_key_fingerprint"] if row else "",
+    }
+    return cfg
+
+def friendly_ssh_error(exc):
+    name = type(exc).__name__
+    text = str(exc)
+    if name == "AuthenticationException" or "authentication" in text.lower():
+        return "SSH authentication failed — check the SSH user and password/key"
+    if isinstance(exc, (socket.timeout, TimeoutError)) or "timed out" in text.lower():
+        return "SSH connection timed out — check the host address and that SSH is reachable"
+    if isinstance(exc, ConnectionRefusedError) or "refused" in text.lower():
+        return "SSH connection refused — check the address/port and that sshd is running on the Mint host"
+    if name in ("NoValidConnectionsError", "SSHException") and "unable to connect" in text.lower():
+        return f"Could not connect over SSH: {text}"
+    if isinstance(exc, socket.gaierror):
+        return "Host address could not be resolved"
+    return f"SSH error: {text}" if text else f"SSH error ({name})"
+
+def ssh_connect(cfg):
+    """Return (client, host_key_fingerprint). Raises SSHError honestly."""
+    try:
+        import paramiko
+    except ImportError:
+        raise SSHError("paramiko is not available in this environment; "
+                       "SSH to the Mint host cannot run here")
+    if not cfg.get("address") or not cfg.get("ssh_user"):
+        raise SSHError("Host address and SSH user are required")
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    kwargs = {"hostname": cfg["address"], "port": int(cfg["port"] or 22),
+              "username": cfg["ssh_user"], "timeout": 10,
+              "banner_timeout": 10, "auth_timeout": 10,
+              "look_for_keys": False, "allow_agent": False}
+    if cfg.get("auth_method") == "key":
+        if not cfg.get("private_key"):
+            raise SSHError("No SSH private key saved for key authentication")
+        pkey, last_exc = None, None
+        for cls_name in ("Ed25519Key", "ECDSAKey", "RSAKey"):
+            cls = getattr(paramiko, cls_name, None)
+            if not cls:
+                continue
+            try:
+                pkey = cls.from_private_key(
+                    io.StringIO(cfg["private_key"]),
+                    password=cfg.get("key_passphrase") or None)
+                break
+            except Exception as exc:  # wrong type / bad passphrase: try next
+                last_exc = exc
+        if pkey is None:
+            raise SSHError("SSH private key could not be loaded "
+                           f"({type(last_exc).__name__ if last_exc else 'unknown'}); "
+                           "check the key and passphrase")
+        kwargs["pkey"] = pkey
+    else:
+        if not cfg.get("password"):
+            raise SSHError("No SSH password saved for password authentication")
+        kwargs["password"] = cfg["password"]
+    try:
+        client.connect(**kwargs)
+    except Exception as exc:
+        try:
+            client.close()
+        except Exception:
+            pass
+        raise SSHError(friendly_ssh_error(exc))
+    fingerprint = ""
+    try:
+        client.get_transport().set_keepalive(15)
+    except Exception:
+        pass
+    try:
+        key = client.get_transport().get_remote_server_key()
+        digest = base64.b64encode(
+            hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+        fingerprint = f"SHA256:{digest}"
+    except Exception:
+        pass
+    return client, fingerprint
+
+def ssh_exec(client, command, timeout=30):
+    """Run a command; return (exit_code, stdout, stderr)."""
+    try:
+        _stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+        stdout.channel.settimeout(timeout)
+        out = stdout.read().decode("utf-8", "replace")
+        err = stderr.read().decode("utf-8", "replace")
+        rc = stdout.channel.recv_exit_status()
+        return rc, out, err
+    except SSHError:
+        raise
+    except Exception as exc:
+        if isinstance(exc, (socket.timeout, TimeoutError)) or \
+                "timed out" in str(exc).lower():
+            words = " ".join(str(command).split()[:6])
+            raise SSHError(f"SSH command timed out after {timeout}s: {words}")
+        raise SSHError(friendly_ssh_error(exc))
+
+def sftp_read(client, path):
+    sftp = client.open_sftp()
+    try:
+        with sftp.open(path, "r") as fh:
+            return fh.read().decode("utf-8", "replace")
+    finally:
+        sftp.close()
+
+def sftp_write(client, path, text):
+    sftp = client.open_sftp()
+    try:
+        with sftp.open(path, "w") as fh:
+            fh.write(text)
+    finally:
+        sftp.close()
+
+def note_fingerprint(c, cfg, fingerprint):
+    """Record fingerprint if none stored; return True if it changed."""
+    stored = cfg.get("stored_fingerprint") or ""
+    if fingerprint and stored and fingerprint != stored:
+        return True
+    if fingerprint and not stored:
+        c.execute("UPDATE host_config SET host_key_fingerprint=? WHERE id=1",
+                  (fingerprint,))
+        c.commit()
+    return False
+
+def resolve_vmrun(client, cfg):
+    configured = (cfg.get("vmrun_path") or "").strip()
+    if configured:
+        rc, _o, _e = ssh_exec(client, f"test -x {shlex.quote(configured)}")
+        if rc == 0:
+            return configured
+        raise SSHError(f"Configured vmrun path is not executable on the host: {configured}")
+    rc, out, _e = ssh_exec(
+        client, "command -v vmrun || ls /usr/bin/vmrun 2>/dev/null || true")
+    path = out.strip().splitlines()[0].strip() if out.strip() else ""
+    if not path:
+        raise SSHError("vmrun not found on the Mint host — is VMware "
+                       "Workstation installed there?")
+    return path
+
+def require_host(c):
+    row = get_host(c)
+    if not row or not row["configured"]:
+        raise ApiError(400, "Host is not configured yet — save the host & SSH "
+                            "settings first")
+    return row, host_cfg(row)
+
+def check_vmx_path(cfg, vmx_path):
+    if not posixpath.isabs(vmx_path or ""):
+        raise ApiError(400, "VM path is not absolute")
+    if cfg.get("vm_folder") and not path_under(vmx_path, cfg["vm_folder"]):
+        raise ApiError(400, "VM path is outside the configured VM folder; "
+                            "check the host settings and refresh")
+
+def backup_vmx(client, vmx_path):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    backup = f"{vmx_path}.mosvm-backup-{stamp}"
+    rc, _o, err = ssh_exec(client, f"cp -a {shlex.quote(vmx_path)} "
+                                   f"{shlex.quote(backup)}")
+    if rc != 0:
+        raise SSHError(f"Could not back up .vmx on host: {err.strip()}")
+    return backup
+
+def refresh_snapshots(c, client, vmrun, vm, timeout=10):
+    rc, out, _e = ssh_exec(client, " ".join(shlex.quote(x) for x in
+                           [vmrun, "-T", "ws", "listSnapshots", vm["vmx_path"]]),
+                           timeout=timeout)
+    if rc == 0:
+        snaps = parse_snapshot_list(out)
+        c.execute("UPDATE vms SET snapshot_count=?,snapshots_json=? WHERE id=?",
+                  (len(snaps), json.dumps(snaps), vm["id"]))
+        c.commit()
+        return snaps
+    return _json_list(vm["snapshots_json"])
+
+def health_for(state, critical, missing):
+    if missing:
+        return "critical"
+    if state == "running":
+        return "ok"
+    if state in ("suspended", "paused"):
+        return "warning"
+    return "warning" if critical else "ok"
+
+# ------------------------------------------------------------ host refresh
+
+def collect_host_stats(client, vm_folder):
+    """One SSH round trip: loadavg/nproc, meminfo, df, uptime."""
+    folder_q = shlex.quote(vm_folder or "/")
+    rc, out, _e = ssh_exec(client, "; ".join([
+        "cat /proc/loadavg", "nproc", "head -5 /proc/meminfo",
+        f"df -kP {folder_q} | tail -1", "cat /proc/uptime"]), timeout=15)
+    stats = {"cpu_pct": 0.0, "mem_pct": 0.0, "mem_total_mb": 0,
+             "mem_used_mb": 0, "disk_pct": 0.0, "disk_total_gb": 0.0,
+             "disk_free_gb": 0.0, "uptime_s": 0}
+    if rc != 0:
+        return stats
+    lines = [l for l in out.splitlines() if l.strip()]
+    try:
+        load1 = float(lines[0].split()[0])
+        ncpu = max(1, int(lines[1].strip()))
+        stats["cpu_pct"] = round(min(100.0, load1 / ncpu * 100), 1)
+    except Exception:
+        pass
+    mem_total, mem_used = parse_meminfo("\n".join(lines[2:7]))
+    stats["mem_total_mb"], stats["mem_used_mb"] = mem_total, mem_used
+    if mem_total:
+        stats["mem_pct"] = round(mem_used / mem_total * 100, 1)
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 6 and parts[1].isdigit() and "%" in parts[4]:
+            stats["disk_total_gb"] = round(int(parts[1]) / 1048576, 1)
+            stats["disk_free_gb"] = round(int(parts[3]) / 1048576, 1)
+            stats["disk_pct"] = float(parts[4].rstrip("%"))
+        if len(parts) == 2:
+            try:
+                stats["uptime_s"] = int(float(parts[0]))
+            except ValueError:
+                pass
+    return stats
+
+def persist_host_stats(c, stats, vmrun=""):
+    c.execute(
+        "UPDATE host_config SET state='connected',last_seen=?,last_error='',"
+        "cpu_pct=?,mem_pct=?,mem_total_mb=?,mem_used_mb=?,disk_pct=?,"
+        "disk_total_gb=?,disk_free_gb=?,uptime_s=?,"
+        "vmrun_path=CASE WHEN vmrun_path='' AND ?<>'' THEN ? "
+        "ELSE vmrun_path END WHERE id=1",
+        (now_iso(), stats["cpu_pct"], stats["mem_pct"],
+         stats["mem_total_mb"], stats["mem_used_mb"], stats["disk_pct"],
+         stats["disk_total_gb"], stats["disk_free_gb"], stats["uptime_s"],
+         vmrun, vmrun))
+    c.commit()
+
+def refresh_host(c, user, ip=""):
+    row, cfg = require_host(c)
+    if not cfg["vm_folder"] or not posixpath.isabs(cfg["vm_folder"]):
+        raise ApiError(400, "VM folder must be an absolute path on the Mint host")
+    c.commit()
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        changed = note_fingerprint(c, cfg, fingerprint)
+        vmrun = resolve_vmrun(client, cfg)
+        folder_q = shlex.quote(cfg["vm_folder"])
+        # Host stats FIRST and persisted immediately, so the status strip
+        # is populated even if a later per-VM call is slow.
+        warnings = []
+        try:
+            stats = collect_host_stats(client, cfg["vm_folder"])
+            persist_host_stats(c, stats, vmrun)
+        except Exception as exc:
+            stats = None
+            warnings.append(f"host stats failed ({exc})")
+        rc, out, err = ssh_exec(
+            client, f"find {folder_q} -maxdepth 4 -type f -iname '*.vmx' -print",
+            timeout=60)
+        if rc != 0:
+            raise SSHError(f"Could not list VMs in {cfg['vm_folder']}: "
+                           f"{err.strip() or 'find failed'}")
+        vmx_paths = sorted(p.strip() for p in out.splitlines() if p.strip())[:500]
+        rc, out, _e = ssh_exec(client, " ".join(shlex.quote(x) for x in
+                                                [vmrun, "-T", "ws", "list"]))
+        running = set(parse_vmrun_list(out)) if rc == 0 else set()
+        # .vmdk sizes + .vmss (suspended) markers, one find each.
+        vmdk_sizes = {}
+        rc, out, _e = ssh_exec(
+            client, f"find {folder_q} -maxdepth 4 -type f -iname '*.vmdk' "
+                    f"-printf '%s\\t%p\\n'", timeout=60)
+        if rc == 0:
+            for line in out.splitlines():
+                size, _, path = line.partition("\t")
+                if size.isdigit() and path:
+                    vmdk_sizes[path.strip()] = int(size)
+        suspended_dirs = set()
+        rc, out, _e = ssh_exec(
+            client, f"find {folder_q} -maxdepth 4 -type f -iname '*.vmss' -print",
+            timeout=60)
+        if rc == 0:
+            suspended_dirs = {posixpath.dirname(p.strip())
+                              for p in out.splitlines() if p.strip()}
+        # Workstation folder tree (best-effort; missing file is fine).
+        inventory = {}
+        for inv_path in (".vmware/inventory.vmls",
+                         f"/home/{cfg['ssh_user']}/.vmware/inventory.vmls"):
+            try:
+                inventory = parse_inventory_vmls(sftp_read(client, inv_path))
+                break
+            except Exception:
+                continue
+        existing = {r["vmx_path"]: r for r in
+                    c.execute("SELECT * FROM vms").fetchall()}
+        seen = set()
+        imported = []  # (id, vmx_path, name, state) for phase 2
+        # Phase 1: import/update EVERY discovered VM and commit. No slow
+        # per-VM vmrun calls here, so one hung guest/snapshot query can
+        # never abort discovery or leave VMs missing.
+        for vmx_path in vmx_paths:
+            seen.add(vmx_path)
+            old = existing.get(vmx_path)
+            try:
+                kv = parse_vmx(sftp_read(client, vmx_path))
+            except Exception as exc:
+                kv = {}
+                warnings.append(f"{posixpath.basename(vmx_path)}: "
+                                f"could not read .vmx ({exc})")
+            name = kv.get("displayname") or \
+                posixpath.basename(vmx_path)[:-4]
+            vm_dir = posixpath.dirname(vmx_path)
+            if vmx_path in running:
+                state = "paused" if old and old["state"] == "paused" else "running"
+            elif vm_dir in suspended_dirs:
+                state = "suspended"
+            else:
+                state = "stopped"
+            # Guest IP is phase-2 enrichment; keep last known values for now.
+            if state in ("running", "paused"):
+                ip_addr = old["ip"] if old else ""
+                ip_state = (old["ip_state"] if old and old["ip"]
+                            else "Checking guest IP…")
+            elif state == "suspended":
+                ip_addr, ip_state = "", "Suspended"
+            else:
+                ip_addr, ip_state = "", "Not running"
+            # Disk: referenced .vmdk descriptors + their extent files.
+            disk_bytes = 0
+            for k, v in kv.items():
+                if k.endswith(".filename") and v.lower().endswith(".vmdk"):
+                    ref = v if posixpath.isabs(v) else posixpath.join(vm_dir, v)
+                    stem = ref[:-5]
+                    disk_bytes += sum(sz for p, sz in vmdk_sizes.items()
+                                      if p == ref or p.startswith(stem + "-"))
+            network = kv.get("ethernet0.connectiontype", "")
+            if network == "custom" and kv.get("ethernet0.vnet"):
+                network = f"custom ({kv['ethernet0.vnet']})"
+            vnc_enabled = kv.get("remotedisplay.vnc.enabled", "").lower() == "true"
+            try:
+                vnc_port = int(kv.get("remotedisplay.vnc.port") or 0) or None
+            except ValueError:
+                vnc_port = None
+            vnc_pw = kv.get("remotedisplay.vnc.password", "")
+            derived_folder = derive_vm_folder(vmx_path, cfg["vm_folder"],
+                                              inventory)
+            fields = {
+                "name": name, "guest_os": kv.get("guestos", ""),
+                "state": state, "ip": ip_addr, "ip_state": ip_state,
+                "vcpus": int(kv.get("numvcpus") or 0) if str(kv.get("numvcpus", "")).isdigit() else 0,
+                "ram_mb": int(kv.get("memsize") or 0) if str(kv.get("memsize", "")).isdigit() else 0,
+                "disk_gb": round(disk_bytes / 1073741824, 1),
+                "network": network,
+                "firmware": "efi" if kv.get("firmware", "").lower() == "efi" else "bios",
+                "vnc_enabled": 1 if vnc_enabled else 0, "vnc_port": vnc_port,
+                "last_seen": now_iso(), "missing": 0,
+            }
+            if old:
+                # Backfill folder only when unset/Unfiled; never clobber
+                # a folder Mo edited himself.
+                if not (old["folder"] or "").strip() or \
+                        old["folder"].strip().lower() == "unfiled":
+                    fields["folder"] = derived_folder
+                fields["health"] = health_for(state, old["critical"], False)
+                sets = ",".join(f"{k}=?" for k in fields)
+                c.execute(f"UPDATE vms SET {sets} WHERE id=?",
+                          (*fields.values(), old["id"]))
+                if vnc_pw:
+                    c.execute("UPDATE vms SET vnc_password_enc=? WHERE id=?",
+                              (encrypt_secret(vnc_pw), old["id"]))
+                vm_row = c.execute("SELECT * FROM vms WHERE id=?",
+                                   (old["id"],)).fetchone()
+            else:
+                fields["health"] = health_for(state, 0, False)
+                cur = c.execute(
+                    "INSERT INTO vms(vmx_path,name,guest_os,state,ip,ip_state,"
+                    "vcpus,ram_mb,disk_gb,network,firmware,folder,health,"
+                    "vnc_enabled,vnc_port,vnc_password_enc,last_seen,missing) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                    (vmx_path, fields["name"], fields["guest_os"], state,
+                     ip_addr, ip_state, fields["vcpus"], fields["ram_mb"],
+                     fields["disk_gb"], network, fields["firmware"],
+                     derived_folder, fields["health"], fields["vnc_enabled"],
+                     vnc_port, encrypt_secret(vnc_pw) if vnc_pw else "",
+                     fields["last_seen"]))
+                vm_row = c.execute("SELECT * FROM vms WHERE id=?",
+                                   (cur.lastrowid,)).fetchone()
+            imported.append((vm_row["id"], vmx_path, name, state))
+        c.commit()
+        for path, old in existing.items():
+            if path not in seen and not old["missing"]:
+                c.execute("UPDATE vms SET missing=1,state=?,health='critical' "
+                          "WHERE id=?",
+                          ("stopped" if old["state"] in ("running", "paused")
+                           else old["state"], old["id"]))
+        c.commit()
+        # Phase 2: best-effort enrichment, isolated per VM. A timeout or
+        # error here is a warning only — it never aborts the refresh and
+        # never marks the host disconnected.
+        for vm_id, vmx_path, name, state in imported:
+            if state in ("running", "paused"):
+                try:
+                    rc2, out2, _e2 = ssh_exec(
+                        client, " ".join(shlex.quote(x) for x in
+                                         [vmrun, "-T", "ws",
+                                          "getGuestIPAddress", vmx_path]),
+                        timeout=8)
+                    candidate = out2.strip().splitlines()[0].strip() \
+                        if out2.strip() else ""
+                    try:
+                        ipaddress.ip_address(candidate)
+                        c.execute("UPDATE vms SET ip=?,ip_state=? WHERE id=?",
+                                  (candidate, "VMware Tools", vm_id))
+                    except ValueError:
+                        c.execute("UPDATE vms SET ip='',ip_state=? WHERE id=?",
+                                  ("Tools not running / no IP", vm_id))
+                except Exception as exc:
+                    warnings.append(f"{name}: guest IP check failed ({exc})")
+                    c.execute("UPDATE vms SET ip_state=? WHERE id=?",
+                              ("Guest IP check timed out", vm_id))
+                c.commit()
+            try:
+                vm_row = c.execute("SELECT * FROM vms WHERE id=?",
+                                   (vm_id,)).fetchone()
+                refresh_snapshots(c, client, vmrun, vm_row, timeout=10)
+            except Exception as exc:
+                warnings.append(f"{name}: snapshot check failed ({exc})")
+        if stats is not None:
+            persist_host_stats(c, stats, vmrun)
+        running_count = sum(1 for _i, _p, _n, s in imported
+                            if s in ("running", "paused"))
+        warn_text = (f" ({len(warnings)} enrichment warning(s))"
+                     if warnings else "")
+        audit(c, user["username"], "host.refresh", cfg["address"],
+              f"{len(seen)} VM(s) found, {running_count} running{warn_text}"
+              + (": " + "; ".join(warnings[:5]) if warnings else ""), ip)
+        c.commit()
+        result = {"ok": True,
+                  "message": f"Refreshed: {len(seen)} VM(s) found, "
+                             f"{running_count} running{warn_text}",
+                  "found": len(seen), "running": running_count,
+                  "warnings": warnings,
+                  "counts": counts(c), "host_key_changed": changed}
+        if changed:
+            result["message"] += (" — WARNING: SSH host key fingerprint has "
+                                  "changed; verify before trusting this host")
+        return result
+    except SSHError as exc:
+        c.execute("UPDATE host_config SET state='disconnected',last_error=? "
+                  "WHERE id=1", (str(exc)[:500],))
+        audit(c, user["username"], "host.refresh", cfg["address"],
+              f"failed: {exc}", ip)
+        c.commit()
+        raise ApiError(502, str(exc))
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+# --------------------------------------------------------- VM power actions
+def execute_vm_action(c, user, vm, action, ip=""):
+    """Run a power action via vmrun. Returns result dict; raises ApiError."""
+    row, cfg = require_host(c)
+    check_vmx_path(cfg, vm["vmx_path"])
+    task_id = create_task(c, "power", vm, action, user["username"],
+                          f"{action} {vm['name']}")
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        changed = note_fingerprint(c, cfg, fingerprint)
+        vmrun = resolve_vmrun(client, cfg)
+        cmd = vmrun_command(action, vm["vmx_path"], vmrun)
+        rc, out, err = ssh_exec(client, cmd, timeout=120)
+        if rc != 0:
+            msg = (err or out).strip() or f"vmrun {action} failed (exit {rc})"
+            raise SSHError(msg[:500])
+        optimistic = {"start": "running", "shutdown": "stopped",
+                      "restart": "running", "suspend": "suspended",
+                      "pause": "paused", "unpause": "running",
+                      "hard_off": "stopped"}[action]
+        state = optimistic
+        rc2, out2, _e2 = ssh_exec(client, " ".join(
+            shlex.quote(x) for x in [vmrun, "-T", "ws", "list"]))
+        if rc2 == 0:
+            running = set(parse_vmrun_list(out2))
+            if vm["vmx_path"] in running and state not in ("paused",):
+                state = "running"
+            elif vm["vmx_path"] not in running and state == "running":
+                state = "stopped"
+        c.execute("UPDATE vms SET state=?,health=?,last_seen=? WHERE id=?",
+                  (state, health_for(state, vm["critical"], vm["missing"]),
+                   now_iso(), vm["id"]))
+        message = f"{vm['name']}: {action} completed"
+        if changed:
+            message += " (warning: SSH host key fingerprint changed)"
+        finish_task(c, task_id, True, message, out)
+        audit(c, user["username"], f"vm.{action}", vm["name"],
+              f"state now {state}", ip)
+        c.commit()
+        fresh = c.execute("SELECT * FROM vms WHERE id=?", (vm["id"],)).fetchone()
+        return {"ok": True, "task_id": task_id, "message": message,
+                "vm": public_vm(c, user, fresh)}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], f"vm.{action}", vm["name"],
+              f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(502, msg, task_id=task_id)
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def execute_snapshot_op(c, user, vm, op, snap_name, ip=""):
+    """op: create|revert|delete. Returns result dict; raises ApiError."""
+    if not valid_snapshot_name(snap_name or ""):
+        raise ApiError(400, "Invalid snapshot name")
+    row, cfg = require_host(c)
+    check_vmx_path(cfg, vm["vmx_path"])
+    vmrun_op = {"create": "snapshot", "revert": "revertToSnapshot",
+                "delete": "deleteSnapshot"}[op]
+    task_id = create_task(c, "snapshot", vm, op, user["username"],
+                          f"{op} snapshot {snap_name} on {vm['name']}")
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint)
+        vmrun = resolve_vmrun(client, cfg)
+        cmd = " ".join(shlex.quote(x) for x in
+                       [vmrun, "-T", "ws", vmrun_op, vm["vmx_path"], snap_name])
+        rc, out, err = ssh_exec(client, cmd, timeout=180)
+        if rc != 0:
+            raise SSHError((err or out).strip()[:500] or
+                           f"vmrun {vmrun_op} failed (exit {rc})")
+        snaps = refresh_snapshots(c, client, vmrun, vm)
+        if op == "revert":
+            c.execute("UPDATE vms SET state='stopped' WHERE id=?", (vm["id"],))
+            c.commit()
+        message = f"Snapshot '{snap_name}' {op} completed on {vm['name']}"
+        finish_task(c, task_id, True, message, out)
+        audit(c, user["username"], f"snapshot.{op}", vm["name"],
+              f"snapshot '{snap_name}'", ip)
+        c.commit()
+        fresh = c.execute("SELECT * FROM vms WHERE id=?", (vm["id"],)).fetchone()
+        return {"ok": True, "task_id": task_id, "message": message,
+                "snapshots": snaps, "vm": public_vm(c, user, fresh)}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], f"snapshot.{op}", vm["name"],
+              f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(502, msg, task_id=task_id)
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def execute_delete_vm(c, user, vm, ip=""):
+    row, cfg = require_host(c)
+    check_vmx_path(cfg, vm["vmx_path"])
+    task_id = create_task(c, "delete", vm, "delete", user["username"],
+                          f"delete {vm['name']}")
+    client = None
+    try:
+        if vm["state"] in ("running", "paused"):
+            raise SSHError(f"{vm['name']} is {vm['state']}; stop it before deleting")
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint)
+        vmrun = resolve_vmrun(client, cfg)
+        cmd = " ".join(shlex.quote(x) for x in
+                       [vmrun, "-T", "ws", "deleteVM", vm["vmx_path"]])
+        rc, out, err = ssh_exec(client, cmd, timeout=300)
+        if rc != 0:
+            rc2, _o, _e = ssh_exec(client, f"test -e {shlex.quote(vm['vmx_path'])}")
+            if rc2 == 0:
+                raise SSHError((err or out).strip()[:500] or
+                               f"vmrun deleteVM failed (exit {rc})")
+            # Files already gone: treat as deleted.
+        c.execute("DELETE FROM vm_permissions WHERE vm_id=?", (vm["id"],))
+        c.execute("DELETE FROM vms WHERE id=?", (vm["id"],))
+        message = f"{vm['name']} deleted"
+        finish_task(c, task_id, True, message, out)
+        audit(c, user["username"], "vm.delete", vm["name"],
+              f"deleted {vm['vmx_path']}", ip)
+        c.commit()
+        return {"ok": True, "task_id": task_id, "message": message}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], "vm.delete", vm["name"],
+              f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(502, msg, task_id=task_id)
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def allocate_vnc_port(c):
+    row = c.execute("SELECT MAX(vnc_port) FROM vms").fetchone()
+    return max(5901, (row[0] or 5900) + 1)
+
+def execute_clone(c, user, source, name, mode="full", snapshot=None,
+                  folder=None, tags=None, ip=""):
+    if not valid_vm_name(name or ""):
+        raise ApiError(400, "Invalid VM name")
+    if mode not in ("full", "linked"):
+        raise ApiError(400, "Clone mode must be full or linked")
+    if snapshot and not valid_snapshot_name(snapshot):
+        raise ApiError(400, "Invalid snapshot name")
+    row, cfg = require_host(c)
+    check_vmx_path(cfg, source["vmx_path"])
+    dest_dir = posixpath.join(cfg["vm_folder"], name)
+    dest_vmx = posixpath.join(dest_dir, name + ".vmx")
+    if c.execute("SELECT id FROM vms WHERE vmx_path=?", (dest_vmx,)).fetchone():
+        raise ApiError(409, f"A VM already exists at {dest_vmx}")
+    task_id = create_task(c, "clone", source, "clone", user["username"],
+                          f"clone {source['name']} -> {name} ({mode})")
+    client = None
+    try:
+        client, fingerprint = ssh_connect(cfg)
+        note_fingerprint(c, cfg, fingerprint)
+        vmrun = resolve_vmrun(client, cfg)
+        rc, _o, _e = ssh_exec(client, f"test -e {shlex.quote(dest_dir)}")
+        if rc == 0:
+            raise SSHError(f"Destination already exists on host: {dest_dir}")
+        ssh_exec(client, f"mkdir -p {shlex.quote(dest_dir)}")
+        parts = [vmrun, "-T", "ws", "clone", source["vmx_path"], dest_vmx, mode]
+        if snapshot:
+            parts.append(f"-snapshot={snapshot}")
+        rc, out, err = ssh_exec(client, " ".join(shlex.quote(x) for x in parts),
+                                timeout=900)
+        if rc != 0:
+            raise SSHError((err or out).strip()[:500] or
+                           f"vmrun clone failed (exit {rc})")
+        cur = c.execute(
+            "INSERT INTO vms(vmx_path,name,guest_os,state,vcpus,ram_mb,disk_gb,"
+            "network,firmware,folder,tags,owner,health,last_seen) "
+            "VALUES(?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?)",
+            (dest_vmx, name, source["guest_os"], source["vcpus"],
+             source["ram_mb"], source["disk_gb"], source["network"],
+             source["firmware"],
+             folder if folder is not None else source["folder"],
+             json.dumps(tags) if tags is not None else source["tags"],
+             source["owner"], "ok", now_iso()))
+        c.commit()
+        fresh = c.execute("SELECT * FROM vms WHERE id=?",
+                          (cur.lastrowid,)).fetchone()
+        refresh_snapshots(c, client, vmrun, fresh)
+        message = f"Cloned {source['name']} to {name} ({mode})"
+        finish_task(c, task_id, True, message, out)
+        audit(c, user["username"], "vm.clone", name,
+              f"cloned from {source['name']} ({mode})", ip)
+        c.commit()
+        fresh = c.execute("SELECT * FROM vms WHERE id=?",
+                          (cur.lastrowid,)).fetchone()
+        return {"ok": True, "task_id": task_id, "message": message,
+                "vm": public_vm(c, user, fresh)}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], "vm.clone", name, f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(502, msg, task_id=task_id)
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+# ------------------------------------------------------- console (VNC/WS)
+# Browser console: MosVM session + one-time token -> WebSocket -> paramiko
+# direct-tcpip tunnel to 127.0.0.1:<vnc_port> on the Mint host. RFB
+# security handshake (incl. VNC password auth) is done server-side, so the
+# VNC password never reaches the browser; after a {"type":"ready"} text
+# frame the socket carries raw RFB from ClientInit/ServerInit onwards.
+_console_tokens = {}
+_console_tokens_lock = threading.Lock()
+
+def issue_console_token(user_id, vm_id):
+    token = secrets.token_urlsafe(32)
+    with _console_tokens_lock:
+        now = time.time()
+        for k in [k for k, v in _console_tokens.items() if v[2] < now]:
+            del _console_tokens[k]
+        _console_tokens[token] = (user_id, vm_id, now + 60)
+    return token
+
+def consume_console_token(token, user_id, vm_id):
+    with _console_tokens_lock:
+        entry = _console_tokens.pop(token or "", None)
+    return bool(entry and entry[0] == user_id and entry[1] == vm_id
+                and entry[2] >= time.time())
+
+def ws_accept_key(key):
+    digest = hashlib.sha1(
+        (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+    return base64.b64encode(digest).decode()
+
+def ws_encode_frame(payload, opcode=2):
+    if isinstance(payload, str):
+        payload = payload.encode()
+    header = bytearray([0x80 | opcode])
+    n = len(payload)
+    if n < 126:
+        header.append(n)
+    elif n < 65536:
+        header.append(126); header += struct.pack(">H", n)
+    else:
+        header.append(127); header += struct.pack(">Q", n)
+    return bytes(header) + payload
+
+class WSFrameDecoder:
+    """Incremental RFC6455 decoder for masked client frames."""
+    def __init__(self):
+        self.buf = bytearray()
+        self.fragments = bytearray()
+        self.fragment_opcode = None
+    def feed(self, data):
+        """Return [(opcode, payload)] complete messages/control frames."""
+        self.buf += data
+        out = []
+        while True:
+            if len(self.buf) < 2:
+                break
+            b0, b1 = self.buf[0], self.buf[1]
+            fin, opcode = bool(b0 & 0x80), b0 & 0x0F
+            masked, length = bool(b1 & 0x80), b1 & 0x7F
+            offset = 2
+            if length == 126:
+                if len(self.buf) < offset + 2: break
+                length = struct.unpack(">H", self.buf[offset:offset+2])[0]
+                offset += 2
+            elif length == 127:
+                if len(self.buf) < offset + 8: break
+                length = struct.unpack(">Q", self.buf[offset:offset+8])[0]
+                offset += 8
+            if length > 4 * 1024 * 1024:
+                raise SSHError("WebSocket frame too large")
+            mask = b""
+            if masked:
+                if len(self.buf) < offset + 4: break
+                mask = bytes(self.buf[offset:offset+4]); offset += 4
+            if len(self.buf) < offset + length:
+                break
+            payload = bytes(self.buf[offset:offset+length])
+            del self.buf[:offset+length]
+            if masked:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if opcode == 0:  # continuation
+                self.fragments += payload
+                if fin:
+                    out.append((self.fragment_opcode or 2,
+                                bytes(self.fragments)))
+                    self.fragments = bytearray(); self.fragment_opcode = None
+            elif opcode in (1, 2) and not fin:
+                self.fragment_opcode = opcode
+                self.fragments = bytearray(payload)
+            else:
+                out.append((opcode, payload))
+        return out
+
+def _recv_exact(sock, n):
+    data = bytearray()
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise SSHError("VNC server closed the connection during handshake")
+        data += chunk
+    return bytes(data)
+
+def vnc_auth_response(password, challenge):
+    """RFB VNC-auth: DES encrypt challenge, bit-reversed password key."""
+    key = bytearray(8)
+    for i, ch in enumerate((password or "").encode()[:8]):
+        key[i] = int("{:08b}".format(ch)[::-1], 2)
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, modes
+        try:
+            from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+        except ImportError:
+            from cryptography.hazmat.primitives.ciphers.algorithms import TripleDES
+        enc = Cipher(TripleDES(bytes(key)), modes.ECB()).encryptor()
+        return enc.update(challenge) + enc.finalize()
+    except ImportError:
+        return b"".join(_des_encrypt_block(bytes(key), challenge[i:i+8])
+                        for i in (0, 8))
+
+_DES_IP = (58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,62,54,46,38,30,22,
+           14,6,64,56,48,40,32,24,16,8,57,49,41,33,25,17,9,1,59,51,43,35,27,
+           19,11,3,61,53,45,37,29,21,13,5,63,55,47,39,31,23,15,7)
+_DES_FP = (40,8,48,16,56,24,64,32,39,7,47,15,55,23,63,31,38,6,46,14,54,22,
+           62,30,37,5,45,13,53,21,61,29,36,4,44,12,52,20,60,28,35,3,43,11,
+           51,19,59,27,34,2,42,10,50,18,58,26,33,1,41,9,49,17,57,25)
+_DES_E = (32,1,2,3,4,5,4,5,6,7,8,9,8,9,10,11,12,13,12,13,14,15,16,17,16,
+          17,18,19,20,21,20,21,22,23,24,25,24,25,26,27,28,29,28,29,30,31,
+          32,1)
+_DES_P = (16,7,20,21,29,12,28,17,1,15,23,26,5,18,31,10,2,8,24,14,32,27,3,
+          9,19,13,30,6,22,11,4,25)
+_DES_PC1 = (57,49,41,33,25,17,9,1,58,50,42,34,26,18,10,2,59,51,43,35,27,19,
+            11,3,60,52,44,36,63,55,47,39,31,23,15,7,62,54,46,38,30,22,14,6,
+            61,53,45,37,29,21,13,5,28,20,12,4)
+_DES_PC2 = (14,17,11,24,1,5,3,28,15,6,21,10,23,19,12,4,26,8,16,7,27,20,13,
+            2,41,52,31,37,47,55,30,40,51,45,33,48,44,49,39,56,34,53,46,42,
+            50,36,29,32)
+_DES_SHIFTS = (1,1,2,2,2,2,2,2,1,2,2,2,2,2,2,1)
+_DES_SBOX = (
+    (14,4,13,1,2,15,11,8,3,10,6,12,5,9,0,7,0,15,7,4,14,2,13,1,10,6,12,11,
+     9,5,3,8,4,1,14,8,13,6,2,11,15,12,9,7,3,10,5,0,15,12,8,2,4,9,1,7,5,11,
+     3,14,10,0,6,13),
+    (15,1,8,14,6,11,3,4,9,7,2,13,12,0,5,10,3,13,4,7,15,2,8,14,12,0,1,10,
+     6,9,11,5,0,14,7,11,10,4,13,1,5,8,12,6,9,3,2,15,13,8,10,1,3,15,4,2,11,
+     6,7,12,0,5,14,9),
+    (10,0,9,14,6,3,15,5,1,13,12,7,11,4,2,8,13,7,0,9,3,4,6,10,2,8,5,14,12,
+     11,15,1,13,6,4,9,8,15,3,0,11,1,2,12,5,10,14,7,1,10,13,0,6,9,8,7,4,15,
+     14,3,11,5,2,12),
+    (7,13,14,3,0,6,9,10,1,2,8,5,11,12,4,15,13,8,11,5,6,15,0,3,4,7,2,12,1,
+     10,14,9,10,6,9,0,12,11,7,13,15,1,3,14,5,2,8,4,3,15,0,6,10,1,13,8,9,4,
+     5,11,12,7,2,14),
+    (2,12,4,1,7,10,11,6,8,5,3,15,13,0,14,9,14,11,2,12,4,7,13,1,5,0,15,10,
+     3,9,8,6,4,2,1,11,10,13,7,8,15,9,12,5,6,3,0,14,11,8,12,7,1,14,2,13,6,
+     15,0,9,10,4,5,3),
+    (12,1,10,15,9,2,6,8,0,13,3,4,14,7,5,11,10,15,4,2,7,12,9,5,6,1,13,14,
+     0,11,3,8,9,14,15,5,2,8,12,3,7,0,4,10,1,13,11,6,4,3,2,12,9,5,15,10,11,
+     14,1,7,6,0,8,13),
+    (4,11,2,14,15,0,8,13,3,12,9,7,5,10,6,1,13,0,11,7,4,9,1,10,14,3,5,12,
+     2,15,8,6,1,4,11,13,12,3,7,14,10,15,6,8,0,5,9,2,6,11,13,8,1,4,10,7,9,
+     5,0,15,14,2,3,12),
+    (13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7,1,15,13,8,10,3,7,4,12,5,6,11,
+     0,14,9,2,7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8,2,1,14,7,4,10,8,13,15,
+     12,9,0,3,5,6,11),
+)
+
+def _des_permute(value, table, in_bits):
+    out = 0
+    for pos in table:
+        out = (out << 1) | ((value >> (in_bits - pos)) & 1)
+    return out
+
+def _des_encrypt_block(key, block):
+    """Single DES block encryption (fallback when cryptography absent)."""
+    k = _des_permute(int.from_bytes(key, "big"), _DES_PC1, 64)
+    c, d = k >> 28, k & 0x0FFFFFFF
+    subkeys = []
+    for shift in _DES_SHIFTS:
+        c = ((c << shift) | (c >> (28 - shift))) & 0x0FFFFFFF
+        d = ((d << shift) | (d >> (28 - shift))) & 0x0FFFFFFF
+        subkeys.append(_des_permute((c << 28) | d, _DES_PC2, 56))
+    data = _des_permute(int.from_bytes(block, "big"), _DES_IP, 64)
+    left, right = data >> 32, data & 0xFFFFFFFF
+    for subkey in subkeys:
+        expanded = _des_permute(right, _DES_E, 32) ^ subkey
+        s_out = 0
+        for i in range(8):
+            chunk = (expanded >> (42 - 6 * i)) & 0x3F
+            row = ((chunk & 0x20) >> 4) | (chunk & 1)
+            col = (chunk >> 1) & 0x0F
+            s_out = (s_out << 4) | _DES_SBOX[i][row * 16 + col]
+        left, right = right, left ^ _des_permute(s_out, _DES_P, 32)
+    return _des_permute((right << 32) | left, _DES_FP, 64).to_bytes(8, "big")
+
+def rfb_server_handshake(sock, password):
+    """Do RFB version+security handshake server-side. Returns banner."""
+    banner = _recv_exact(sock, 12)
+    if not banner.startswith(b"RFB "):
+        raise SSHError("Console endpoint did not speak RFB — is VNC enabled "
+                       "and the VM powered on?")
+    sock.sendall(b"RFB 003.008\n")
+    count = _recv_exact(sock, 1)[0]
+    if count == 0:
+        reason_len = struct.unpack(">I", _recv_exact(sock, 4))[0]
+        reason = _recv_exact(sock, min(reason_len, 512)).decode("utf-8", "replace")
+        raise SSHError(f"VNC server refused connection: {reason}")
+    types = _recv_exact(sock, count)
+    if 2 in types:  # VNC authentication
+        if not password:
+            raise SSHError("VM console needs a VNC password — set one in "
+                           "console settings and restart the VM")
+        sock.sendall(bytes([2]))
+        challenge = _recv_exact(sock, 16)
+        sock.sendall(vnc_auth_response(password, challenge))
+        security = "vnc-auth"
+    elif 1 in types:  # None
+        sock.sendall(bytes([1]))
+        security = "none"
+    else:
+        raise SSHError(f"Unsupported VNC security types: {list(types)}")
+    result = struct.unpack(">I", _recv_exact(sock, 4))[0]
+    if result != 0:
+        # RFB 3.8 sends a reason string on failure.
+        try:
+            reason_len = struct.unpack(">I", _recv_exact(sock, 4))[0]
+            reason = _recv_exact(sock, min(reason_len, 512)).decode(
+                "utf-8", "replace")
+        except Exception:
+            reason = "authentication failed"
+        raise SSHError(f"VNC authentication failed: {reason}")
+    return banner.decode("ascii", "replace").strip(), security
+
+# -------------------------------------------------------------------- HTTP
+def static_file(name):
+    for base in (APP_DIR, Path("/app")):
+        p = base / name
+        if p.is_file():
+            return p.read_bytes()
+    return None
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MosVM/" + VERSION
+
+    def log_message(self, fmt, *args):
+        pass  # never log requests (may carry secrets in bodies)
+
+    # -- plumbing
+    def send_bytes(self, code, data, ctype="application/json", headers=None):
+        if isinstance(data, str):
+            data = data.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_json(self, code, obj, headers=None):
+        self.send_bytes(code, json.dumps(obj), "application/json", headers)
+
+    def error(self, status, message, extra=None):
+        body = {"error": message, "ok": False, "message": message}
+        body.update(extra or {})
+        self.send_json(status, body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 5_000_000:
+            raise ApiError(413, "request too large")
+        raw = self.rfile.read(length) if length else b""
+        try:
+            data = json.loads(raw.decode("utf-8", "replace") or "{}")
+            return data if isinstance(data, dict) else {}
+        except ValueError:
+            raise ApiError(400, "request body must be JSON")
+
+    def client_ip(self):
+        return self.client_address[0] if self.client_address else ""
+
+    def current_user(self, c):
+        jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        morsel = jar.get("mosvm_session")
+        if not morsel:
+            return None
+        token_hash = hashlib.sha256(morsel.value.encode()).hexdigest()
+        row = c.execute(
+            "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id "
+            "WHERE s.token_hash=? AND s.expires_at>? AND u.active=1",
+            (token_hash, now_ts())).fetchone()
+        return dict(row) if row else None
+
+    def start_session(self, c, user_id):
+        token = secrets.token_urlsafe(32)
+        try:
+            hours = int(get_setting(c, "session_hours", "12"))
+        except ValueError:
+            hours = 12
+        hours = max(1, min(168, hours))
+        c.execute("INSERT INTO sessions(token_hash,user_id,expires_at,created_at) "
+                  "VALUES(?,?,?,?)",
+                  (hashlib.sha256(token.encode()).hexdigest(), user_id,
+                   now_ts() + hours * 3600, now_ts()))
+        secure = "; Secure" if isinstance(self.connection, ssl.SSLSocket) else ""
+        return {"Set-Cookie": f"mosvm_session={token}; Path=/; HttpOnly; "
+                              f"SameSite=Lax; Max-Age={hours*3600}{secure}"}
+
+    def require_user(self, c):
+        user = self.current_user(c)
+        if not user:
+            raise ApiError(401, "Sign in required")
+        return user
+
+    def require_perm(self, c, perm):
+        user = self.require_user(c)
+        if perm and perm not in role_permissions(user["role"]):
+            raise ApiError(403, f"Permission required: {perm}")
+        return user
+
+    def console_ws(self, vm_id, params):
+        """Authenticated WebSocket <-> SSH-tunnelled VNC bridge."""
+        origin = self.headers.get("Origin", "")
+        if origin:
+            origin_host = urlparse(origin).netloc
+            if origin_host and origin_host != self.headers.get("Host", ""):
+                return self.error(403, "Origin check failed")
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if not key or "websocket" not in \
+                self.headers.get("Upgrade", "").lower():
+            return self.error(400, "WebSocket upgrade required")
+        with connect() as c:
+            user = self.current_user(c)
+            if not user:
+                return self.error(401, "Sign in required")
+            if "vms.operate" not in role_permissions(user["role"]) or \
+                    not vm_perms(c, user, vm_id)["operate"]:
+                return self.error(403, "Operate permission required for console")
+            if not consume_console_token(params.get("token", ""),
+                                         user["id"], vm_id):
+                return self.error(403, "Console token invalid or expired — "
+                                       "click Connect again")
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (vm_id,)).fetchone()
+            if not vm:
+                return self.error(404, "VM not found")
+            if not vm["vnc_enabled"] or not vm["vnc_port"]:
+                return self.error(409, "VNC console is not enabled for this VM")
+            if vm["state"] not in ("running", "paused"):
+                return self.error(409, "VM is not running — start it first; "
+                                       "VNC takes effect at power-on")
+            _row, cfg = require_host(c)
+            vm_name, port = vm["name"], int(vm["vnc_port"])
+            password = decrypt_secret(vm["vnc_password_enc"]) \
+                if vm["vnc_password_enc"] else ""
+            username = user["username"]
+        client = channel = None
+        try:
+            client, _fp = ssh_connect(cfg)
+            transport = client.get_transport()
+            # Tunnel only to loopback VNC on the configured Mint host.
+            channel = transport.open_channel(
+                "direct-tcpip", ("127.0.0.1", port), ("127.0.0.1", 0),
+                timeout=10)
+            channel.settimeout(10)
+            banner, security = rfb_server_handshake(channel, password)
+        except Exception as exc:
+            for obj in (channel, client):
+                try:
+                    if obj: obj.close()
+                except Exception:
+                    pass
+            msg = str(exc) if isinstance(exc, SSHError) else \
+                f"Could not open console tunnel: {exc}"
+            if "refused" in msg.lower() or "closed" in msg.lower():
+                msg += (" — if VNC was just enabled, restart the VM so it "
+                        "takes effect")
+            return self.error(502, msg)
+        # Upgrade only after tunnel + RFB auth succeeded.
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", ws_accept_key(key))
+        self.end_headers()
+        self.close_connection = True
+        sock = self.connection
+        sock.settimeout(None)
+        channel.settimeout(None)
+        decoder = WSFrameDecoder()
+        try:
+            with connect() as c:
+                audit(c, username, "vm.console.connect", vm_name,
+                      f"RFB {banner}, security {security}, "
+                      f"loopback port {port}", self.client_ip())
+                c.commit()
+            sock.sendall(ws_encode_frame(json.dumps(
+                {"type": "ready", "banner": banner, "security": security}),
+                opcode=1))
+            while True:
+                readable, _, _ = select.select([sock, channel], [], [], 30)
+                if not readable:
+                    sock.sendall(ws_encode_frame(b"", opcode=9))
+                    continue
+                if channel in readable:
+                    data = channel.recv(65536)
+                    if not data:
+                        break
+                    sock.sendall(ws_encode_frame(data, opcode=2))
+                if sock in readable:
+                    data = sock.recv(65536)
+                    if not data:
+                        break
+                    for opcode, payload in decoder.feed(data):
+                        if opcode == 8:
+                            raise ConnectionResetError("client closed")
+                        elif opcode == 9:
+                            sock.sendall(ws_encode_frame(payload, opcode=10))
+                        elif opcode in (1, 2):
+                            channel.sendall(payload)
+        except Exception:
+            pass
+        finally:
+            try:
+                sock.sendall(ws_encode_frame(b"", opcode=8))
+            except Exception:
+                pass
+            for obj in (channel, client):
+                try:
+                    if obj: obj.close()
+                except Exception:
+                    pass
+            try:
+                with connect() as c:
+                    audit(c, username, "vm.console.disconnect", vm_name,
+                          "", self.client_ip())
+                    c.commit()
+            except Exception:
+                pass
+
+    def do_GET(self):
+        self.route()
+
+    def do_POST(self):
+        self.route()
+
+    def do_PATCH(self):
+        self.route()
+
+    def do_DELETE(self):
+        self.route()
+
+    def route(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+        try:
+            if self.command == "GET" and path in ("/", "/index.html"):
+                data = static_file("index.html")
+                if data is None:
+                    data = (b"<!doctype html><title>MosVM</title>"
+                            b"<h1>MosVM</h1><p>Frontend not installed yet. "
+                            b"API is available under /api.</p>")
+                self.send_bytes(200, data, "text/html; charset=utf-8",
+                                {"Cache-Control": "no-cache"})
+                return
+            if self.command == "GET" and path in ("/icon.png", "/favicon.ico"):
+                data = static_file("icon.png")
+                if data is None:
+                    self.error(404, "icon not found")
+                else:
+                    self.send_bytes(200, data, "image/png",
+                                    {"Cache-Control": "public, max-age=86400"})
+                return
+            ws_match = re.match(r"^/api/vms/(\d+)/console/ws$", path)
+            if self.command == "GET" and ws_match:
+                self.console_ws(int(ws_match.group(1)), params)
+                return
+            body = self.read_json() if self.command in ("POST", "PATCH") else {}
+            with connect() as c:
+                self.dispatch(c, path, params, body)
+                c.commit()
+        except BrokenPipeError:
+            pass
+        except ApiError as exc:
+            try:
+                extra = {"task_id": exc.task_id} if exc.task_id else None
+                self.error(exc.status, exc.message, extra)
+            except Exception:
+                pass
+        except Exception as exc:
+            try:
+                self.error(500, f"{type(exc).__name__}: {exc}")
+            except Exception:
+                pass
+
+    def dispatch(self, c, path, params, body):
+        m = self.command
+        # Public
+        if m == "GET" and path == "/healthz":
+            host = get_host(c)
+            return self.send_json(200, {
+                "status": "ok", "version": VERSION,
+                "setup_required": setup_required(c),
+                "host_configured": bool(host and host["configured"])})
+        if m == "GET" and path == "/api/status":
+            user = self.current_user(c)
+            host = get_host(c)
+            return self.send_json(200, {
+                "version": VERSION, "setup_required": setup_required(c),
+                "authenticated": bool(user),
+                "user": public_user(user) if user else None,
+                "host_configured": bool(host and host["configured"])})
+        if m == "POST" and path == "/api/setup":
+            return self.api_setup(c, body)
+        if m == "POST" and path == "/api/login":
+            return self.api_login(c, body)
+
+        # Everything below needs a session.
+        user = self.require_user(c)
+        if m == "POST" and path == "/api/logout":
+            jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+            morsel = jar.get("mosvm_session")
+            if morsel:
+                c.execute("DELETE FROM sessions WHERE token_hash=?",
+                          (hashlib.sha256(morsel.value.encode()).hexdigest(),))
+            audit(c, user["username"], "auth.logout", "", "", self.client_ip())
+            return self.send_json(200, {"ok": True}, {
+                "Set-Cookie": "mosvm_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"})
+        if m == "GET" and path == "/api/me":
+            return self.send_json(200, {"user": public_user(user)})
+        if m == "GET" and path == "/api/overview":
+            return self.api_overview(c, user)
+        if m == "GET" and path == "/api/help":
+            return self.send_json(200, {"topics": [{"title": k, "body": v} for k, v in HELP.items()]})
+        if m == "GET" and path == "/api/roles":
+            return self.send_json(200, {
+                "roles": [{"name": k, "permissions": v} for k, v in ROLES.items()],
+                "role_permissions": ROLES, "permissions": PERMISSIONS})
+        if path == "/api/host" and m == "GET":
+            return self.send_json(200, {"host": public_host(get_host(c))})
+        if path == "/api/host" and m == "POST":
+            self.require_perm(c, "host.manage")
+            return self.api_host_save(c, user, body)
+        if path == "/api/host/test" and m == "POST":
+            self.require_perm(c, "host.manage")
+            return self.api_host_test(c, user, body)
+        if path == "/api/host/isos" and m == "GET":
+            self.require_perm(c, "vms.view")
+            row = get_host(c)
+            cfg = host_cfg(row)
+            folder = cfg.get("iso_folder") or cfg.get("vm_folder") or ""
+            if not row["configured"]:
+                return self.send_json(200, {"ok": False, "isos": [],
+                    "folder": folder,
+                    "message": "Host not configured yet; ISO listing needs SSH"})
+            client, _fp = ssh_connect(cfg)
+            try:
+                cmd = ("find " + shlex.quote(folder) +
+                       " -maxdepth 2 -type f -iname '*.iso' -printf '%s\\t%p\\n' 2>/dev/null | head -200")
+                _rc, out, _err = ssh_exec(client, cmd, timeout=30)
+            finally:
+                client.close()
+            isos = []
+            for line in out.splitlines():
+                parts = line.split("\t", 1)
+                if len(parts) == 2 and parts[1].lower().endswith(".iso"):
+                    isos.append({"path": parts[1],
+                                 "name": posixpath.basename(parts[1]),
+                                 "size_bytes": int(parts[0]) if parts[0].isdigit() else 0})
+            isos.sort(key=lambda x: x["name"].lower())
+            return self.send_json(200, {"ok": True, "folder": folder, "isos": isos})
+        if path == "/api/host/refresh" and m == "POST":
+            self.require_perm(c, "vms.view")
+            return self.send_json(200, refresh_host(c, user, self.client_ip()))
+        if path == "/api/vms" and m == "POST":
+            self.require_perm(c, "vms.provision")
+            return self.api_vm_create(c, user, body)
+        if path == "/api/vms/bulk-action" and m == "POST":
+            self.require_perm(c, "vms.operate")
+            return self.api_vm_bulk(c, user, body)
+
+        vm_match = re.match(r"^/api/vms/(\d+)(/.*)?$", path)
+        if vm_match:
+            vm_id, rest = int(vm_match.group(1)), vm_match.group(2) or ""
+            return self.api_vm_routes(c, user, vm_id, rest, params, body)
+
+        if path == "/api/users" and m == "GET":
+            self.require_perm(c, "users.manage")
+            rows = c.execute("SELECT * FROM users ORDER BY username").fetchall()
+            return self.send_json(200, {"users": [public_user(dict(r)) for r in rows]})
+        if path == "/api/users" and m == "POST":
+            self.require_perm(c, "users.manage")
+            return self.api_user_create(c, user, body)
+        user_match = re.match(r"^/api/users/(\d+)$", path)
+        if user_match and m in ("PATCH", "DELETE"):
+            self.require_perm(c, "users.manage")
+            return self.api_user_modify(c, user, int(user_match.group(1)), body)
+
+        if path == "/api/approvals" and m == "GET":
+            self.require_perm(c, "approvals.view")
+            status = params.get("status", "pending")
+            if status == "all":
+                rows = c.execute("SELECT * FROM approvals ORDER BY id DESC "
+                                 "LIMIT 200").fetchall()
+            else:
+                rows = c.execute("SELECT * FROM approvals WHERE status=? "
+                                 "ORDER BY id DESC LIMIT 200", (status,)).fetchall()
+            return self.send_json(200, {"approvals": [approval_public(r) for r in rows]})
+        appr = re.match(r"^/api/approvals/(\d+)/(approve|reject)$", path)
+        if appr and m == "POST":
+            self.require_perm(c, "approvals.approve")
+            return self.api_approval_decide(c, user, int(appr.group(1)),
+                                            appr.group(2), body)
+
+        if path == "/api/tasks" and m == "GET":
+            q = f"%{params.get('q', '')}%"
+            if params.get("status"):
+                rows = c.execute(
+                    "SELECT * FROM tasks WHERE status=? AND (vm_name LIKE ? OR "
+                    "action LIKE ? OR message LIKE ?) ORDER BY id DESC LIMIT 200",
+                    (params["status"], q, q, q)).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT * FROM tasks WHERE (vm_name LIKE ? OR action LIKE ? "
+                    "OR message LIKE ?) ORDER BY id DESC LIMIT 200",
+                    (q, q, q)).fetchall()
+            return self.send_json(200, {"tasks": [task_public(r) for r in rows]})
+
+        if path in ("/api/audit", "/api/audit.csv") and m == "GET":
+            self.require_perm(c, "audit.view")
+            return self.api_audit(c, params, csv_out=(path.endswith(".csv")))
+
+        if path == "/api/reports/preview" and m == "POST":
+            self.require_perm(c, "reports.view")
+            report = self.make_report(c, user, body.get("template", "inventory"),
+                                      body.get("filters") or {})
+            audit(c, user["username"], "report.preview", report["template"],
+                  f"{len(report['rows'])} rows", self.client_ip())
+            return self.send_json(200, report)
+        if path == "/api/reports/export" and m == "GET":
+            self.require_perm(c, "reports.export")
+            return self.api_report_export(c, user, params)
+        if path == "/api/reports/definitions" and m == "GET":
+            self.require_perm(c, "reports.view")
+            rows = c.execute("SELECT * FROM report_definitions ORDER BY name").fetchall()
+            return self.send_json(200, {"definitions": [self.definition_public(r)
+                                                        for r in rows]})
+        if path == "/api/reports/definitions" and m == "POST":
+            self.require_perm(c, "reports.view")
+            return self.api_definition_create(c, user, body)
+        if path == "/api/reports/runs" and m == "GET":
+            self.require_perm(c, "reports.view")
+            rows = c.execute("SELECT * FROM report_runs ORDER BY id DESC "
+                             "LIMIT 100").fetchall()
+            return self.send_json(200, {"runs": [dict(r) for r in rows]})
+        defn = re.match(r"^/api/reports/definitions/(\d+)(/run)?$", path)
+        if defn and m == "DELETE" and not defn.group(2):
+            self.require_perm(c, "reports.view")
+            c.execute("DELETE FROM report_definitions WHERE id=?",
+                      (int(defn.group(1)),))
+            audit(c, user["username"], "report.definition.delete",
+                  defn.group(1), "", self.client_ip())
+            return self.send_json(200, {"ok": True})
+        if defn and m == "POST" and defn.group(2):
+            self.require_perm(c, "reports.view")
+            return self.api_definition_run(c, user, int(defn.group(1)))
+
+        if path == "/api/views" and m == "GET":
+            rows = c.execute("SELECT * FROM saved_views WHERE user_id=? "
+                             "ORDER BY name", (user["id"],)).fetchall()
+            return self.send_json(200, {"views": [
+                {"id": r["id"], "name": r["name"],
+                 "filters": json.loads(r["filters_json"] or "{}")} for r in rows]})
+        if path == "/api/views" and m == "POST":
+            name = str(body.get("name") or "").strip()
+            if not name:
+                raise ApiError(400, "View name is required")
+            cur = c.execute("INSERT INTO saved_views(user_id,name,filters_json) "
+                            "VALUES(?,?,?)",
+                            (user["id"], name, json.dumps(body.get("filters") or {})))
+            return self.send_json(200, {"ok": True, "id": cur.lastrowid,
+                                        "view": {"id": cur.lastrowid, "name": name,
+                                                 "filters": body.get("filters") or {}}})
+        view = re.match(r"^/api/views/(\d+)$", path)
+        if view and m == "DELETE":
+            c.execute("DELETE FROM saved_views WHERE id=? AND user_id=?",
+                      (int(view.group(1)), user["id"]))
+            return self.send_json(200, {"ok": True})
+
+        if path == "/api/settings" and m == "GET":
+            return self.send_json(200, {
+                "two_person": get_setting(c, "two_person", "1") == "1",
+                "session_hours": int(get_setting(c, "session_hours", "12") or 12)})
+        if path == "/api/settings" and m == "POST":
+            self.require_perm(c, "settings.manage")
+            if "two_person" in body:
+                set_setting(c, "two_person", "1" if body["two_person"] else "0")
+            if "session_hours" in body:
+                set_setting(c, "session_hours",
+                            str(_int_range(body["session_hours"], 1, 168,
+                                           "session_hours")))
+            audit(c, user["username"], "settings.update", "",
+                  "two_person/session_hours updated", self.client_ip())
+            return self.send_json(200, {"ok": True,
+                "two_person": get_setting(c, "two_person", "1") == "1",
+                "session_hours": int(get_setting(c, "session_hours", "12") or 12)})
+
+        raise ApiError(404, "Not found")
+
+    # ------------------------------------------------------------ auth APIs
+    def api_setup(self, c, body):
+        if not setup_required(c):
+            raise ApiError(409, "Setup has already been completed")
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        if not re.match(r"^[A-Za-z0-9_.-]{3,64}$", username):
+            raise ApiError(400, "Username must be 3-64 letters, digits, _ . or -")
+        if len(password) < 10:
+            raise ApiError(400, "Password must be at least 10 characters")
+        cur = c.execute(
+            "INSERT INTO users(username,display_name,email,password_hash,role,"
+            "active,created_at,last_login) VALUES(?,?,?,?,'Super Admin',1,?,?)",
+            (username, str(body.get("display_name") or username),
+             str(body.get("email") or ""), hash_password(password),
+             now_iso(), now_iso()))
+        user = dict(c.execute("SELECT * FROM users WHERE id=?",
+                              (cur.lastrowid,)).fetchone())
+        headers = self.start_session(c, user["id"])
+        audit(c, username, "auth.setup", username,
+              "first Super Admin created", self.client_ip())
+        return self.send_json(200, {"ok": True, "user": public_user(user)}, headers)
+
+    def api_login(self, c, body):
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        row = c.execute("SELECT * FROM users WHERE username=?",
+                        (username,)).fetchone()
+        if row and row["locked_until"] > now_ts():
+            mins = max(1, (row["locked_until"] - now_ts() + 59) // 60)
+            audit(c, username, "auth.login_failed", username,
+                  "account locked", self.client_ip())
+            raise ApiError(423, f"Account locked after repeated failures; "
+                                f"try again in {mins} minute(s)")
+        if not row or not row["active"] or \
+                not check_password(password, row["password_hash"]):
+            if row:
+                fails = row["failed_logins"] + 1
+                locked = now_ts() + 900 if fails >= 5 else row["locked_until"]
+                c.execute("UPDATE users SET failed_logins=?,locked_until=? "
+                          "WHERE id=?", (fails, locked, row["id"]))
+            audit(c, username, "auth.login_failed", username,
+                  "bad credentials", self.client_ip())
+            c.commit()
+            raise ApiError(401, "Invalid username or password")
+        c.execute("UPDATE users SET failed_logins=0,locked_until=0,last_login=? "
+                  "WHERE id=?", (now_iso(), row["id"]))
+        headers = self.start_session(c, row["id"])
+        audit(c, username, "auth.login", username, "", self.client_ip())
+        user = dict(c.execute("SELECT * FROM users WHERE id=?",
+                              (row["id"],)).fetchone())
+        return self.send_json(200, {"ok": True, "user": public_user(user)}, headers)
+
+    def api_overview(self, c, user):
+        vms = [public_vm(c, user, r) for r in c.execute(
+            "SELECT * FROM vms ORDER BY name COLLATE NOCASE").fetchall()]
+        tasks = [task_public(r) for r in c.execute(
+            "SELECT * FROM tasks ORDER BY id DESC LIMIT 25").fetchall()]
+        if "audit.view" in role_permissions(user["role"]):
+            audit_rows = [audit_public(r) for r in c.execute(
+                "SELECT * FROM audit ORDER BY id DESC LIMIT 25").fetchall()]
+        else:
+            audit_rows = []
+        approvals = [approval_public(r) for r in c.execute(
+            "SELECT * FROM approvals WHERE status='pending' ORDER BY id DESC"
+        ).fetchall()]
+        return self.send_json(200, {
+            "host": public_host(get_host(c)), "counts": counts(c),
+            "vms": vms, "tasks": tasks, "audit": audit_rows,
+            "approvals": approvals})
+
+    # ------------------------------------------------------------ host APIs
+    def _validate_host_body(self, body, partial=False):
+        if body.get("auth_method") not in (None, "", "password", "key"):
+            raise ApiError(400, "auth_method must be password or key")
+        if body.get("port") not in (None, ""):
+            _int_range(body["port"], 1, 65535, "port")
+        for key in ("vm_folder", "iso_folder", "vmrun_path"):
+            v = body.get(key)
+            if v and not posixpath.isabs(str(v)):
+                raise ApiError(400, f"{key} must be an absolute path on the Mint host")
+
+    def api_host_save(self, c, user, body):
+        self._validate_host_body(body)
+        row = get_host(c)
+        address = str(body.get("address") or row["address"]).strip()
+        ssh_user = str(body.get("ssh_user") or row["ssh_user"]).strip()
+        if not address or not ssh_user:
+            raise ApiError(400, "Host address and SSH user are required")
+        port = int(body.get("port") or row["port"] or 22)
+        changed_target = (address != row["address"] or port != row["port"])
+        clear_fp = changed_target or bool(body.get("accept_host_key"))
+        c.execute(
+            "UPDATE host_config SET address=?,port=?,ssh_user=?,auth_method=?,"
+            "password_enc=CASE WHEN ?<>'' THEN ? ELSE password_enc END,"
+            "key_enc=CASE WHEN ?<>'' THEN ? ELSE key_enc END,"
+            "key_pass_enc=CASE WHEN ?<>'' THEN ? ELSE key_pass_enc END,"
+            "vm_folder=?,iso_folder=?,vmrun_path=?,workstation_version=?,"
+            "host_key_fingerprint=CASE WHEN ? THEN '' ELSE host_key_fingerprint END,"
+            "state=CASE WHEN ? THEN 'unknown' ELSE state END,configured=1 "
+            "WHERE id=1",
+            (address, port, ssh_user,
+             body.get("auth_method") or row["auth_method"],
+             body.get("password") or "", encrypt_secret(body.get("password") or ""),
+             body.get("private_key") or "", encrypt_secret(body.get("private_key") or ""),
+             (body.get("key_passphrase") or body.get("passphrase")) or "",
+             encrypt_secret((body.get("key_passphrase") or body.get("passphrase")) or ""),
+             str(body.get("vm_folder") if body.get("vm_folder") is not None
+                 else row["vm_folder"]),
+             str(body.get("iso_folder") if body.get("iso_folder") is not None
+                 else row["iso_folder"]),
+             str(body.get("vmrun_path") if body.get("vmrun_path") is not None
+                 else row["vmrun_path"]),
+             str(body.get("workstation_version")
+                 if body.get("workstation_version") is not None
+                 else row["workstation_version"]),
+             1 if clear_fp else 0, 1 if changed_target else 0))
+        audit(c, user["username"], "host.save", address,
+              f"ssh_user={ssh_user} auth={body.get('auth_method') or row['auth_method']} "
+              f"vm_folder={body.get('vm_folder') or row['vm_folder']}"
+              + (" (host key re-trust accepted)" if body.get("accept_host_key") else ""),
+              self.client_ip())
+        c.commit()
+        return self.send_json(200, {"ok": True, "host": public_host(get_host(c)),
+                                    "message": "Host settings saved"})
+
+    def api_host_test(self, c, user, body):
+        self._validate_host_body(body, partial=True)
+        row = get_host(c)
+        cfg = host_cfg(row, body)
+        result = {"ok": False, "message": "", "hostname": "",
+                  "vmrun_path": "", "workstation_version": cfg["workstation_version"],
+                  "running_count": 0, "vmx_count": 0,
+                  "vm_folder_exists": False, "iso_folder_exists": False,
+                  "host_key_fingerprint": "", "host_key_changed": False,
+                  "suggested_folders": []}
+        client = None
+        try:
+            client, fingerprint = ssh_connect(cfg)
+            result["host_key_fingerprint"] = fingerprint
+            stored = cfg.get("stored_fingerprint") or ""
+            result["host_key_changed"] = bool(
+                fingerprint and stored and fingerprint != stored)
+            same_target = (cfg["address"] == row["address"]
+                           and int(cfg["port"]) == int(row["port"]))
+            if fingerprint and not stored and same_target:
+                c.execute("UPDATE host_config SET host_key_fingerprint=? WHERE id=1",
+                          (fingerprint,))
+                c.commit()
+            _rc, out, _e = ssh_exec(client, "hostname")
+            result["hostname"] = out.strip().splitlines()[0] if out.strip() else ""
+            try:
+                result["vmrun_path"] = resolve_vmrun(client, cfg)
+            except SSHError as exc:
+                result["message"] = f"SSH connected to {result['hostname'] or cfg['address']}, but {exc}"
+                audit(c, user["username"], "host.test", cfg["address"],
+                      result["message"], self.client_ip())
+                c.commit()
+                return self.send_json(200, result)
+            vmrun = result["vmrun_path"]
+            _rc, out, _e = ssh_exec(client, " ".join(shlex.quote(x) for x in
+                                                     [vmrun, "-T", "ws", "list"]))
+            result["running_count"] = len(parse_vmrun_list(out))
+            _rc, out, _e = ssh_exec(
+                client, "vmware --version 2>/dev/null || "
+                        f"{shlex.quote(vmrun)} -T ws -h 2>&1 | head -3 || true")
+            m = re.search(r"(\d+\.\d+\.\d+)", out or "")
+            if m:
+                result["workstation_version"] = m.group(1)
+            if cfg["vm_folder"]:
+                rc, out, _e = ssh_exec(
+                    client, f"test -d {shlex.quote(cfg['vm_folder'])} && "
+                            f"find {shlex.quote(cfg['vm_folder'])} -maxdepth 4 "
+                            f"-type f -iname '*.vmx' | wc -l")
+                result["vm_folder_exists"] = rc == 0
+                if rc == 0 and out.strip().isdigit():
+                    result["vmx_count"] = int(out.strip())
+                parent = posixpath.dirname(cfg["vm_folder"].rstrip("/")) or "/"
+                _rc, out, _e = ssh_exec(
+                    client, f"ls -d {shlex.quote(parent)}/*/ 2>/dev/null | head -20; "
+                            "ls -d ~/vmware ~/\"Virtual Machines\" 2>/dev/null || true")
+                result["suggested_folders"] = [
+                    l.strip().rstrip("/") for l in out.splitlines() if l.strip()]
+            if cfg["iso_folder"]:
+                rc, _o, _e = ssh_exec(
+                    client, f"test -d {shlex.quote(cfg['iso_folder'])}")
+                result["iso_folder_exists"] = rc == 0
+            result["ok"] = True
+            result["message"] = (
+                f"Connected to {result['hostname'] or cfg['address']}: "
+                f"vmrun at {vmrun}, {result['running_count']} VM(s) running, "
+                f"{result['vmx_count']} .vmx file(s) in the VM folder")
+            if cfg["vm_folder"] and not result["vm_folder_exists"]:
+                result["message"] += f" — WARNING: VM folder {cfg['vm_folder']} does not exist"
+            if result["host_key_changed"]:
+                result["message"] += (" — WARNING: SSH host key fingerprint "
+                                      "changed; not silently trusted")
+            if same_target:
+                try:
+                    persist_host_stats(
+                        c, collect_host_stats(client, cfg["vm_folder"]), vmrun)
+                except Exception:
+                    c.execute("UPDATE host_config SET state='connected',"
+                              "last_seen=?,last_error='' WHERE id=1",
+                              (now_iso(),))
+            audit(c, user["username"], "host.test", cfg["address"],
+                  result["message"], self.client_ip())
+            c.commit()
+            return self.send_json(200, result)
+        except SSHError as exc:
+            result["message"] = str(exc)
+            if cfg["address"] == row["address"]:
+                c.execute("UPDATE host_config SET state='disconnected',"
+                          "last_error=? WHERE id=1", (str(exc)[:500],))
+            audit(c, user["username"], "host.test", cfg["address"],
+                  f"failed: {exc}", self.client_ip())
+            c.commit()
+            return self.send_json(200, result)
+        finally:
+            if client:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+    # -------------------------------------------------------------- VM APIs
+    def get_vm(self, c, vm_id):
+        row = c.execute("SELECT * FROM vms WHERE id=?", (vm_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "VM not found")
+        return row
+
+    def api_vm_routes(self, c, user, vm_id, rest, params, body):
+        m = self.command
+        if rest == "" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            events = [audit_public(r) for r in c.execute(
+                "SELECT * FROM audit WHERE obj=? ORDER BY id DESC LIMIT 50",
+                (vm["name"],)).fetchall()]
+            perms = [{"user_id": r["user_id"], "username": r["username"],
+                      "operate": bool(r["operate"]),
+                      "delete": bool(r["delete_perm"])} for r in c.execute(
+                "SELECT p.*,u.username FROM vm_permissions p "
+                "JOIN users u ON u.id=p.user_id WHERE p.vm_id=?",
+                (vm_id,)).fetchall()]
+            out = public_vm(c, user, vm)
+            out["events"] = events
+            out["permissions"] = perms
+            return self.send_json(200, {"vm": out, "events": events,
+                                        "permissions": perms})
+        if rest == "" and m == "PATCH":
+            self.require_perm(c, "vms.manage")
+            vm = self.get_vm(c, vm_id)
+            tags = body.get("tags", _json_list(vm["tags"]))
+            if isinstance(tags, str):
+                tags = [t.strip() for t in tags.split(",") if t.strip()]
+            c.execute(
+                "UPDATE vms SET folder=?,tags=?,owner=?,critical=?,template=?,"
+                "notes=?,health=? WHERE id=?",
+                (str(body.get("folder", vm["folder"])),
+                 json.dumps([str(t) for t in tags]),
+                 str(body.get("owner", vm["owner"])),
+                 1 if body.get("critical", vm["critical"]) else 0,
+                 1 if body.get("template", vm["template"]) else 0,
+                 str(body.get("notes", vm["notes"])),
+                 health_for(vm["state"],
+                            body.get("critical", vm["critical"]), vm["missing"]),
+                 vm_id))
+            audit(c, user["username"], "vm.update", vm["name"],
+                  "metadata updated", self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                "vm": public_vm(c, user, self.get_vm(c, vm_id))})
+        if rest == "" and m == "DELETE":
+            self.require_perm(c, "vms.delete")
+            vm = self.get_vm(c, vm_id)
+            if not vm_perms(c, user, vm_id)["delete"]:
+                raise ApiError(403, "Per-VM delete permission denied")
+            approval_id, _new = create_approval(
+                c, user, "delete", vm, "delete", {"vm_id": vm_id},
+                self.client_ip())
+            return self.send_json(202, {
+                "ok": True, "approval_required": True,
+                "approval_id": approval_id,
+                "message": f"Deleting {vm['name']} requires approval"})
+        if rest == "/action" and m == "POST":
+            self.require_perm(c, "vms.operate")
+            vm = self.get_vm(c, vm_id)
+            action = str(body.get("action") or "")
+            if action not in VM_ACTIONS:
+                raise ApiError(400, f"action must be one of {', '.join(VM_ACTIONS)}")
+            if not vm_perms(c, user, vm_id)["operate"]:
+                raise ApiError(403, "Per-VM operate permission denied")
+            if action == "hard_off" and vm["critical"]:
+                approval_id, _new = create_approval(
+                    c, user, "hard_off", vm, "hard_off", {"vm_id": vm_id},
+                    self.client_ip())
+                return self.send_json(202, {
+                    "ok": True, "approval_required": True,
+                    "approval_id": approval_id,
+                    "message": f"Hard power-off of critical VM {vm['name']} "
+                               "requires approval"})
+            return self.send_json(200, execute_vm_action(
+                c, user, vm, action, self.client_ip()))
+        if rest == "/permissions" and m == "POST":
+            if not ({"users.manage", "vms.manage"} &
+                    set(role_permissions(user["role"]))):
+                raise ApiError(403, "Permission required: users.manage or vms.manage")
+            vm = self.get_vm(c, vm_id)
+            target = c.execute("SELECT * FROM users WHERE id=?",
+                               (body.get("user_id"),)).fetchone()
+            if not target:
+                raise ApiError(404, "User not found")
+            c.execute(
+                "INSERT INTO vm_permissions(vm_id,user_id,operate,delete_perm) "
+                "VALUES(?,?,?,?) ON CONFLICT(vm_id,user_id) DO UPDATE SET "
+                "operate=excluded.operate,delete_perm=excluded.delete_perm",
+                (vm_id, target["id"], 1 if body.get("operate") else 0,
+                 1 if body.get("delete") else 0))
+            audit(c, user["username"], "vm.permissions", vm["name"],
+                  f"{target['username']}: operate={bool(body.get('operate'))} "
+                  f"delete={bool(body.get('delete'))}", self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                "vm": public_vm(c, user, self.get_vm(c, vm_id))})
+        if rest == "/permissions" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            perms = [{"user_id": r["user_id"], "username": r["username"],
+                      "operate": bool(r["operate"]),
+                      "delete": bool(r["delete_perm"])} for r in c.execute(
+                "SELECT p.*,u.username FROM vm_permissions p "
+                "JOIN users u ON u.id=p.user_id WHERE p.vm_id=?",
+                (vm_id,)).fetchall()]
+            return self.send_json(200, {"permissions": perms})
+        _snap_m = re.match(r"^/snapshots/(.+?)(/(revert|clone))?$", rest)
+        if _snap_m and rest not in ("/snapshots/revert", "/snapshots/delete"):
+            from urllib.parse import unquote as _uq
+            snap = _uq(_snap_m.group(1)); sub = _snap_m.group(3)
+            self.require_perm(c, "snapshots.manage" if sub != "clone"
+                              else "vms.provision")
+            vm = self.get_vm(c, vm_id)
+            if not valid_snapshot_name(snap):
+                raise ApiError(400, "Invalid snapshot name")
+            if sub == "revert" and m == "POST":
+                return self.send_json(200, execute_snapshot_op(
+                    c, user, vm, "revert", snap, self.client_ip()))
+            if sub == "clone" and m == "POST":
+                return self.send_json(200, execute_clone(
+                    c, user, vm, str(body.get("name") or ""),
+                    str(body.get("mode") or body.get("clone_type") or "full"),
+                    snap, ip=self.client_ip()))
+            if sub is None and m == "DELETE":
+                if vm["critical"]:
+                    approval_id, _new = create_approval(
+                        c, user, "snapshot_delete", vm, "snapshot_delete",
+                        {"vm_id": vm_id, "snapshot": snap}, self.client_ip())
+                    return self.send_json(202, {
+                        "ok": True, "approval_required": True,
+                        "approval_id": approval_id,
+                        "message": f"Deleting snapshot '{snap}' on critical VM "
+                                   f"{vm['name']} requires approval"})
+                return self.send_json(200, execute_snapshot_op(
+                    c, user, vm, "delete", snap, self.client_ip()))
+        if rest == "/snapshots" and m == "POST":
+            self.require_perm(c, "snapshots.manage")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, execute_snapshot_op(
+                c, user, vm, "create", str(body.get("name") or ""),
+                self.client_ip()))
+        if rest == "/snapshots/revert" and m == "POST":
+            self.require_perm(c, "snapshots.manage")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, execute_snapshot_op(
+                c, user, vm, "revert", str(body.get("name") or ""),
+                self.client_ip()))
+        if rest == "/snapshots/delete" and m == "POST":
+            self.require_perm(c, "snapshots.manage")
+            vm = self.get_vm(c, vm_id)
+            snap = str(body.get("name") or "")
+            if not valid_snapshot_name(snap):
+                raise ApiError(400, "Invalid snapshot name")
+            if vm["critical"]:
+                approval_id, _new = create_approval(
+                    c, user, "snapshot_delete", vm, "snapshot_delete",
+                    {"vm_id": vm_id, "snapshot": snap}, self.client_ip())
+                return self.send_json(202, {
+                    "ok": True, "approval_required": True,
+                    "approval_id": approval_id,
+                    "message": f"Deleting snapshot '{snap}' on critical VM "
+                               f"{vm['name']} requires approval"})
+            return self.send_json(200, execute_snapshot_op(
+                c, user, vm, "delete", snap, self.client_ip()))
+        if rest == "/clone" and m == "POST":
+            self.require_perm(c, "vms.provision")
+            vm = self.get_vm(c, vm_id)
+            return self.send_json(200, execute_clone(
+                c, user, vm, str(body.get("name") or ""),
+                str(body.get("mode") or body.get("clone_type") or "full"),
+                body.get("snapshot") or None, ip=self.client_ip()))
+        if rest == "/hardware" and m == "PATCH":
+            self.require_perm(c, "vms.manage")
+            return self.api_vm_hardware(c, user, vm_id, body)
+        if rest == "/console" and m == "GET":
+            self.require_perm(c, "vms.view")
+            vm = self.get_vm(c, vm_id)
+            running = vm["state"] in ("running", "paused")
+            return self.send_json(200, {
+                "enabled": bool(vm["vnc_enabled"]), "port": vm["vnc_port"],
+                "streaming": True, "state": vm["state"],
+                "needs_restart": bool(vm["vnc_enabled"] and not running),
+                "has_password": bool(vm["vnc_password_enc"]),
+                "message": "In-browser console streams over an SSH tunnel "
+                           "to loopback VNC on the Mint host; raw VNC is "
+                           "never exposed on the LAN. Enabling VNC takes "
+                           "effect at next VM power-on."})
+        if rest == "/console/token" and m == "POST":
+            self.require_perm(c, "vms.operate")
+            vm = self.get_vm(c, vm_id)
+            if not vm_perms(c, user, vm_id)["operate"]:
+                raise ApiError(403, "Per-VM operate permission denied")
+            if not vm["vnc_enabled"] or not vm["vnc_port"]:
+                raise ApiError(409, "VNC console is not enabled for this VM "
+                                    "— enable it below, then restart the VM")
+            if vm["state"] not in ("running", "paused"):
+                raise ApiError(409, "VM is not running — start it first; "
+                                    "VNC takes effect at power-on")
+            return self.send_json(200, {
+                "ok": True,
+                "token": issue_console_token(user["id"], vm_id),
+                "ws_path": f"/api/vms/{vm_id}/console/ws"})
+        if rest == "/console" and m == "POST":
+            self.require_perm(c, "vms.manage")
+            return self.api_vm_console(c, user, vm_id, body)
+        raise ApiError(404, "Not found")
+
+    def api_vm_bulk(self, c, user, body):
+        action = str(body.get("action") or "")
+        if action not in VM_ACTIONS:
+            raise ApiError(400, f"action must be one of {', '.join(VM_ACTIONS)}")
+        results = []
+        for vm_id in body.get("ids") or body.get("vm_ids") or []:
+            row = c.execute("SELECT * FROM vms WHERE id=?", (vm_id,)).fetchone()
+            if not row:
+                results.append({"id": vm_id, "name": "", "ok": False,
+                                "message": "VM not found"})
+                continue
+            if not vm_perms(c, user, row["id"])["operate"]:
+                results.append({"id": row["id"], "name": row["name"],
+                                "ok": False,
+                                "message": "Per-VM operate permission denied"})
+                continue
+            if action == "hard_off" and row["critical"]:
+                approval_id, _n = create_approval(
+                    c, user, "hard_off", row, "hard_off", {"vm_id": row["id"]},
+                    self.client_ip())
+                results.append({"id": row["id"], "name": row["name"],
+                                "ok": False, "approval_id": approval_id,
+                                "message": "Approval required (critical VM)"})
+                continue
+            try:
+                res = execute_vm_action(c, user, row, action, self.client_ip())
+                results.append({"id": row["id"], "name": row["name"],
+                                "ok": True, "message": res["message"]})
+            except ApiError as exc:
+                results.append({"id": row["id"], "name": row["name"],
+                                "ok": False, "message": exc.message})
+        return self.send_json(200, {"ok": all(r["ok"] for r in results),
+                                    "results": results})
+
+    def _edit_vmx(self, c, user, vm, updates, audit_action, detail):
+        """Backup + SFTP-edit .vmx keys; returns backup path."""
+        row, cfg = require_host(c)
+        check_vmx_path(cfg, vm["vmx_path"])
+        c.commit()
+        client = None
+        try:
+            client, fingerprint = ssh_connect(cfg)
+            note_fingerprint(c, cfg, fingerprint)
+            backup = backup_vmx(client, vm["vmx_path"])
+            text = sftp_read(client, vm["vmx_path"])
+            sftp_write(client, vm["vmx_path"], set_vmx_keys(text, updates))
+            audit(c, user["username"], audit_action, vm["name"],
+                  f"{detail} (backup {posixpath.basename(backup)})",
+                  self.client_ip())
+            c.commit()
+            return backup
+        except SSHError as exc:
+            raise ApiError(502, str(exc))
+        finally:
+            if client:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+    def api_vm_hardware(self, c, user, vm_id, body):
+        vm = self.get_vm(c, vm_id)
+        if vm["state"] == "running":
+            raise ApiError(409, "Stop the VM before editing hardware")
+        updates, changed = {}, []
+        vcpus, ram_mb = vm["vcpus"], vm["ram_mb"]
+        if body.get("vcpus") is not None:
+            vcpus = _int_range(body["vcpus"], 1, 32, "vcpus")
+            updates["numvcpus"] = str(vcpus)
+            updates["cpuid.coresPerSocket"] = str(vcpus)
+            changed.append(f"vcpus={vcpus}")
+        if body.get("ram_mb") is not None:
+            ram_mb = _int_range(body["ram_mb"], 256, 262144, "ram_mb")
+            updates["memsize"] = str(ram_mb)
+            changed.append(f"ram_mb={ram_mb}")
+        network = vm["network"]
+        if body.get("network"):
+            network = str(body["network"]).lower()
+            if network not in ("bridged", "nat", "hostonly", "host-only", "custom"):
+                raise ApiError(400, "network must be bridged, nat, hostonly or custom")
+            updates["ethernet0.connectionType"] = "hostonly" if network == "host-only" else network
+            if network == "custom":
+                vmnet = normalise_vmnet(body.get("vmnet"))
+                if not vmnet:
+                    raise ApiError(400, "vmnet is required for custom networking")
+                updates["ethernet0.vnet"] = vmnet
+                network = f"custom ({vmnet})"
+            else:
+                updates["ethernet0.vnet"] = None
+            changed.append(f"network={network}")
+        if not updates:
+            raise ApiError(400, "Nothing to change")
+        self._edit_vmx(c, user, vm, updates, "vm.hardware",
+                       "hardware: " + ", ".join(changed))
+        c.execute("UPDATE vms SET vcpus=?,ram_mb=?,network=? WHERE id=?",
+                  (vcpus, ram_mb, network, vm_id))
+        c.commit()
+        return self.send_json(200, {"ok": True,
+            "message": f"Hardware updated for {vm['name']} (.vmx backed up on host)",
+            "vm": public_vm(c, user, self.get_vm(c, vm_id))})
+
+    def api_vm_console(self, c, user, vm_id, body):
+        vm = self.get_vm(c, vm_id)
+        enabled = bool(body.get("enabled"))
+        port = vm["vnc_port"]
+        password_enc = vm["vnc_password_enc"]
+        if enabled:
+            if body.get("port"):
+                port = _int_range(body["port"], 5901, 65535, "port")
+            elif not port:
+                port = allocate_vnc_port(c)
+            password = str(body.get("password") or "")
+            if password:
+                password_enc = encrypt_secret(password)
+            elif password_enc:
+                password = decrypt_secret(password_enc)
+            else:
+                password = secrets.token_urlsafe(12)[:8]
+                password_enc = encrypt_secret(password)
+            updates = {"RemoteDisplay.vnc.enabled": "TRUE",
+                       "RemoteDisplay.vnc.port": str(port),
+                       "RemoteDisplay.vnc.password": password,
+                       "RemoteDisplay.vnc.ip": "127.0.0.1"}
+        else:
+            updates = {"RemoteDisplay.vnc.enabled": "FALSE",
+                       "RemoteDisplay.vnc.password": None}
+            password_enc = ""
+        self._edit_vmx(c, user, vm, updates, "vm.console",
+                       f"VNC {'enabled on loopback port ' + str(port) if enabled else 'disabled'}")
+        c.execute("UPDATE vms SET vnc_enabled=?,vnc_port=?,vnc_password_enc=? "
+                  "WHERE id=?", (1 if enabled else 0, port, password_enc, vm_id))
+        c.commit()
+        message = (f"VNC {'enabled' if enabled else 'disabled'} for {vm['name']}"
+                   + (f" on loopback port {port}" if enabled else ""))
+        if vm["state"] in ("running", "paused"):
+            message += "; takes effect at next power-on"
+        return self.send_json(200, {"ok": True, "message": message,
+                                    "enabled": enabled, "port": port,
+                                    "vm": public_vm(c, user,
+                                                    self.get_vm(c, vm_id))})
+
+    def api_vm_create(self, c, user, body):
+        mode = str(body.get("mode") or "blank")
+        name = str(body.get("name") or "")
+        if not valid_vm_name(name):
+            raise ApiError(400, "Invalid VM name (letters, digits, space, . _ -; "
+                                "max 64 chars)")
+        tags = body.get("tags") or []
+        if isinstance(tags, str):
+            tags = [t.strip() for t in tags.split(",") if t.strip()]
+        if mode == "clone":
+            source = self.get_vm(c, body.get("source_id") or body.get("source_vm_id"))
+            result = execute_clone(
+                c, user, source, name,
+                str(body.get("clone_mode") or body.get("clone_type") or "full"),
+                body.get("snapshot") or None,
+                folder=str(body.get("folder") or source["folder"]),
+                tags=[str(t) for t in tags], ip=self.client_ip())
+            if body.get("start_after") or body.get("start_after_create"):
+                fresh = self.get_vm(c, result["vm"]["id"])
+                execute_vm_action(c, user, fresh, "start", self.client_ip())
+                result["vm"] = public_vm(c, user, self.get_vm(c, fresh["id"]))
+                result["message"] += "; started"
+            return self.send_json(200, result)
+        if mode != "blank":
+            raise ApiError(400, "mode must be blank or clone")
+        vcpus = _int_range(body.get("vcpus", 2), 1, 32, "vcpus")
+        ram_mb = _int_range(body.get("ram_mb", 4096), 256, 262144, "ram_mb")
+        disk_gb = _int_range(body.get("disk_gb", 40), 1, 4096, "disk_gb")
+        firmware = str(body.get("firmware") or "bios").lower()
+        if firmware not in ("bios", "efi"):
+            raise ApiError(400, "firmware must be bios or efi")
+        network = str(body.get("network") or "nat").lower()
+        if network not in ("bridged", "nat", "hostonly", "host-only", "custom"):
+            raise ApiError(400, "network must be bridged, nat, hostonly or custom")
+        vmnet = normalise_vmnet(body.get("vmnet")) if network == "custom" else ""
+        if network == "custom" and not vmnet:
+            raise ApiError(400, "vmnet is required for custom networking")
+        iso_path = str(body.get("iso_path") or "")
+        if iso_path and not posixpath.isabs(iso_path):
+            raise ApiError(400, "iso_path must be an absolute path on the Mint host")
+        guest_os = str(body.get("guest_os") or "ubuntu-64")
+        if not re.match(r"^[A-Za-z0-9._-]{1,64}$", guest_os):
+            raise ApiError(400, "Invalid guest_os")
+        row, cfg = require_host(c)
+        dest_dir = posixpath.join(cfg["vm_folder"], name)
+        dest_vmx = posixpath.join(dest_dir, name + ".vmx")
+        if c.execute("SELECT id FROM vms WHERE vmx_path=?",
+                     (dest_vmx,)).fetchone():
+            raise ApiError(409, f"A VM already exists at {dest_vmx}")
+        vnc_enabled = bool(body.get("vnc_enabled") or body.get("enable_vnc"))
+        vnc_port = allocate_vnc_port(c) if vnc_enabled else None
+        vnc_password = secrets.token_urlsafe(12)[:8] if vnc_enabled else ""
+        task_id = create_task(c, "provision", None, "create", user["username"],
+                              f"create blank VM {name}")
+        c.execute("UPDATE tasks SET vm_name=? WHERE id=?", (name, task_id))
+        c.commit()
+        client = None
+        try:
+            client, fingerprint = ssh_connect(cfg)
+            note_fingerprint(c, cfg, fingerprint)
+            rc, _o, _e = ssh_exec(client, f"test -e {shlex.quote(dest_dir)}")
+            if rc == 0:
+                raise SSHError(f"Destination already exists on host: {dest_dir}")
+            rc, out, _e = ssh_exec(
+                client, "command -v vmware-vdiskmanager || "
+                        "ls /usr/bin/vmware-vdiskmanager 2>/dev/null || true")
+            vdisk = out.strip().splitlines()[0].strip() if out.strip() else ""
+            if not vdisk:
+                raise SSHError("vmware-vdiskmanager not found on the Mint host; "
+                               "cannot create the virtual disk")
+            if iso_path:
+                rc, _o, _e = ssh_exec(client, f"test -f {shlex.quote(iso_path)}")
+                if rc != 0:
+                    raise SSHError(f"ISO not found on host: {iso_path}")
+            rc, _o, err = ssh_exec(client, f"mkdir -p {shlex.quote(dest_dir)}")
+            if rc != 0:
+                raise SSHError(f"Could not create {dest_dir}: {err.strip()}")
+            disk_path = posixpath.join(dest_dir, name + ".vmdk")
+            rc, out, err = ssh_exec(
+                client, " ".join(shlex.quote(x) for x in
+                                 [vdisk, "-c", "-s", f"{disk_gb}GB", "-a",
+                                  "lsilogic", "-t", "0", disk_path]),
+                timeout=600)
+            if rc != 0:
+                ssh_exec(client, f"rmdir {shlex.quote(dest_dir)} 2>/dev/null || true")
+                raise SSHError("vmware-vdiskmanager failed: " +
+                               ((err or out).strip()[:400] or f"exit {rc}"))
+            vmx_text = build_vmx(name, vcpus=vcpus, ram_mb=ram_mb,
+                                 guest_os=guest_os, network=network,
+                                 vmnet=vmnet, iso_path=iso_path,
+                                 firmware=firmware, vnc_enabled=vnc_enabled,
+                                 vnc_port=vnc_port, vnc_password=vnc_password)
+            sftp_write(client, dest_vmx, vmx_text)
+            display_network = f"custom ({vmnet})" if network == "custom" else network
+            cur = c.execute(
+                "INSERT INTO vms(vmx_path,name,guest_os,state,vcpus,ram_mb,"
+                "disk_gb,network,firmware,folder,tags,health,vnc_enabled,"
+                "vnc_port,vnc_password_enc,last_seen) "
+                "VALUES(?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?)",
+                (dest_vmx, name, guest_os, vcpus, ram_mb, float(disk_gb),
+                 display_network, firmware, str(body.get("folder") or ""),
+                 json.dumps([str(t) for t in tags]), "ok",
+                 1 if vnc_enabled else 0, vnc_port,
+                 encrypt_secret(vnc_password) if vnc_password else "",
+                 now_iso()))
+            vm_id = cur.lastrowid
+            c.execute("UPDATE tasks SET vm_id=? WHERE id=?", (vm_id, task_id))
+            c.commit()
+            message = f"Created blank VM {name}"
+            if vnc_enabled:
+                message += (f" with VNC on loopback port {vnc_port} "
+                            "(password generated and stored encrypted)")
+            finish_task(c, task_id, True, message)
+            audit(c, user["username"], "vm.create", name,
+                  f"blank VM {vcpus} vCPU {ram_mb} MB {disk_gb} GB {network}",
+                  self.client_ip())
+            c.commit()
+            if body.get("start_after") or body.get("start_after_create"):
+                execute_vm_action(c, user, self.get_vm(c, vm_id), "start",
+                                  self.client_ip())
+                message += "; started"
+            return self.send_json(200, {"ok": True, "task_id": task_id,
+                "message": message,
+                "vm": public_vm(c, user, self.get_vm(c, vm_id))})
+        except (SSHError, ApiError) as exc:
+            msg = exc.message if isinstance(exc, ApiError) else str(exc)
+            finish_task(c, task_id, False, msg)
+            audit(c, user["username"], "vm.create", name, f"failed: {msg}",
+                  self.client_ip())
+            c.commit()
+            raise ApiError(502, msg, task_id=task_id)
+        finally:
+            if client:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+    # ------------------------------------------------------------ user APIs
+    def api_user_create(self, c, user, body):
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        role = str(body.get("role") or "Read-only")
+        if not re.match(r"^[A-Za-z0-9_.-]{3,64}$", username):
+            raise ApiError(400, "Username must be 3-64 letters, digits, _ . or -")
+        if len(password) < 10:
+            raise ApiError(400, "Password must be at least 10 characters")
+        if role not in ROLES:
+            raise ApiError(400, f"role must be one of {', '.join(ROLES)}")
+        if c.execute("SELECT id FROM users WHERE username=?",
+                     (username,)).fetchone():
+            raise ApiError(409, "Username already exists")
+        cur = c.execute(
+            "INSERT INTO users(username,display_name,email,password_hash,role,"
+            "active,created_at) VALUES(?,?,?,?,?,1,?)",
+            (username, str(body.get("display_name") or username),
+             str(body.get("email") or ""), hash_password(password), role,
+             now_iso()))
+        audit(c, user["username"], "user.create", username, f"role {role}",
+              self.client_ip())
+        c.commit()
+        row = c.execute("SELECT * FROM users WHERE id=?",
+                        (cur.lastrowid,)).fetchone()
+        return self.send_json(200, {"ok": True, "user": public_user(dict(row))})
+
+    def api_user_modify(self, c, user, user_id, body):
+        row = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "User not found")
+        if self.command == "DELETE":
+            if user_id == user["id"]:
+                raise ApiError(400, "You cannot delete your own account")
+            if row["role"] == "Super Admin" and c.execute(
+                    "SELECT COUNT(*) FROM users WHERE role='Super Admin' "
+                    "AND active=1").fetchone()[0] <= 1:
+                raise ApiError(400, "Cannot delete the last Super Admin")
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            c.execute("DELETE FROM vm_permissions WHERE user_id=?", (user_id,))
+            c.execute("DELETE FROM saved_views WHERE user_id=?", (user_id,))
+            c.execute("DELETE FROM users WHERE id=?", (user_id,))
+            audit(c, user["username"], "user.delete", row["username"], "",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                                        "message": f"User {row['username']} deleted"})
+        role = str(body.get("role") or row["role"])
+        if role not in ROLES:
+            raise ApiError(400, f"role must be one of {', '.join(ROLES)}")
+        active = 1 if body.get("active", row["active"]) else 0
+        if row["role"] == "Super Admin" and (role != "Super Admin" or not active) \
+                and c.execute("SELECT COUNT(*) FROM users WHERE "
+                              "role='Super Admin' AND active=1").fetchone()[0] <= 1:
+            raise ApiError(400, "Cannot demote or disable the last Super Admin")
+        password_hash = row["password_hash"]
+        if body.get("password"):
+            if len(str(body["password"])) < 10:
+                raise ApiError(400, "Password must be at least 10 characters")
+            password_hash = hash_password(str(body["password"]))
+        c.execute("UPDATE users SET display_name=?,email=?,role=?,active=?,"
+                  "password_hash=? WHERE id=?",
+                  (str(body.get("display_name", row["display_name"])),
+                   str(body.get("email", row["email"])), role, active,
+                   password_hash, user_id))
+        if not active:
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        audit(c, user["username"], "user.update", row["username"],
+              f"role {role} active={bool(active)}", self.client_ip())
+        c.commit()
+        fresh = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        return self.send_json(200, {"ok": True, "user": public_user(dict(fresh))})
+
+    # -------------------------------------------------------- approvals API
+    def api_approval_decide(self, c, user, approval_id, decision, body):
+        row = c.execute("SELECT * FROM approvals WHERE id=?",
+                        (approval_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "Approval not found")
+        if row["status"] != "pending":
+            raise ApiError(409, f"Approval already {row['status']}")
+        reason = str(body.get("reason") or "")
+        if decision == "reject":
+            c.execute("UPDATE approvals SET status='rejected',decided_by=?,"
+                      "reason=?,decided_at=? WHERE id=?",
+                      (user["username"], reason, now_iso(), approval_id))
+            audit(c, user["username"], "approval.reject", row["vm_name"],
+                  f"{row['kind']} rejected: {reason}", self.client_ip())
+            c.commit()
+            fresh = c.execute("SELECT * FROM approvals WHERE id=?",
+                              (approval_id,)).fetchone()
+            return self.send_json(200, {"ok": True,
+                "approval": approval_public(fresh),
+                "message": "Request rejected"})
+        # approve
+        if get_setting(c, "two_person", "1") == "1" and \
+                row["requested_by"] == user["username"]:
+            approvers = [r for r in c.execute(
+                "SELECT username,role FROM users WHERE active=1").fetchall()
+                if "approvals.approve" in role_permissions(r["role"])]
+            if len(approvers) > 1:
+                raise ApiError(403, "Two-person rule: the requester cannot "
+                                    "approve their own request")
+        c.execute("UPDATE approvals SET status='approved',decided_by=?,reason=?,"
+                  "decided_at=? WHERE id=?",
+                  (user["username"], reason, now_iso(), approval_id))
+        audit(c, user["username"], "approval.approve", row["vm_name"],
+              f"{row['kind']} approved: {reason}", self.client_ip())
+        c.commit()
+        payload = json.loads(row["payload_json"] or "{}")
+        vm = c.execute("SELECT * FROM vms WHERE id=?",
+                       (row["vm_id"],)).fetchone()
+        result, task_id = None, None
+        try:
+            if not vm:
+                raise ApiError(404, "VM no longer exists")
+            if row["kind"] == "delete":
+                result = execute_delete_vm(c, user, vm, self.client_ip())
+            elif row["kind"] == "hard_off":
+                result = execute_vm_action(c, user, vm, "hard_off",
+                                           self.client_ip())
+            elif row["kind"] == "snapshot_delete":
+                result = execute_snapshot_op(c, user, vm, "delete",
+                                             payload.get("snapshot", ""),
+                                             self.client_ip())
+            else:
+                raise ApiError(400, f"Unknown approval kind: {row['kind']}")
+            task_id = result.get("task_id")
+            message = result.get("message", "Approved action completed")
+            ok = True
+        except ApiError as exc:
+            message = f"Approved, but execution failed: {exc.message}"
+            task_id = exc.task_id
+            ok = False
+        fresh = c.execute("SELECT * FROM approvals WHERE id=?",
+                          (approval_id,)).fetchone()
+        return self.send_json(200, {"ok": ok,
+            "approval": approval_public(fresh), "task_id": task_id,
+            "message": message})
+
+    # ------------------------------------------------------------ audit API
+    def api_audit(self, c, params, csv_out=False):
+        where, args = [], []
+        if params.get("q"):
+            where.append("(username LIKE ? OR action LIKE ? OR obj LIKE ? "
+                         "OR detail LIKE ?)")
+            args += [f"%{params['q']}%"] * 4
+        if params.get("action"):
+            where.append("action LIKE ?")
+            args.append(f"%{params['action']}%")
+        if params.get("username"):
+            where.append("username=?")
+            args.append(params["username"])
+        limit = _int_range(params.get("limit", 200), 1, 5000, "limit") \
+            if params.get("limit") else 200
+        sql = "SELECT * FROM audit"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ?"
+        rows = c.execute(sql, (*args, limit)).fetchall()
+        if csv_out:
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(["id", "ts", "username", "action", "obj", "detail", "ip"])
+            for r in rows:
+                w.writerow([r["id"], r["ts"], r["username"], r["action"],
+                            r["obj"], r["detail"], r["ip"]])
+            return self.send_bytes(200, buf.getvalue(), "text/csv", {
+                "Content-Disposition": 'attachment; filename="mosvm-audit.csv"'})
+        return self.send_json(200, {"audit": [audit_public(r) for r in rows]})
+
+    # ----------------------------------------------------------- report APIs
+    def make_report(self, c, user, template, filters):
+        if template not in REPORT_TEMPLATES:
+            raise ApiError(400, f"template must be one of "
+                                f"{', '.join(REPORT_TEMPLATES)}")
+        vms = [public_vm(c, user, r) for r in c.execute(
+            "SELECT * FROM vms ORDER BY name COLLATE NOCASE").fetchall()]
+        audit_rows = [audit_public(r) for r in c.execute(
+            "SELECT * FROM audit ORDER BY id DESC LIMIT 2000").fetchall()]
+        return build_report(template, vms=vms, host=public_host(get_host(c)),
+                            audit=audit_rows, filters=filters or {})
+
+    def api_report_export(self, c, user, params):
+        template = params.get("template", "inventory")
+        fmt = params.get("format", "csv")
+        if fmt not in ("csv", "pdf"):
+            raise ApiError(400, "format must be csv or pdf")
+        filters = {k: params[k] for k in ("state", "folder", "tag", "owner", "q")
+                   if params.get(k)}
+        report = self.make_report(c, user, template, filters)
+        audit(c, user["username"], "report.export", template,
+              f"{fmt} export, {len(report['rows'])} rows", self.client_ip())
+        c.commit()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        if fmt == "pdf":
+            return self.send_bytes(200, report_pdf(report, user["username"]),
+                                   "application/pdf", {"Content-Disposition":
+                                   f'attachment; filename="mosvm-{template}-{stamp}.pdf"'})
+        return self.send_bytes(200, report_csv(report), "text/csv",
+                               {"Content-Disposition":
+                                f'attachment; filename="mosvm-{template}-{stamp}.csv"'})
+
+    def definition_public(self, row):
+        d = dict(row)
+        return {"id": d["id"], "name": d["name"], "template": d["template"],
+                "filters": json.loads(d["filters_json"] or "{}"),
+                "schedule": d["schedule"], "schedule_time": d["schedule_time"],
+                "created_by": d["created_by"], "last_run": d["last_run"],
+                "created_at": d["created_at"]}
+
+    def api_definition_create(self, c, user, body):
+        name = str(body.get("name") or "").strip()
+        template = str(body.get("template") or "inventory")
+        schedule = str(body.get("schedule") or "none")
+        schedule_time = str(body.get("schedule_time") or body.get("time") or "09:00")
+        if not name:
+            raise ApiError(400, "Definition name is required")
+        if template not in REPORT_TEMPLATES:
+            raise ApiError(400, f"template must be one of {', '.join(REPORT_TEMPLATES)}")
+        if schedule not in ("none", "daily", "weekly"):
+            raise ApiError(400, "schedule must be none, daily or weekly")
+        if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", schedule_time):
+            raise ApiError(400, "schedule_time must be HH:MM")
+        cur = c.execute(
+            "INSERT INTO report_definitions(name,template,filters_json,schedule,"
+            "schedule_time,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+            (name, template, json.dumps(body.get("filters") or {}), schedule,
+             schedule_time, user["username"], now_iso()))
+        audit(c, user["username"], "report.definition.create", name,
+              f"{template} schedule={schedule}", self.client_ip())
+        c.commit()
+        row = c.execute("SELECT * FROM report_definitions WHERE id=?",
+                        (cur.lastrowid,)).fetchone()
+        return self.send_json(200, {"ok": True,
+                                    "definition": self.definition_public(row)})
+
+    def api_definition_run(self, c, user, definition_id):
+        row = c.execute("SELECT * FROM report_definitions WHERE id=?",
+                        (definition_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "Report definition not found")
+        report = self.make_report(c, user, row["template"],
+                                  json.loads(row["filters_json"] or "{}"))
+        cur = c.execute(
+            "INSERT INTO report_runs(definition_id,template,status,rows,"
+            "created_by,created_at) VALUES(?,?,'success',?,?,?)",
+            (definition_id, row["template"], len(report["rows"]),
+             user["username"], now_iso()))
+        c.execute("UPDATE report_definitions SET last_run=? WHERE id=?",
+                  (now_iso(), definition_id))
+        audit(c, user["username"], "report.run", row["name"],
+              f"{row['template']}: {len(report['rows'])} rows",
+              self.client_ip())
+        c.commit()
+        run = dict(c.execute("SELECT * FROM report_runs WHERE id=?",
+                             (cur.lastrowid,)).fetchone())
+        return self.send_json(200, {"ok": True, "run": run, "report": report})
+
+# ------------------------------------------------------- scheduled reports
+def report_scheduler():
+    while True:
+        try:
+            time.sleep(60)
+            now_local = datetime.now()
+            with _db_lock, connect() as c:
+                # Opportunistic session cleanup.
+                c.execute("DELETE FROM sessions WHERE expires_at<?", (now_ts(),))
+                defs = c.execute(
+                    "SELECT * FROM report_definitions WHERE schedule IN "
+                    "('daily','weekly')").fetchall()
+                for d in defs:
+                    if now_local.strftime("%H:%M") < d["schedule_time"]:
+                        continue
+                    last = d["last_run"][:10] if d["last_run"] else ""
+                    today = now_local.strftime("%Y-%m-%d")
+                    if d["schedule"] == "daily" and last >= today:
+                        continue
+                    if d["schedule"] == "weekly" and last:
+                        try:
+                            last_date = datetime.strptime(last, "%Y-%m-%d").date()
+                            if (now_local.date() - last_date).days < 7:
+                                continue
+                        except ValueError:
+                            pass
+                    vms = [public_vm(c, None, r) for r in
+                           c.execute("SELECT * FROM vms").fetchall()]
+                    audit_rows = [audit_public(r) for r in c.execute(
+                        "SELECT * FROM audit ORDER BY id DESC LIMIT 2000").fetchall()]
+                    report = build_report(
+                        d["template"], vms=vms, host=public_host(get_host(c)),
+                        audit=audit_rows,
+                        filters=json.loads(d["filters_json"] or "{}"))
+                    c.execute(
+                        "INSERT INTO report_runs(definition_id,template,status,"
+                        "rows,created_by,created_at) VALUES(?,?,'success',?,"
+                        "'system',?)",
+                        (d["id"], d["template"], len(report["rows"]), now_iso()))
+                    c.execute("UPDATE report_definitions SET last_run=? WHERE id=?",
+                              (now_iso(), d["id"]))
+                    audit(c, "system", "report.scheduled", d["name"],
+                          f"{d['template']}: {len(report['rows'])} rows")
+                c.commit()
+        except Exception:
+            pass  # scheduler must never take the app down
+
+# --------------------------------------------------------------------- TLS
+def ensure_certificate():
+    cert, key = DATA_DIR / "tls.crt", DATA_DIR / "tls.key"
+    if cert.exists() and key.exists():
+        return cert, key
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+        private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
+        sans = [x509.DNSName("localhost"),
+                x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+        certificate = (x509.CertificateBuilder().subject_name(subject)
+                       .issuer_name(subject).public_key(private.public_key())
+                       .serial_number(x509.random_serial_number())
+                       .not_valid_before(datetime.now(timezone.utc) - timedelta(days=1))
+                       .not_valid_after(datetime.now(timezone.utc) + timedelta(days=3650))
+                       .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+                       .sign(private, hashes.SHA256()))
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cert.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+        key.write_bytes(private.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+        key.chmod(0o600)
+        return cert, key
+    except Exception:
+        return None, None
+
+def main():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    init_db()
+    threading.Thread(target=report_scheduler, daemon=True).start()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"MosVM {VERSION} listening on http://{HOST}:{PORT}", flush=True)
+    if HTTPS_PORT:
+        cert, key = ensure_certificate()
+        if cert:
+            try:
+                https_server = ThreadingHTTPServer((HOST, HTTPS_PORT), Handler)
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(cert, key)
+                https_server.socket = context.wrap_socket(
+                    https_server.socket, server_side=True)
+                threading.Thread(target=https_server.serve_forever,
+                                 daemon=True).start()
+                print(f"MosVM {VERSION} listening on https://{HOST}:{HTTPS_PORT}",
+                      flush=True)
+            except Exception as exc:
+                print(f"HTTPS disabled: {exc}", flush=True)
+        else:
+            print("HTTPS disabled: could not create self-signed certificate "
+                  "(cryptography unavailable)", flush=True)
+    server.serve_forever()
+
+if __name__ == "__main__":
+    main()

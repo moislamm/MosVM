@@ -1,0 +1,1880 @@
+<!doctype html>
+<html lang="en" data-theme="midnight-teal">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MosVM</title><link rel="icon" href="/icon.png">
+<style>
+/* MosSuite design tokens — shared with MosNIC / MosAutomate. */
+:root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
+--mosnic-surface-muted:#f8fafc;--mosnic-text:#0f172a;--mosnic-muted:#64748b;
+--mosnic-border:#e2e8f0;--mosnic-accent:#0d9488;--mosnic-on-accent:#ffffff;
+--mosnic-focus:#0d9488;--mosnic-shadow:rgba(15,23,42,.08);
+--bg:var(--mosnic-bg);--card:var(--mosnic-surface);--ink:var(--mosnic-text);
+--muted:var(--mosnic-muted);--line:var(--mosnic-border);--accent:var(--mosnic-accent);
+--warn:#b45309;--bad:#b42318;--ok:#067647;--topbar:#0b1220;--topbar-ink:#f1f5f9}
+html[data-theme="midnight-teal"]{color-scheme:dark;--mosnic-bg:#0f172a;--mosnic-surface:#1e293b;
+--mosnic-surface-muted:#16233a;--mosnic-text:#f1f5f9;--mosnic-muted:#94a3b8;
+--mosnic-border:#334155;--mosnic-accent:#14b8a6;--mosnic-on-accent:#042f2e;
+--mosnic-focus:#14b8a6;--mosnic-shadow:rgba(0,0,0,.4);--warn:#fbbf24;--bad:#f87171;--ok:#34d399}
+html[data-theme="daylight"]{--mosnic-bg:#ffffff;--mosnic-surface:#f8fafc;
+--mosnic-surface-muted:#f1f5f9;--mosnic-text:#0f172a;--mosnic-muted:#475569;
+--mosnic-border:#e2e8f0;--mosnic-accent:#0d9488;--mosnic-on-accent:#ffffff;
+--mosnic-focus:#0d9488;--mosnic-shadow:rgba(15,23,42,.08);--topbar:#ffffff;--topbar-ink:#0f172a}
+html[data-theme="graphite-violet"]{color-scheme:dark;--mosnic-bg:#111827;--mosnic-surface:#1f2937;
+--mosnic-surface-muted:#182234;--mosnic-text:#f9fafb;--mosnic-muted:#9ca3af;
+--mosnic-border:#374151;--mosnic-accent:#8b5cf6;--mosnic-on-accent:#ffffff;
+--mosnic-focus:#8b5cf6;--mosnic-shadow:rgba(0,0,0,.45);--warn:#fbbf24;--bad:#f87171;--ok:#34d399;
+--topbar:#0b1120}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+background:var(--bg);color:var(--ink);font-size:13.5px}
+button,input,select,textarea{font:inherit}button{cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}
+a{color:var(--accent)}
+input,select,textarea{width:100%;border:1px solid var(--line);background:var(--mosnic-surface-muted);
+color:var(--ink);border-radius:8px;padding:7px 10px;font-size:12.5px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--mosnic-focus);outline-offset:1px}
+textarea{min-height:90px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px;font-weight:650}
+label.check{display:flex;gap:7px;align-items:center;color:var(--ink);font-size:13px;margin:8px 0}
+label.check input{width:auto}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;
+padding:6px 11px;font-weight:700;font-size:12.5px;text-decoration:none;display:inline-block}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--mosnic-on-accent)}
+.btn.danger{color:var(--bad)}.btn.danger-solid{background:var(--bad);border-color:var(--bad);color:#fff}
+.btn.sm{padding:4px 9px;font-size:11.5px}
+.chip{white-space:nowrap;border:1px solid var(--line);background:var(--mosnic-surface-muted);
+color:var(--muted);border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:700}
+.chip.active{background:rgba(20,184,166,.16);border-color:var(--accent);color:var(--accent)}
+button.chip:hover{border-color:var(--accent)}
+.tag{white-space:nowrap;border-radius:5px;padding:2px 7px;font-size:10.5px;font-weight:800;
+background:rgba(100,116,139,.18);color:var(--muted)}
+.tag.prod{background:rgba(52,211,153,.15);color:var(--ok)}
+.tag.lab{background:rgba(96,165,250,.15);color:#60a5fa}
+.tag.tpl{background:rgba(167,139,250,.16);color:#a78bfa}
+.tag.crit{background:rgba(248,113,113,.15);color:var(--bad)}
+.state{white-space:nowrap;font-size:11px;font-weight:800;border-radius:999px;padding:3px 9px}
+.state.on{background:rgba(52,211,153,.16);color:var(--ok)}
+.state.off{background:rgba(100,116,139,.25);color:var(--muted)}
+.state.susp{background:rgba(251,191,36,.16);color:var(--warn)}
+.state.bad{background:rgba(248,113,113,.16);color:var(--bad)}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;background:rgba(13,148,136,.14);
+color:var(--accent);font-size:11.5px;font-weight:700;white-space:nowrap}
+.pill.warn{background:rgba(251,191,36,.16);color:var(--warn)}
+.pill.bad{background:rgba(248,113,113,.16);color:var(--bad)}
+.pill.grey{background:var(--mosnic-surface-muted);color:var(--muted)}
+.muted{color:var(--muted)}.small{font-size:12px}.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.row{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.bar{height:5px;background:var(--mosnic-surface-muted);border:1px solid var(--line);
+border-radius:99px;overflow:hidden;min-width:52px}
+.bar i{display:block;height:100%;background:var(--accent)}
+.bar i.hot{background:#f59e0b}.bar i.crit{background:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;
+padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+tbody tr.vmrow{cursor:pointer}tbody tr.vmrow:hover{background:rgba(20,184,166,.05)}
+tr.sel{background:rgba(20,184,166,.09)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:14px;
+margin-bottom:13px;box-shadow:0 1px 3px var(--mosnic-shadow)}
+.card h3{margin:0;font-size:14px}
+.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.card-head p{margin:3px 0 0;color:var(--muted);font-size:12px}
+.card-toggle{flex:0 0 auto;background:var(--mosnic-surface-muted);color:var(--ink);
+border:1px solid var(--line);border-radius:8px;width:28px;height:28px;font-size:14px;line-height:1}
+.card.collapsed .card-body{display:none}.card-body{margin-top:12px}
+.notice{background:rgba(13,148,136,.12);border:1px solid var(--accent);padding:11px 14px;
+border-radius:12px;margin:12px 0;font-size:12.5px;line-height:1.55}
+.error{background:rgba(248,113,113,.12);border:1px solid var(--bad);color:var(--bad);
+padding:11px 14px;border-radius:12px;margin:12px 0;font-size:12.5px;line-height:1.55}
+.warnbox{background:rgba(251,191,36,.12);border:1px solid var(--warn);padding:11px 14px;
+border-radius:12px;margin:12px 0;font-size:12.5px;line-height:1.55}
+.empty{text-align:center;padding:34px 18px;color:var(--muted);line-height:1.65}
+.empty b{color:var(--ink);font-size:15px;display:block;margin-bottom:6px}
+.formgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.actions{display:flex;gap:8px;margin-top:13px;flex-wrap:wrap;align-items:center}
+.kv{display:grid;grid-template-columns:118px 1fr;gap:7px 10px;font-size:12.5px;margin:0}
+.kv dt{color:var(--muted)}.kv dd{margin:0;word-break:break-word}
+.tabs{display:flex;gap:5px;margin:12px 0;flex-wrap:wrap}
+.tabs button{border:1px solid var(--line);background:transparent;border-radius:8px;
+padding:5px 10px;font-size:11.5px;font-weight:700;color:var(--muted)}
+.tabs button.active{background:var(--accent);color:var(--mosnic-on-accent);border-color:var(--accent)}
+.badge{background:#f59e0b;color:#451a03;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:800}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px}
+.dot.bad{background:var(--bad)}.dot.warn{background:#f59e0b}.dot.grey{background:#64748b}
+.theme{display:flex;background:var(--mosnic-surface-muted);border:1px solid var(--line);
+border-radius:12px;padding:3px}
+.theme button{border:0;background:transparent;color:var(--muted);padding:6px 9px;
+border-radius:9px;font-size:11.5px;font-weight:750;white-space:nowrap}
+.theme button.active{background:var(--accent);color:var(--mosnic-on-accent)}
+/* login / setup */
+.authwrap{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px}
+.authcard{width:min(430px,94vw);background:var(--card);border:1px solid var(--line);
+border-radius:18px;padding:30px 28px;box-shadow:0 12px 40px var(--mosnic-shadow)}
+.authcard .logo{width:76px;height:76px;border-radius:9999px;object-fit:cover;display:block;
+margin:0 auto 12px;box-shadow:0 0 0 2px var(--line)}
+.authcard h1{margin:0;text-align:center;font-size:26px;letter-spacing:-.02em}
+.authcard .sub{text-align:center;color:var(--muted);font-size:12.5px;margin:5px 0 8px;line-height:1.55}
+.authcard .btn.primary{width:100%;padding:11px;margin-top:16px;font-size:14px}
+.authcard .theme{margin:18px auto 0;width:fit-content}
+.authfoot{text-align:center;color:var(--muted);font-size:11.5px;margin-top:14px}
+/* B1 shell */
+.topbar{display:flex;gap:13px;align-items:center;background:var(--topbar);color:var(--topbar-ink);
+padding:10px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap;position:sticky;top:0;z-index:40}
+.topbar .brand{display:flex;gap:10px;align-items:center}
+.topbar .brand img{width:38px;height:38px;border-radius:9999px;object-fit:cover;box-shadow:0 0 0 1px var(--line)}
+.topbar .brand b{font-size:16px}.topbar .brand div div{font-size:11px;color:var(--muted)}
+.topbar input.search{flex:1;max-width:520px;min-width:200px}
+.topbar .who{font-size:12.5px;color:var(--muted);white-space:nowrap}
+.topbar .who b{color:var(--topbar-ink)}
+.strip{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:8px 18px;
+color:var(--muted);font-size:12.5px;border-bottom:1px solid var(--line);
+background:var(--mosnic-surface-muted)}
+.strip b{color:var(--accent)}
+.strip .meter{display:flex;gap:6px;align-items:center}
+.strip .meter .bar{width:74px}
+.strip .spacer{margin-left:auto}
+.b1{display:grid;grid-template-columns:242px minmax(0,1fr) 348px;align-items:start}
+.b1.noinsp{grid-template-columns:242px minmax(0,1fr)}
+.tree{background:var(--topbar);color:var(--topbar-ink);border-right:1px solid var(--line);
+padding:15px 13px;font-size:13px;position:sticky;top:59px;max-height:calc(100dvh - 59px);overflow-y:auto}
+html[data-theme="daylight"] .tree{background:#f8fafc}
+.tree h4{margin:16px 0 5px;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em}
+.tree button{display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;
+border:0;background:transparent;color:inherit;text-align:left;padding:6px 9px;border-radius:8px;
+font-size:13px;line-height:1.35}
+.tree button:hover{background:rgba(20,184,166,.12)}
+.tree button.sel{background:rgba(20,184,166,.18);color:var(--accent);font-weight:700}
+.tree .cnt{color:var(--muted);font-size:11px}
+.main{padding:16px;min-width:0}
+.insp{border-left:1px solid var(--line);background:var(--card);padding:16px;
+position:sticky;top:59px;max-height:calc(100dvh - 59px);overflow-y:auto}
+.insp h2{margin:0;font-size:16px;word-break:break-word}
+.pane{margin-top:14px;background:var(--topbar);color:var(--topbar-ink);
+border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+html[data-theme="daylight"] .pane{background:var(--card);color:var(--ink)}
+.pane .log{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.9;
+max-height:260px;overflow-y:auto}
+.pane input{max-width:260px}
+.menuwrap{position:relative;display:inline-block}
+.menu{position:absolute;right:0;top:calc(100% + 4px);z-index:50;min-width:210px;
+background:var(--card);border:1px solid var(--line);border-radius:11px;padding:6px;
+box-shadow:0 10px 30px var(--mosnic-shadow)}
+.menu button{display:block;width:100%;text-align:left;border:0;background:transparent;
+color:var(--ink);padding:7px 10px;border-radius:7px;font-size:12.5px;font-weight:600}
+.menu button:hover{background:rgba(20,184,166,.12)}
+.menu button.danger{color:var(--bad)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:5px 2px}
+.menu label.check{margin:4px 8px;font-size:12.5px}
+.modalback{position:fixed;inset:0;background:rgba(2,6,23,.62);z-index:80;
+display:flex;align-items:center;justify-content:center;padding:18px}
+.modal{width:min(460px,94vw);background:var(--card);border:1px solid var(--line);
+border-radius:16px;padding:22px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+.modal h3{margin:0 0 8px;font-size:16px}
+.modal p{color:var(--muted);line-height:1.6;font-size:13px;margin:0 0 6px}
+#toasts{position:fixed;right:16px;bottom:16px;z-index:90;display:flex;flex-direction:column;gap:8px}
+.toast{background:var(--card);border:1px solid var(--accent);border-left:5px solid var(--accent);
+color:var(--ink);border-radius:11px;padding:11px 14px;font-size:12.5px;max-width:min(400px,90vw);
+box-shadow:0 10px 30px var(--mosnic-shadow);line-height:1.5}
+.toast.err{border-color:var(--bad);border-left-color:var(--bad)}
+.toast.warn{border-color:var(--warn);border-left-color:var(--warn)}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);
+border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:13px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:12px 14px}
+.stat span{font-size:10.5px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.05em}
+.stat strong{display:block;font-size:23px;margin:3px 0 1px}
+.stat small{color:var(--muted);font-size:11px}
+.seg{display:flex;gap:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;width:fit-content}
+.seg button{border:0;background:var(--mosnic-surface-muted);color:var(--muted);
+padding:8px 16px;font-weight:750;font-size:12.5px}
+.seg button.active{background:var(--accent);color:var(--mosnic-on-accent)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:11px}
+.filters input,.filters select{width:auto;flex:1;min-width:130px}
+.filters input[type="search"]{flex:2;min-width:180px}
+pre.output{background:#020617;color:#a7f3d0;border:1px solid var(--line);border-radius:12px;
+padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.55;
+white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
+@media(max-width:1240px){.b1,.b1.noinsp{grid-template-columns:220px minmax(0,1fr)}
+.insp{grid-column:2;border-left:0;border-top:1px solid var(--line);position:static;max-height:none}}
+@media(max-width:860px){.b1,.b1.noinsp{grid-template-columns:minmax(0,1fr)}
+.tree{position:static;max-height:none;border-right:0;border-bottom:1px solid var(--line)}
+.insp{grid-column:1}.formgrid{grid-template-columns:1fr}
+.topbar input.search{max-width:none;order:5;flex-basis:100%}}
+</style></head>
+<body>
+<div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
+<img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+<p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
+<div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const THEMES=[['daylight','Daylight'],['midnight-teal','Midnight Teal'],['graphite-violet','Graphite Violet']];
+function applyTheme(t){if(!THEMES.some(x=>x[0]===t))t='midnight-teal';
+ document.documentElement.dataset.theme=t;try{localStorage.setItem('mosvm-theme',t)}catch(e){}
+ $$('.theme button').forEach(b=>b.classList.toggle('active',b.dataset.theme===t));}
+try{applyTheme(localStorage.getItem('mosvm-theme')||'midnight-teal')}catch(e){applyTheme('midnight-teal')}
+function themeSwitcher(){const cur=document.documentElement.dataset.theme;
+ return `<div class="theme" role="group" aria-label="Theme">${THEMES.map(([v,l])=>
+ `<button type="button" data-theme="${v}" class="${v===cur?'active':''}">${l}</button>`).join('')}</div>`;}
+
+const COLUMNS=[['state','State'],['guest_os','Guest OS'],['ip','IP'],['vcpus','vCPU'],
+ ['ram','RAM'],['usage','Usage'],['network','Network'],['owner','Owner'],['tags','Tags'],
+ ['health','Health'],['snapshots','Snaps']];
+let savedCols={};try{savedCols=JSON.parse(localStorage.getItem('mosvm-columns')||'{}')}catch(e){}
+const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:null,
+ tab:'summary',checked:new Set(),views:[],columns:Object.fromEntries(
+ COLUMNS.map(([k])=>[k,savedCols[k]!==false])),
+ filters:{q:'',state:'',folder:'',owner:'',health:'',tag:''},
+ bottomTab:'tasks',bottomQ:'',bottomCollapsed:false,menuFor:null,colMenu:false,
+ provMode:'clone',provSource:'',hostAuth:{},hostTest:{},approvalsStatus:'pending',
+ tasksStatus:'',tasksQ:'',auditQ:'',auditAction:'',auditUser:'',auditRows:null,
+ users:null,roles:null,editingUser:null,definitions:null,reportPreview:null,
+ reportTemplate:'inventory',helpTopics:null,settings:null,consoleInfo:null,
+ expandedSnaps:new Set(),modalOpen:false,refreshTimer:null,detailFor:null,
+ approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null};
+
+function can(p){const perms=S.user?.permissions||[];
+ return perms.includes(p)||perms.includes('*');}
+function vms(){return S.overview?.vms||[]}
+function host(){return S.overview?.host||{}}
+function counts(){return S.overview?.counts||{}}
+function vmById(id){return vms().find(v=>String(v.id)===String(id))||null}
+function selectedVm(){return vmById(S.selectedId)}
+function vmCan(vm,what){if(what==='operate')return can('vms.operate')&&vm?.perms?.operate!==false;
+ if(what==='delete')return can('vms.delete')&&vm?.perms?.delete!==false;return false;}
+
+async function api(path,opts={}){const r=await fetch(path,{headers:{'Content-Type':'application/json'},
+ credentials:'same-origin',...opts});
+ const d=await r.json().catch(()=>({}));
+ if(r.status===401&&S.user){S.user=null;renderLogin('Your session has expired — please sign in again.');}
+ if(!r.ok)throw new Error(d.error||d.message||('Request failed ('+r.status+')'));
+ return d;}
+const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body??{})});
+const patch=(path,body)=>api(path,{method:'PATCH',body:JSON.stringify(body??{})});
+const del=(path,body)=>api(path,{method:'DELETE',body:body?JSON.stringify(body):undefined});
+const asList=(d,key)=>Array.isArray(d)?d:(d?.[key]||d?.items||[]);
+
+function toast(text,kind=''){const el=document.createElement('div');
+ el.className='toast '+kind;el.textContent=text;$('#toasts').appendChild(el);
+ setTimeout(()=>el.remove(),kind==='err'?8000:5200);}
+function actionToast(r,fallback){if(r?.approval_required){
+  toast((r.message||'Approval required')+' — request sent to Approvals.','warn');}
+ else toast(r?.message||fallback||'Done.');}
+async function busy(btn,fn){if(btn){btn.disabled=true;btn.dataset.label=btn.innerHTML;
+  btn.innerHTML='<span class="spin"></span> Working…';}
+ try{return await fn();}finally{if(btn&&btn.isConnected){btn.disabled=false;
+  btn.innerHTML=btn.dataset.label||btn.innerHTML;}}}
+
+function confirmModal({title,body,confirmLabel='Confirm',danger=false,inputLabel=null,
+ inputPlaceholder='',inputRequired=false}){return new Promise(resolve=>{
+ S.modalOpen=true;
+ $('#modalRoot').innerHTML=`<div class="modalback"><div class="modal" role="dialog" aria-modal="true">
+  <h3>${esc(title)}</h3><p>${esc(body)}</p>
+  ${inputLabel?`<label>${esc(inputLabel)}</label>
+   <textarea id="modalInput" placeholder="${esc(inputPlaceholder)}" style="min-height:64px"></textarea>`:''}
+  <div class="actions" style="justify-content:flex-end">
+   <button class="btn" id="modalCancel">Cancel</button>
+   <button class="btn ${danger?'danger-solid':'primary'}" id="modalOk">${esc(confirmLabel)}</button>
+  </div></div></div>`;
+ const done=v=>{$('#modalRoot').innerHTML='';S.modalOpen=false;resolve(v);};
+ $('#modalCancel').onclick=()=>done(null);
+ $('.modalback').onclick=e=>{if(e.target.classList.contains('modalback'))done(null);};
+ $('#modalOk').onclick=()=>{const v=inputLabel?$('#modalInput').value.trim():'';
+  if(inputRequired&&!v){toast(inputLabel+' is required.','err');return;}
+  done(inputLabel?v:true);};
+ const inp=$('#modalInput');if(inp)inp.focus();else $('#modalOk').focus();});}
+
+function fmtRam(mb){const n=+mb;if(!n)return '—';
+ return n>=1024?((n/1024)%1?(n/1024).toFixed(1):(n/1024))+' GB':n+' MB';}
+function fmtDate(v){if(!v)return '—';const d=new Date(v);
+ return isNaN(d)?String(v):d.toLocaleString();}
+function fmtUptime(s){s=+s;if(!s)return '—';const d=Math.floor(s/86400),
+ h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
+ return d?d+'d '+h+'h':h?h+'h '+m+'m':m+'m';}
+function statePill(vm){const s=String(vm.state||'unknown').toLowerCase();
+ if(vm.missing)return '<span class="state bad">● Missing</span>';
+ const cls=s==='running'?'on':(s==='suspended'||s==='paused')?'susp':'off';
+ const dot=s==='running'?'●':(s==='suspended'||s==='paused')?'◐':'○';
+ return `<span class="state ${cls}">${dot} ${esc(s.charAt(0).toUpperCase()+s.slice(1))}</span>`;}
+function tagChip(t){const u=String(t).toUpperCase();
+ const cls=u==='PROD'||u==='PRODUCTION'?'prod':u==='LAB'?'lab':
+ (u==='TEMPLATE'||u==='TPL')?'tpl':u==='CRITICAL'||u==='CRIT'?'crit':'';
+ return `<span class="tag ${cls}">${esc(u)}</span>`;}
+function healthPill(h){if(!h)return '<span class="muted">—</span>';
+ const cls=/crit|fail|missing|error|unhealthy/i.test(h)?'bad':
+ /warn|suspend|attention|stale|degraded/i.test(h)?'warn':
+ /healthy|ok|good/i.test(h)?'':'grey';
+ return `<span class="pill ${cls}">${esc(h)}</span>`;}
+function usageBars(vm){const cpu=vm.cpu_pct??vm.cpu_percent,mem=vm.mem_pct??vm.mem_percent;
+ if(cpu==null&&mem==null)return '<span class="muted">—</span>';
+ const bar=(label,v)=>v==null?'':`<div class="small muted">${label} ${esc(Math.round(+v))}%</div>
+  <div class="bar"><i class="${+v>=90?'crit':+v>=70?'hot':''}" style="width:${Math.min(100,Math.max(0,+v))}%"></i></div>`;
+ return `<div style="min-width:86px">${bar('CPU',cpu)}<div style="height:4px"></div>${bar('MEM',mem)}</div>`;}
+function meter(label,pct){if(pct==null||isNaN(+pct))return `<span class="meter">${esc(label)} —</span>`;
+ const v=Math.min(100,Math.max(0,+pct));
+ return `<span class="meter">${esc(label)} <span class="bar"><i class="${v>=90?'crit':v>=70?'hot':''}"
+  style="width:${v}%"></i></span> ${esc(Math.round(v))}%</span>`;}
+function card(id,title,summary,body){return `<section class="card" data-card="${esc(id)}">
+ <div class="card-head"><div><h3>${esc(title)}</h3>${summary?`<p>${esc(summary)}</p>`:''}</div>
+ <button type="button" class="card-toggle" data-act="toggle-card" aria-label="Collapse or expand">▾</button></div>
+ <div class="card-body">${body}</div></section>`;}
+function downloadCsv(filename,rows){const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ const csv=rows.map(r=>r.map(q).join(',')).join('\r\n');
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+ a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);}
+
+/* ---------- boot / auth ---------- */
+async function boot(){try{S.status=await api('/api/status');}
+ catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
+  <img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+  <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
+  <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
+ if(S.status.setup_required)return renderSetup();
+ if(!S.status.authenticated)return renderLogin();
+ S.user=S.status.user;await enterApp();}
+
+function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
+ <img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+ <p class="sub">First-run setup — create the Super Admin account.<br>
+ VMware Workstation control over SSH · nothing installed on the host.</p>
+ ${err?`<div class="error">${esc(err)}</div>`:''}
+ <form id="setupForm">
+  <label>Username</label><input name="username" required autocomplete="username">
+  <label>Display name</label><input name="display_name" required autocomplete="name">
+  <label>Email</label><input name="email" type="email" required autocomplete="email">
+  <label>Password (minimum 10 characters)</label>
+  <input name="password" type="password" required minlength="10" autocomplete="new-password">
+  <label>Confirm password</label>
+  <input name="confirm" type="password" required minlength="10" autocomplete="new-password">
+  <button class="btn primary" type="submit">Create Super Admin</button>
+ </form>${themeSwitcher()}
+ <div class="authfoot">MosVM ${esc(S.status?.version||'')} · MosSuite</div></div></div>`;
+ $('#setupForm').onsubmit=async e=>{e.preventDefault();const f=e.target;
+  const d=Object.fromEntries(new FormData(f));
+  if(d.password.length<10)return renderSetup('Password must be at least 10 characters.');
+  if(d.password!==d.confirm)return renderSetup('Passwords do not match.');
+  await busy(f.querySelector('button[type=submit]'),async()=>{try{
+   const r=await post('/api/setup',{username:d.username.trim(),
+    display_name:d.display_name.trim(),email:d.email.trim(),password:d.password});
+   toast(r.message||'Super Admin created.');
+   S.status=await api('/api/status');
+   if(S.status.authenticated){S.user=S.status.user;await enterApp();}
+   else renderLogin('Super Admin created — please sign in.');
+  }catch(err2){renderSetup(err2.message);}});};}
+function renderLogin(msg=''){clearInterval(S.refreshTimer);
+ $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
+ <img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+ <p class="sub">Enterprise Ops for VMware Workstation.<br>
+ Agentless over SSH/vmrun — nothing installed on the host.</p>
+ ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
+ <form id="loginForm">
+  <label>Username</label><input name="username" required autocomplete="username">
+  <label>Password</label><input name="password" type="password" required autocomplete="current-password">
+  <button class="btn primary" type="submit">Sign in</button>
+ </form>${themeSwitcher()}
+ <div class="authfoot">MosVM ${esc(S.status?.version||'')} · MosSuite</div></div></div>`;
+ $('#loginForm').onsubmit=async e=>{e.preventDefault();const f=e.target;
+  const d=Object.fromEntries(new FormData(f));
+  await busy(f.querySelector('button[type=submit]'),async()=>{try{
+   await post('/api/login',{username:d.username.trim(),password:d.password});
+   S.status=await api('/api/status');S.user=S.status.user;await enterApp();
+  }catch(err){renderLogin(err.message);}});};}
+
+async function enterApp(){renderShell();
+ await refreshOverview(true).catch(e=>toast(e.message,'err'));
+ loadViews();
+ clearInterval(S.refreshTimer);
+ S.refreshTimer=setInterval(()=>{if(!S.modalOpen&&S.user)
+  refreshOverview(false).catch(()=>{});},30000);}
+
+async function refreshOverview(force){const d=await api('/api/overview');
+ S.overview=d;
+ if(S.selectedId&&!vmById(S.selectedId)){S.selectedId=null;S.detail=null;}
+ if(!S.selectedId&&vms().length)S.selectedId=vms()[0].id;
+ renderBadges();renderStrip();renderTree();
+ const active=document.activeElement;
+ const typing=active&&['INPUT','TEXTAREA','SELECT'].includes(active.tagName)
+  &&active.closest('#centre,#inspector');
+ if(force||!typing){renderCentre();renderInspector();}
+ renderBottom();}
+async function loadViews(){try{S.views=asList(await api('/api/views'),'views');
+ if(S.page==='vms')renderCentre();}catch(e){S.views=[];}}
+
+
+/* ---------- shell ---------- */
+const PAGES=[['vms','Virtual Machines'],['provision','Provision'],
+ ['snapshots','Snapshots'],['reports','Reports & schedules'],
+ ['logs','Logs & audit'],['users','Users & roles'],['approvals','Approvals'],
+ ['tasks','Tasks'],['host','Host & SSH settings'],['help','Help']];
+function pageVisible(p){if(p==='users')return can('users.manage');
+ if(p==='logs')return can('audit.view');
+ if(p==='provision')return can('vms.provision');
+ if(p==='approvals')return can('approvals.approve')||can('vms.operate')||can('vms.delete');
+ return true;}
+function renderShell(){const u=S.user||{};
+ $('#app').innerHTML=`
+ <header class="topbar">
+  <div class="brand"><img src="/icon.png" alt="Mo">
+   <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
+  <input class="search" id="globalSearch" type="search"
+   placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
+   value="${esc(S.filters.q)}" aria-label="Global search">
+  <span id="topBadges" class="row"></span>
+  ${can('vms.provision')?'<button class="btn primary" data-act="goto" data-page="provision">+ New VM</button>':''}
+  ${themeSwitcher()}
+  <span class="who"><b>${esc(u.display_name||u.username||'')}</b> · ${esc(u.role||'')}</span>
+  <button class="btn sm" data-act="logout">Sign out</button>
+ </header>
+ <div class="strip" id="strip"></div>
+ <div class="b1" id="layout">
+  <aside class="tree" id="tree"></aside>
+  <main class="main"><div id="centre"></div><div id="bottom"></div></main>
+  <aside class="insp" id="inspector"></aside>
+ </div>`;
+ renderBadges();renderStrip();renderTree();renderCentre();renderInspector();renderBottom();}
+function renderBadges(){const el=$('#topBadges');if(!el)return;const c=counts();
+ el.innerHTML=`
+  <button class="btn" data-act="goto" data-page="approvals">Approvals
+   ${c.pending_approvals?`<span class="badge">${esc(c.pending_approvals)}</span>`:''}</button>
+  <button class="btn" data-act="goto" data-page="tasks">Tasks
+   ${c.running_tasks?`<span class="badge">${esc(c.running_tasks)}</span>`:''}</button>`;}
+function renderStrip(){const el=$('#strip');if(!el)return;const h=host(),c=counts();
+ const state=String(h.state||(h.configured?'unknown':'not configured'));
+ const dotCls=/connect|online|ok|ready/i.test(state)?'':
+  /error|fail|unreach|offline/i.test(state)?'bad':'warn';
+ el.innerHTML=`
+  <span>Home › Hosts › <b>${esc(h.address||'not configured')}</b> ›
+   ${esc((PAGES.find(p=>p[0]===S.page)||[])[1]||'')}</span>
+  <span><span class="dot ${h.configured?dotCls:'grey'}"></span>
+   SSH ${esc(state)}${h.auth_method?' ('+esc(h.auth_method)+')':''}
+   ${h.ssh_user?'· '+esc(h.ssh_user):''}</span>
+  <span>Workstation ${esc(h.workstation_version||'—')}</span>
+  <span><b>${esc(c.running??0)}/${esc(c.total??0)}</b> running</span>
+  ${meter('Host CPU',h.last_seen?h.cpu_pct:null)}${meter('MEM',h.last_seen?h.mem_pct:null)}${meter('Disk',h.last_seen?h.disk_pct:null)}
+  ${h.mem_total_mb?`<span class="small">${esc(fmtRam(h.mem_used_mb))} / ${esc(fmtRam(h.mem_total_mb))}</span>`:''}
+  ${h.disk_total_gb?`<span class="small">${esc(h.disk_free_gb)} GB free of ${esc(h.disk_total_gb)} GB</span>`:''}
+  <span>Uptime ${esc(fmtUptime(h.uptime_s))}</span>
+  <span>${h.last_seen?'Updated '+esc(fmtDate(h.last_seen)):'Not contacted yet'}</span>
+  ${h.last_error?`<span style="color:var(--bad)">Error: ${esc(h.last_error)}</span>`:''}
+  <span class="spacer row">
+   <button class="btn sm" data-act="collapse-all">Collapse all</button>
+   <button class="btn sm" data-act="expand-all">Expand all</button>
+   ${(can('host.manage')||can('vms.operate'))&&h.configured?
+    '<button class="btn sm" data-act="refresh-host">Refresh inventory</button>':''}
+  </span>`;}
+function folders(){const set=new Map();
+ ['Production','Lab','Templates'].forEach(f=>set.set(f,0));
+ vms().forEach(v=>{const f=v.folder||'Unfiled';set.set(f,(set.get(f)||0)+1);});
+ return [...set.entries()].sort((a,b)=>a[0].localeCompare(b[0]));}
+function allTags(){const set=new Map();
+ ['PROD','CRITICAL','LAB','TEMPLATE'].forEach(t=>set.set(t,0));
+ vms().forEach(v=>(v.tags||[]).forEach(t=>{const u=String(t).toUpperCase();
+  set.set(u,(set.get(u)||0)+1);}));
+ if(vms().some(v=>v.critical))set.set('CRITICAL',vms().filter(v=>v.critical).length);
+ if(vms().some(v=>v.template))set.set('TEMPLATE',vms().filter(v=>v.template).length);
+ return [...set.entries()].sort((a,b)=>a[0].localeCompare(b[0]));}
+function renderTree(){const el=$('#tree');if(!el)return;const c=counts();
+ el.innerHTML=`<b>Inventory</b>
+  <button data-act="tree-all" class="${S.page==='vms'&&!S.filters.folder&&!S.filters.tag?'sel':''}">
+   <span>All VMs</span><span class="cnt">${esc(c.total??vms().length)}</span></button>
+  <h4>Folders</h4>
+  ${folders().map(([f,n])=>`<button data-act="tree-folder" data-folder="${esc(f)}"
+   class="${S.filters.folder===f?'sel':''}"><span>▸ ${esc(f)}</span>
+   <span class="cnt">${esc(n)}</span></button>`).join('')}
+  <h4>Tags</h4>
+  ${allTags().map(([t,n])=>`<button data-act="tree-tag" data-tag="${esc(t)}"
+   class="${S.filters.tag===t?'sel':''}"><span>${tagChip(t)}</span>
+   <span class="cnt">${esc(n)}</span></button>`).join('')}
+  <h4>Manage</h4>
+  ${PAGES.filter(([p])=>pageVisible(p)).map(([p,label])=>
+   `<button data-act="goto" data-page="${p}" class="${S.page===p?'sel':''}">
+    <span>${esc(label)}</span>${p==='approvals'&&c.pending_approvals?
+    `<span class="badge">${esc(c.pending_approvals)}</span>`:
+    p==='tasks'&&c.running_tasks?`<span class="badge">${esc(c.running_tasks)}</span>`:''}
+   </button>`).join('')}
+  <h4>Host</h4>
+  <div class="small" style="line-height:1.7;padding:0 9px">
+   <span class="dot ${host().configured?'':'grey'}"></span>${esc(host().address||'Not configured')}<br>
+   <span class="muted">Agentless SSH/vmrun — nothing installed on the host.</span></div>`;}
+function gotoPage(p){S.page=p;S.menuFor=null;S.colMenu=false;
+ renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
+ window.scrollTo(0,0);}
+
+/* ---------- host setup wizard (reused) ---------- */
+function hostForm(prefix){const h={...host(),...(S.hostDraft[prefix]||{})};
+ const auth=S.hostAuth[prefix]||h.auth_method||'password';
+ const test=S.hostTest[prefix];
+ const ro=!can('host.manage');
+ return `<form class="hostForm" data-prefix="${esc(prefix)}">
+  ${ro?'<div class="warnbox">You do not have the <b>host.manage</b> permission, so host settings are read-only for your account.</div>':''}
+  <div class="formgrid">
+   <div><label>Host address</label>
+    <input name="address" required value="${esc(h.address||'192.168.1.10')}" ${ro?'disabled':''}></div>
+   <div><label>SSH port</label>
+    <input name="port" type="number" min="1" max="65535" value="${esc(h.port||22)}" ${ro?'disabled':''}></div>
+   <div><label>SSH user</label>
+    <input name="ssh_user" required value="${esc(h.ssh_user||'youruser')}" ${ro?'disabled':''}></div>
+   <div><label>Workstation version</label>
+    <input name="workstation_version" value="${esc(h.workstation_version||'16.2.5')}" ${ro?'disabled':''}></div>
+  </div>
+  <label>SSH authentication</label>
+  <div class="seg" role="group" aria-label="SSH authentication method">
+   <button type="button" data-act="host-auth" data-prefix="${esc(prefix)}" data-method="password"
+    class="${auth==='password'?'active':''}">Password</button>
+   <button type="button" data-act="host-auth" data-prefix="${esc(prefix)}" data-method="key"
+    class="${auth==='key'?'active':''}">Private key</button>
+  </div>
+  ${auth==='password'?`<label>SSH password ${h.has_password?'(saved — leave blank to keep)':''}</label>
+   <input name="password" type="password" autocomplete="new-password"
+    placeholder="${h.has_password?'saved — leave blank to keep':'SSH password for the host user'}"
+    ${ro?'disabled':''}>`
+  :`<label>SSH private key ${h.has_key?'(saved — leave blank to keep)':''}</label>
+   <textarea name="private_key" autocomplete="off" spellcheck="false"
+    placeholder="${h.has_key?'saved — leave blank to keep':'-----BEGIN OPENSSH PRIVATE KEY-----'}"
+    ${ro?'disabled':''}></textarea>
+   <label>Key passphrase (if the key has one)</label>
+   <input name="passphrase" type="password" autocomplete="new-password"
+    placeholder="Leave blank if none / to keep saved" ${ro?'disabled':''}>`}
+  <div class="formgrid">
+   <div><label>VM folder</label>
+    <input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/vmware')}" ${ro?'disabled':''}></div>
+   <div><label>ISO folder</label>
+    <input name="iso_folder" value="${esc(h.iso_folder||'/home/you/vmware')}"
+     placeholder="/home/you/vmware" ${ro?'disabled':''}></div>
+   <div><label>vmrun path</label>
+    <input name="vmrun_path" value="${esc(h.vmrun_path||'')}" placeholder="Auto-detect" ${ro?'disabled':''}></div>
+   <div><label>Saved host key fingerprint</label>
+    <input value="${esc(h.host_key_fingerprint||'Not recorded yet')}" disabled></div>
+  </div>
+  <p class="small muted" style="line-height:1.6">Secrets are write-only: they are sent to MosVM
+   once, stored encrypted, and never shown again. Nothing is installed on the Mint host —
+   MosVM drives the already-installed <span class="mono">vmrun</span> over SSH.</p>
+  <div class="actions">
+   <button type="button" class="btn" data-act="host-test" data-prefix="${esc(prefix)}" ${ro?'disabled':''}>Test connection</button>
+   <button type="submit" class="btn primary" ${ro?'disabled':''}>Save &amp; connect</button>
+  </div>
+  <div id="hostTest-${esc(prefix)}">${test?hostTestHtml(test):''}</div>
+ </form>`;}
+function hostTestHtml(t){if(t.error)return `<div class="error">Test failed: ${esc(t.error)}</div>`;
+ return `<div class="${t.host_key_changed?'warnbox':'notice'}">
+  <b>${esc(t.message||'Connection OK')}</b><br>
+  ${t.vmx_count!=null?`VMs found: <b>${esc(t.vmx_count)}</b> · `:''}
+  ${t.running_count!=null?`Running: <b>${esc(t.running_count)}</b><br>`:''}
+  ${t.fingerprint?`Host key fingerprint: <span class="mono">${esc(t.fingerprint)}</span><br>`:''}
+  ${t.host_key_changed?'<b>Warning: the host key has changed</b> since it was first recorded. '+
+   'Only continue if you know why (for example the host was rebuilt).':''}
+ </div>`;}
+function readHostForm(prefix){const form=$(`.hostForm[data-prefix="${prefix}"]`);
+ const d=Object.fromEntries(new FormData(form));
+ const auth=S.hostAuth[prefix]||host().auth_method||'password';
+ const body={address:(d.address||'').trim(),port:+(d.port||22),
+  ssh_user:(d.ssh_user||'').trim(),auth_method:auth,
+  vm_folder:(d.vm_folder||'').trim(),iso_folder:(d.iso_folder||'').trim(),
+  vmrun_path:(d.vmrun_path||'').trim(),
+  workstation_version:(d.workstation_version||'').trim()};
+ if(auth==='password'){if(d.password)body.password=d.password;}
+ else{if(d.private_key&&d.private_key.trim())body.private_key=d.private_key;
+  if(d.passphrase)body.passphrase=d.passphrase;}
+ return body;}
+
+/* ---------- centre dispatch ---------- */
+function renderCentre(){const el=$('#centre');if(!el)return;
+ const layout=$('#layout');
+ if(layout)layout.classList.toggle('noinsp',S.page!=='vms');
+ const fn={vms:viewVms,provision:viewProvision,snapshots:viewSnapshots,
+  reports:viewReports,logs:viewLogs,users:viewUsers,approvals:viewApprovals,
+  tasks:viewTasks,host:viewHost,help:viewHelp}[S.page]||viewVms;
+ el.innerHTML=fn();bindCentre();}
+function bindCentre(){/* forms use delegated submit; page loaders run here */
+ if(S.page==='users'&&S.users===null)loadUsers();
+ if(S.page==='reports'&&S.definitions===null)loadDefinitions();
+ if(S.page==='help'&&S.helpTopics===null)loadHelp();
+ if(S.page==='host'&&S.settings===null&&(can('host.manage')||can('settings.manage')))loadSettings();
+ if(S.page==='logs'&&S.auditRows===null)loadAudit();
+ if(S.page==='approvals'&&S.approvalsRows===null)loadApprovals();
+ if(S.page==='tasks'&&S.tasksRows===null)loadTasks();}
+function loadingCard(title){return card('loading',title,'',
+ '<p class="small"><span class="spin"></span> Loading…</p>');}
+
+/* ---------- VMs page ---------- */
+function filteredVms(){const f=S.filters,q=f.q.trim().toLowerCase();
+ return vms().filter(v=>{
+  if(f.state&&String(v.state||'').toLowerCase()!==f.state)return false;
+  if(f.folder&&(v.folder||'Unfiled')!==f.folder)return false;
+  if(f.owner&&!String(v.owner||'').toLowerCase().includes(f.owner.toLowerCase()))return false;
+  if(f.health&&String(v.health||'').toLowerCase()!==f.health.toLowerCase())return false;
+  if(f.tag){const tags=(v.tags||[]).map(t=>String(t).toUpperCase());
+   const hit=tags.includes(f.tag)||(f.tag==='CRITICAL'&&v.critical)
+    ||(f.tag==='TEMPLATE'&&v.template);
+   if(!hit)return false;}
+  if(q){const hay=[v.name,v.guest_os,v.ip,v.owner,v.folder,v.network,v.health,
+    ...(v.tags||[])].join(' ').toLowerCase();
+   if(!hay.includes(q))return false;}
+  return true;});}
+function viewVms(){const h=host(),f=S.filters;
+ let html='';
+ if(!h.configured){html+=card('host-wizard','Connect your VMware host',
+  'MosVM talks to VMware Workstation on your Linux Mint host over SSH/vmrun. Nothing is installed on the host.',
+  hostForm('wizard'));}
+ else if(/error|fail|unreach|offline/i.test(String(h.state||''))){
+  html+=`<div class="error"><b>Host connection problem.</b>
+   ${esc(h.last_error||('SSH state: '+(h.state||'unknown')))}
+   <button class="btn sm" data-act="goto" data-page="host" style="margin-left:8px">Host &amp; SSH settings</button></div>`;}
+ const states=[...new Set(vms().map(v=>String(v.state||'').toLowerCase()).filter(Boolean))];
+ const healths=[...new Set(vms().map(v=>v.health).filter(Boolean))];
+ const bulk=`
+  <div class="row" style="margin-bottom:11px" id="bulkBar">
+   ${can('vms.operate')?`<button class="btn sm primary" data-act="bulk" data-action="start">▶ Start</button>
+   <button class="btn sm" data-act="bulk" data-action="shutdown">Shutdown</button>
+   <button class="btn sm" data-act="bulk" data-action="restart">Restart</button>
+   <button class="btn sm" data-act="bulk" data-action="suspend">Suspend</button>
+   <button class="btn sm danger" data-act="bulk" data-action="hard_off">Hard off</button>`:''}
+   ${can('vms.delete')?'<button class="btn sm danger" data-act="bulk" data-action="delete">Delete (approval)</button>':''}
+   <span class="muted small" id="checkedCount">${S.checked.size} selected</span>
+   <span style="margin-left:auto" class="row">
+    <span class="menuwrap"><button class="btn sm" data-act="col-menu">Columns ▾</button>
+     ${S.colMenu?`<span class="menu">${COLUMNS.map(([k,l])=>
+      `<label class="check"><input type="checkbox" data-col="${k}" ${S.columns[k]?'checked':''}> ${esc(l)}</label>`).join('')}</span>`:''}
+    </span>
+    <button class="btn sm" data-act="export-vms">Export CSV</button>
+   </span></div>`;
+ const views=`<div class="row" style="margin-bottom:11px">
+   <span class="small muted"><b>Saved views:</b></span>
+   <button class="chip ${!f.folder&&!f.tag&&!f.state?'active':''}" data-act="view-clear">All VMs</button>
+   ${S.views.map(v=>`<span class="row" style="gap:2px">
+     <button class="chip" data-act="view-apply" data-id="${esc(v.id)}">${esc(v.name)}</button>
+     <button class="chip" data-act="view-delete" data-id="${esc(v.id)}" title="Delete view">×</button>
+    </span>`).join('')}
+   <button class="btn sm" data-act="view-save">Save current view</button></div>`;
+ const filters=`<div class="filters">
+   <input type="search" id="fQ" placeholder="Filter by name, guest, IP, owner, tag…" value="${esc(f.q)}">
+   <select id="fState"><option value="">State: all</option>
+    ${states.map(s=>`<option value="${esc(s)}" ${f.state===s?'selected':''}>${esc(s)}</option>`).join('')}</select>
+   <select id="fFolder"><option value="">Folder: all</option>
+    ${folders().map(([name])=>`<option value="${esc(name)}" ${f.folder===name?'selected':''}>${esc(name)}</option>`).join('')}</select>
+   <input id="fOwner" placeholder="Owner" value="${esc(f.owner)}">
+   <select id="fHealth"><option value="">Health: all</option>
+    ${healths.map(x=>`<option value="${esc(x)}" ${f.health===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
+   ${f.tag?`<button class="chip active" data-act="tree-tag" data-tag="${esc(f.tag)}">Tag: ${esc(f.tag)} ×</button>`:''}
+  </div>`;
+ html+=card('vm-list','Virtual Machines',
+  host().configured?`${counts().running??0} of ${counts().total??vms().length} running on ${host().address||''}`
+   :'No host connected yet',
+  bulk+views+filters+'<div id="vmTableWrap">'+vmTableHtml()+'</div>');
+ return html;}
+function vmTableHtml(){const list=filteredVms(),h=host();
+ if(!h.configured)return `<div class="empty"><b>No host connected</b>
+  Connect the Mint host with the wizard above and MosVM will list the real VMs
+  found in the VM folder. No sample VMs are shown.
+  <div class="actions" style="justify-content:center">
+   <button class="btn primary" data-act="goto" data-page="host">Open host setup</button></div></div>`;
+ if(!vms().length)return `<div class="empty"><b>No VMs found</b>
+  The host is connected but no .vmx files were found in
+  <span class="mono">${esc(h.vm_folder||'the VM folder')}</span>.
+  Check the VM folder in Host &amp; SSH settings, then Refresh inventory.</div>`;
+ if(!list.length)return `<div class="empty"><b>No VMs match these filters</b>
+  Clear the search, folder, tag or state filter to see the full inventory.</div>`;
+ const cols=COLUMNS.filter(([k])=>S.columns[k]);
+ const cell=(v,k)=>{switch(k){
+  case 'state':return statePill(v);
+  case 'guest_os':return esc(v.guest_os||'—');
+  case 'ip':return v.ip?`<span class="mono">${esc(v.ip)}</span>`
+   :`<span class="muted small">${esc(v.ip_state||'—')}</span>`;
+  case 'vcpus':return esc(v.vcpus??'—');
+  case 'ram':return esc(fmtRam(v.ram_mb));
+  case 'usage':return usageBars(v);
+  case 'network':return esc(v.network||'—');
+  case 'owner':return esc(v.owner||'—');
+  case 'tags':return (v.tags||[]).map(tagChip).join(' ')
+    +(v.critical?' '+tagChip('CRITICAL'):'')+(v.template?' '+tagChip('TEMPLATE'):'')||'—';
+  case 'health':return healthPill(v.health);
+  case 'snapshots':return esc(v.snapshot_count??(v.snapshots?.length??0));
+  default:return '—';}};
+ return `<div style="overflow-x:auto"><table><thead><tr>
+   <th><input type="checkbox" id="checkAll" aria-label="Select all shown VMs"
+    ${list.length&&list.every(v=>S.checked.has(String(v.id)))?'checked':''}></th>
+   <th>Name</th>${cols.map(([,l])=>`<th>${esc(l)}</th>`).join('')}<th></th></tr></thead>
+  <tbody>${list.map(v=>`<tr class="vmrow ${String(v.id)===String(S.selectedId)?'sel':''}"
+    data-act="select-vm" data-id="${esc(v.id)}">
+   <td><input type="checkbox" class="vmcheck" data-id="${esc(v.id)}"
+     ${S.checked.has(String(v.id))?'checked':''} aria-label="Select ${esc(v.name)}"></td>
+   <td><b>${esc(v.name)}</b>
+    <div class="small muted">${esc(v.folder||'Unfiled')}${v.missing?' · .vmx missing':''}</div></td>
+   ${cols.map(([k])=>`<td>${cell(v,k)}</td>`).join('')}
+   <td>${vmMenu(v)}</td></tr>`).join('')}</tbody></table></div>
+  <p class="small muted" style="margin:9px 0 0">Showing ${list.length} of ${vms().length} VMs.
+   Click a row to inspect it.</p>`;}
+function refreshVmTable(){const el=$('#vmTableWrap');if(el)el.innerHTML=vmTableHtml();
+ const cc=$('#checkedCount');if(cc)cc.textContent=S.checked.size+' selected';}
+function vmMenu(v){const running=String(v.state).toLowerCase()==='running';
+ const item=(action,label,cls='')=>`<button data-act="vm-action" data-id="${esc(v.id)}"
+   data-action="${action}" class="${cls}">${esc(label)}</button>`;
+ let items='';
+ if(vmCan(v,'operate')){items+=running?
+   item('shutdown','Shutdown')+item('restart','Restart')+item('suspend','Suspend')
+   +item('pause','Pause')+item('hard_off','Hard power-off','danger')
+  :item('start','Start')+item('unpause','Unpause');}
+ items+=`<hr><button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary">Edit metadata</button>
+  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary">Hardware</button>
+  <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="snapshots">Snapshots</button>`;
+ if(can('vms.provision'))items+=item('clone','Clone…');
+ if(vmCan(v,'delete'))items+='<hr>'+item('delete','Delete…','danger');
+ if(!vmCan(v,'operate')&&!vmCan(v,'delete')&&!can('vms.provision'))
+  items='<div class="small muted" style="padding:7px 10px">Read-only for your account</div>'+items;
+ return `<span class="menuwrap"><button class="btn sm" data-act="vm-menu"
+   data-id="${esc(v.id)}" aria-label="Actions for ${esc(v.name)}">Actions ▾</button>
+  ${String(S.menuFor)===String(v.id)?`<span class="menu">${items}</span>`:''}</span>`;}
+
+/* ---------- inspector ---------- */
+async function loadDetail(id){if(String(S.detailFor)===String(id)&&S.detail)return;
+ S.detailFor=id;S.detail=null;S.consoleInfo=null;
+ try{S.detail=await api('/api/vms/'+encodeURIComponent(id));}
+ catch(e){S.detail={error:e.message};}
+ if(String(S.selectedId)===String(id))renderInspector();}
+function detailVm(){const v=selectedVm();if(!v)return null;
+ const d=S.detail&&!S.detail.error?(S.detail.vm||S.detail):{};
+ return {...v,...d,id:v.id,name:d.name||v.name};}
+function renderInspector(){const el=$('#inspector');if(!el)return;
+ if(S.page!=='vms'){el.innerHTML='';el.style.display='none';return;}
+ el.style.display='';
+ const v=selectedVm();
+ if(!v){el.innerHTML=`<div class="empty"><b>No VM selected</b>
+   ${host().configured?'Select a VM in the table to inspect it.'
+    :'Connect the host first — the inspector appears here once VMs are listed.'}</div>`
+   +hostCardHtml();return;}
+ if(String(S.detailFor)!==String(v.id))loadDetail(v.id);
+ const running=String(v.state).toLowerCase()==='running';
+ const tabs=[['summary','Summary'],['monitor','Monitor'],['console','Console'],
+  ['snapshots','Snapshots'],['permissions','Permissions'],['events','Events']];
+ const power=vmCan(v,'operate')?`<div class="row" style="margin-top:11px">
+   ${running?`<button class="btn sm" data-act="vm-action" data-id="${esc(v.id)}" data-action="shutdown">Shutdown</button>
+    <button class="btn sm" data-act="vm-action" data-id="${esc(v.id)}" data-action="restart">Restart</button>
+    <button class="btn sm" data-act="vm-action" data-id="${esc(v.id)}" data-action="suspend">Suspend</button>
+    <button class="btn sm danger" data-act="vm-action" data-id="${esc(v.id)}" data-action="hard_off">Hard off</button>`
+   :`<button class="btn sm primary" data-act="vm-action" data-id="${esc(v.id)}" data-action="start">▶ Start</button>
+    <button class="btn sm" data-act="vm-action" data-id="${esc(v.id)}" data-action="unpause">Unpause</button>`}
+  </div>`:'<p class="small muted" style="margin-top:11px">Read-only — no power controls for your account.</p>';
+ el.innerHTML=`
+  <div class="row"><h2>${esc(v.name)}</h2>${statePill(v)}${healthPill(v.health)}
+   ${(v.tags||[]).map(tagChip).join(' ')}${v.critical?tagChip('CRITICAL'):''}
+   ${v.template?tagChip('TEMPLATE'):''}</div>
+  ${power}
+  <div class="tabs">${tabs.map(([k,l])=>`<button data-act="insp-tab" data-tab="${k}"
+   class="${S.tab===k?'active':''}">${l}</button>`).join('')}</div>
+  <div id="inspBody">${inspectorTab(v)}</div>
+  ${hostCardHtml()}`;}
+function hostCardHtml(){const h=host();
+ return `<div class="card" style="margin-top:16px"><div class="card-head">
+   <h3>Host — SSH</h3>
+   <button type="button" class="card-toggle" data-act="toggle-card">▾</button></div>
+  <div class="card-body">
+   <div class="row"><span class="chip ${h.auth_method==='password'?'active':''}">Password</span>
+    <span class="chip ${h.auth_method==='key'?'active':''}">Key</span>
+    <span class="small" style="font-weight:700;color:${h.configured?'var(--ok)':'var(--warn)'}">
+     ${h.configured?'● '+esc(h.state||'configured'):'○ Not configured'}</span></div>
+   <p class="muted small" style="line-height:1.65">
+    ${esc(h.address||'—')}${h.port?':'+esc(h.port):''} · SSH user ${esc(h.ssh_user||'—')}<br>
+    Workstation ${esc(h.workstation_version||'—')} · VM folder
+    <span class="mono">${esc(h.vm_folder||'—')}</span><br>
+    Nothing installed on host · vmrun only
+    ${h.last_error?'<br><span style="color:var(--bad)">'+esc(h.last_error)+'</span>':''}</p>
+   <button class="btn sm" data-act="goto" data-page="host">Edit host &amp; SSH</button>
+  </div></div>`;}
+function inspectorTab(v){const d=detailVm()||v;
+ if(S.detail?.error)return `<div class="error">Could not load VM detail: ${esc(S.detail.error)}</div>`;
+ switch(S.tab){
+ case 'monitor':return monitorTab(d);
+ case 'console':return consoleTab(d);
+ case 'snapshots':return snapshotsTab(d);
+ case 'permissions':return permissionsTab(d);
+ case 'events':return eventsTab(d);
+ default:return summaryTab(d);}}
+function summaryTab(v){const running=String(v.state).toLowerCase()==='running';
+ const canEdit=can('vms.operate')||can('vms.provision')||can('host.manage');
+ return `<dl class="kv">
+   <dt>Guest OS</dt><dd>${esc(v.guest_os||'—')}</dd>
+   <dt>IP</dt><dd>${v.ip?'<span class="mono">'+esc(v.ip)+'</span>'
+     :esc(v.ip_state||'Unknown — needs VMware Tools in the guest')}</dd>
+   <dt>Size</dt><dd>${esc(v.vcpus??'—')} vCPU · ${esc(fmtRam(v.ram_mb))}
+     ${v.disk_gb?'· '+esc(v.disk_gb)+' GB disk':''}</dd>
+   <dt>Network</dt><dd>${esc(v.network||'—')}</dd>
+   <dt>Firmware</dt><dd>${esc(v.firmware||'—')}</dd>
+   <dt>Folder</dt><dd>${esc(v.folder||'Unfiled')}</dd>
+   <dt>Owner</dt><dd>${esc(v.owner||'—')}</dd>
+   <dt>Snapshots</dt><dd>${esc(v.snapshot_count??(v.snapshots?.length??0))}</dd>
+   <dt>VNC console</dt><dd>${v.vnc_enabled?'Enabled on port '+esc(v.vnc_port||'—'):'Disabled'}</dd>
+   <dt>.vmx path</dt><dd class="mono">${esc(v.vmx_path||'—')}</dd>
+   ${v.notes?`<dt>Notes</dt><dd>${esc(v.notes)}</dd>`:''}
+  </dl>
+  ${canEdit?`<h3 style="margin:18px 0 0;font-size:13px">Edit metadata</h3>
+  <form id="metaForm" data-id="${esc(v.id)}">
+   <div class="formgrid">
+    <div><label>Folder</label><input name="folder" value="${esc(v.folder||'')}"
+      list="folderList"><datalist id="folderList">
+      ${folders().map(([f])=>`<option value="${esc(f)}">`).join('')}</datalist></div>
+    <div><label>Owner</label><input name="owner" value="${esc(v.owner||'')}"></div>
+   </div>
+   <label>Tags (comma separated)</label>
+   <input name="tags" value="${esc((v.tags||[]).join(', '))}">
+   <label class="check"><input type="checkbox" name="critical" ${v.critical?'checked':''}>
+    Critical VM (extra care / approvals)</label>
+   <label class="check"><input type="checkbox" name="template" ${v.template?'checked':''}>
+    Template</label>
+   <label>Notes</label><textarea name="notes" style="min-height:56px">${esc(v.notes||'')}</textarea>
+   <div class="actions"><button class="btn primary sm" type="submit">Save metadata</button></div>
+  </form>
+  <h3 style="margin:18px 0 0;font-size:13px">Hardware</h3>
+  ${running?'<p class="small muted">Hardware can only be changed while the VM is powered off.</p>':''}
+  <form id="hwForm" data-id="${esc(v.id)}">
+   <div class="formgrid">
+    <div><label>vCPUs</label><input name="vcpus" type="number" min="1" max="64"
+      value="${esc(v.vcpus||2)}" ${running?'disabled':''}></div>
+    <div><label>RAM (MB)</label><input name="ram_mb" type="number" min="128" step="128"
+      value="${esc(v.ram_mb||4096)}" ${running?'disabled':''}></div>
+    <div><label>Network</label><select name="network" ${running?'disabled':''}>
+      ${['bridged','nat','host-only','custom'].map(n=>
+       `<option value="${n}" ${String(v.network||'').toLowerCase().startsWith(n)?'selected':''}>${n}</option>`).join('')}
+     </select></div>
+    <div><label>VMnet (custom only)</label><input name="vmnet" placeholder="e.g. vmnet8"
+      value="${esc(v.vmnet||'')}" ${running?'disabled':''}></div>
+   </div>
+   <div class="actions"><button class="btn primary sm" type="submit"
+     ${running?'disabled':''}>Save hardware</button></div>
+  </form>`:'<p class="small muted" style="margin-top:14px">Metadata and hardware editing need operate permission.</p>'}`;}
+function monitorTab(v){const h=host();
+ return `<h3 style="font-size:13px;margin:0 0 8px">Host</h3>
+  <div class="row">${meter('CPU',h.cpu_pct)}${meter('MEM',h.mem_pct)}${meter('Disk',h.disk_pct)}</div>
+  <p class="small muted">${h.mem_total_mb?esc(fmtRam(h.mem_used_mb))+' of '+esc(fmtRam(h.mem_total_mb))+' RAM used · ':''}
+   ${esc(counts().running??0)} of ${esc(counts().total??0)} VMs running.</p>
+  <h3 style="font-size:13px;margin:16px 0 8px">This VM</h3>
+  <dl class="kv"><dt>Allocated</dt><dd>${esc(v.vcpus??'—')} vCPU · ${esc(fmtRam(v.ram_mb))}
+    ${v.disk_gb?'· '+esc(v.disk_gb)+' GB disk':''}</dd>
+   <dt>State</dt><dd>${statePill(v)}</dd>
+   <dt>Usage</dt><dd>${usageBars(v)}</dd></dl>
+  <div class="notice">Per-VM CPU/memory usage and guest IP need VMware Tools in the guest
+   and host-side proof; where MosVM cannot prove a number it shows “—” rather than guessing.</div>`;}
+let CONSOLE={ws:null,vmId:null,buf:new Uint8Array(0),stage:'init',w:0,h:0,buttons:0};
+function consoleStatus(msg){const el=document.getElementById('consoleStatus');
+ if(el)el.textContent=msg;}
+function consoleTab(v){const info=S.consoleInfo;
+ if(info===null){loadConsole(v.id);
+  return '<p class="small"><span class="spin"></span> Loading console settings…</p>';}
+ if(info.error)return `<div class="error">${esc(info.error)}</div>`;
+ const enabled=info.enabled??info.vnc_enabled??v.vnc_enabled;
+ const port=info.port??info.vnc_port??v.vnc_port??'';
+ const running=['running','paused'].includes(v.state);
+ return `<p class="small muted" style="line-height:1.6">In-browser console, streamed
+   over an SSH tunnel to loopback VNC on the Mint host. Raw VNC is never exposed
+   on the LAN and the VNC password never reaches your browser.</p>
+  ${!enabled?'<div class="warnbox">VNC is <b>disabled</b> for this VM. Enable it below, then restart the VM — it takes effect at power-on.</div>':''}
+  ${enabled&&!running?'<div class="warnbox">VNC is enabled but the VM is not running. Start the VM, then connect.</div>':''}
+  <dl class="kv"><dt>VNC</dt><dd>${enabled?'<span class="pill">Enabled</span>':'<span class="pill grey">Disabled</span>'}</dd>
+   <dt>Loopback port</dt><dd class="mono">${esc(port||'—')}</dd>
+   <dt>State</dt><dd>${esc(v.state)}</dd></dl>
+  <div class="actions">
+   <button class="btn primary sm" data-act="console-connect" data-id="${esc(v.id)}"
+    ${enabled&&running&&vmCan(v,'operate')?'':'disabled'}>Connect console</button>
+   <button class="btn sm" data-act="console-disconnect">Disconnect</button>
+   <button class="btn sm" data-act="console-cad">Ctrl+Alt+Del</button>
+   <button class="btn sm" data-act="console-fullscreen">Fullscreen</button>
+  </div>
+  <p class="small muted" id="consoleStatus">${CONSOLE.ws&&String(CONSOLE.vmId)===String(v.id)?'Connected — click the screen for keyboard/mouse.':'Not connected.'}</p>
+  <div id="consoleWrap" style="background:#000;border-radius:8px;overflow:auto;max-height:70vh">
+   <canvas id="consoleCanvas" tabindex="0" width="640" height="400"
+    style="display:block;width:100%;height:auto;outline:none;cursor:crosshair"></canvas></div>
+  ${vmCan(v,'operate')?`<form id="consoleForm" data-id="${esc(v.id)}">
+   <label class="check"><input type="checkbox" name="enabled" ${enabled?'checked':''}>
+    Enable VNC console</label>
+   <label>Port</label><input name="port" type="number" min="1024" max="65535"
+    value="${esc(port)}" placeholder="e.g. 5901">
+   <label>VNC password (write-only)</label>
+   <input name="password" type="password" autocomplete="new-password"
+    placeholder="Leave blank to keep / none">
+   <div class="actions"><button class="btn primary sm" type="submit">Save console settings</button></div>
+  </form>`:'<p class="small muted">Console settings need operate permission.</p>'}`;}
+function rfbSend(bytes){if(CONSOLE.ws&&CONSOLE.ws.readyState===1)
+ CONSOLE.ws.send(new Uint8Array(bytes));}
+function rfbU16(n){return [(n>>8)&255,n&255];}
+function rfbU32(n){return [(n>>>24)&255,(n>>16)&255,(n>>8)&255,n&255];}
+function rfbUpdateRequest(incremental){rfbSend([3,incremental?1:0,0,0,0,0,
+ ...rfbU16(CONSOLE.w),...rfbU16(CONSOLE.h)]);}
+function rfbKey(keysym,down){rfbSend([4,down?1:0,0,0,...rfbU32(keysym)]);}
+function rfbPointer(x,y,buttons){rfbSend([5,buttons,...rfbU16(x),...rfbU16(y)]);}
+function rfbProcess(){
+ const buf=CONSOLE.buf;let off=0;
+ const need=n=>buf.length-off>=n;
+ const u8=()=>buf[off++];const u16=()=>{const v=(buf[off]<<8)|buf[off+1];off+=2;return v;};
+ const u32=()=>{const v=((buf[off]<<24)|(buf[off+1]<<16)|(buf[off+2]<<8)|buf[off+3])>>>0;off+=4;return v;};
+ const i32=()=>{const v=u32();return v>0x7fffffff?v-0x100000000:v;};
+ try{
+  while(true){
+   if(CONSOLE.stage==='init'){
+    if(!need(24))break;
+    const w=(buf[0]<<8)|buf[1],h=(buf[2]<<8)|buf[3];
+    const nameLen=((buf[20]<<24)|(buf[21]<<16)|(buf[22]<<8)|buf[23])>>>0;
+    if(!need(24+nameLen))break;
+    off=24+nameLen;CONSOLE.w=w;CONSOLE.h=h;CONSOLE.stage='msgs';
+    const canvas=document.getElementById('consoleCanvas');
+    if(canvas){canvas.width=w;canvas.height=h;}
+    consoleStatus('Connected ('+w+'×'+h+') — click the screen for keyboard/mouse.');
+    rfbSend([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]);
+    rfbSend([2,0,0,3,...rfbU32(0),...rfbU32(1),...rfbU32(-223>>>0)]);
+    rfbUpdateRequest(false);
+    continue;
+   }
+   if(!need(1))break;
+   const type=buf[off];
+   if(type===0){
+    if(!need(4))break;
+    const rects=(buf[off+2]<<8)|buf[off+3];
+    let p=off+4,ok=true;
+    const canvas=document.getElementById('consoleCanvas');
+    const ctx=canvas?canvas.getContext('2d'):null;
+    for(let i=0;i<rects;i++){
+     if(buf.length-p<12){ok=false;break;}
+     const x=(buf[p]<<8)|buf[p+1],y=(buf[p+2]<<8)|buf[p+3];
+     const w=(buf[p+4]<<8)|buf[p+5],h=(buf[p+6]<<8)|buf[p+7];
+     const enc=((buf[p+8]<<24)|(buf[p+9]<<16)|(buf[p+10]<<8)|buf[p+11])>>>0;
+     const encSigned=enc>0x7fffffff?enc-0x100000000:enc;
+     p+=12;
+     if(encSigned===0){
+      const bytes=w*h*4;
+      if(buf.length-p<bytes){ok=false;break;}
+      if(ctx&&w&&h){const img=ctx.createImageData(w,h);
+       for(let px=0;px<w*h;px++){const s=p+px*4,d=px*4;
+        img.data[d]=buf[s+2];img.data[d+1]=buf[s+1];
+        img.data[d+2]=buf[s];img.data[d+3]=255;}
+       ctx.putImageData(img,x,y);}
+      p+=bytes;
+     }else if(encSigned===1){
+      if(buf.length-p<4){ok=false;break;}
+      const sx=(buf[p]<<8)|buf[p+1],sy=(buf[p+2]<<8)|buf[p+3];p+=4;
+      if(ctx&&canvas)ctx.drawImage(canvas,sx,sy,w,h,x,y,w,h);
+     }else if(encSigned===-223){
+      CONSOLE.w=w;CONSOLE.h=h;
+      if(canvas){canvas.width=w;canvas.height=h;}
+      rfbUpdateRequest(false);
+     }else{throw new Error('Unsupported RFB encoding '+encSigned);}
+    }
+    if(!ok)break;
+    off=p;rfbUpdateRequest(true);continue;
+   }
+   if(type===1){if(!need(6))break;const n=(buf[off+4]<<8)|buf[off+5];
+    if(!need(6+n*6))break;off+=6+n*6;continue;}
+   if(type===2){off+=1;continue;}
+   if(type===3){if(!need(8))break;
+    const n=((buf[off+4]<<24)|(buf[off+5]<<16)|(buf[off+6]<<8)|buf[off+7])>>>0;
+    if(!need(8+n))break;off+=8+n;continue;}
+   throw new Error('Unknown RFB message type '+type);
+  }
+ }catch(err){consoleStatus('Console error: '+err.message);}
+ CONSOLE.buf=buf.slice(off);
+}
+function consoleDisconnect(silent){
+ if(CONSOLE.ws){try{CONSOLE.ws.close();}catch(e){}CONSOLE.ws=null;}
+ if(!silent)consoleStatus('Disconnected.');
+}
+async function consoleConnect(id){
+ consoleDisconnect(true);
+ consoleStatus('Connecting…');
+ let tok;
+ try{tok=await post('/api/vms/'+encodeURIComponent(id)+'/console/token',{});}
+ catch(err){consoleStatus('Cannot connect: '+err.message);return;}
+ const proto=location.protocol==='https:'?'wss:':'ws:';
+ const ws=new WebSocket(proto+'//'+location.host+tok.ws_path+
+  '?token='+encodeURIComponent(tok.token));
+ ws.binaryType='arraybuffer';
+ CONSOLE={ws:ws,vmId:id,buf:new Uint8Array(0),stage:'init',w:0,h:0,buttons:0};
+ ws.onmessage=ev=>{
+  if(typeof ev.data==='string'){
+   try{const m=JSON.parse(ev.data);
+    if(m.type==='ready'){consoleStatus('Tunnel open ('+m.banner+'), starting display…');
+     rfbSend([1]);}
+   }catch(e){}
+   return;
+  }
+  const chunk=new Uint8Array(ev.data);
+  const merged=new Uint8Array(CONSOLE.buf.length+chunk.length);
+  merged.set(CONSOLE.buf);merged.set(chunk,CONSOLE.buf.length);
+  CONSOLE.buf=merged;rfbProcess();
+ };
+ ws.onclose=()=>{if(CONSOLE.ws===ws){CONSOLE.ws=null;
+  consoleStatus('Console disconnected. If VNC was just enabled, restart the VM and reconnect.');}};
+ ws.onerror=()=>consoleStatus('Console connection failed — check VNC is enabled and the VM was restarted after enabling.');
+ const canvas=document.getElementById('consoleCanvas');
+ if(canvas&&!canvas.dataset.bound){canvas.dataset.bound='1';
+  const pos=e=>{const r=canvas.getBoundingClientRect();
+   return [Math.max(0,Math.min(CONSOLE.w-1,Math.round((e.clientX-r.left)*CONSOLE.w/r.width))),
+           Math.max(0,Math.min(CONSOLE.h-1,Math.round((e.clientY-r.top)*CONSOLE.h/r.height)))];};
+  canvas.addEventListener('mousemove',e=>{const[x,y]=pos(e);
+   rfbPointer(x,y,CONSOLE.buttons);});
+  canvas.addEventListener('mousedown',e=>{canvas.focus();
+   CONSOLE.buttons|=[1,2,4][e.button]||1;const[x,y]=pos(e);
+   rfbPointer(x,y,CONSOLE.buttons);e.preventDefault();});
+  canvas.addEventListener('mouseup',e=>{
+   CONSOLE.buttons&=~([1,2,4][e.button]||1);const[x,y]=pos(e);
+   rfbPointer(x,y,CONSOLE.buttons);e.preventDefault();});
+  canvas.addEventListener('contextmenu',e=>e.preventDefault());
+  canvas.addEventListener('wheel',e=>{const[x,y]=pos(e);
+   const bit=e.deltaY<0?8:16;rfbPointer(x,y,CONSOLE.buttons|bit);
+   rfbPointer(x,y,CONSOLE.buttons);e.preventDefault();},{passive:false});
+  const keys={Enter:0xff0d,Backspace:0xff08,Tab:0xff09,Escape:0xff1b,
+   Delete:0xffff,Insert:0xff63,Home:0xff50,End:0xff57,PageUp:0xff55,
+   PageDown:0xff56,ArrowLeft:0xff51,ArrowUp:0xff52,ArrowRight:0xff53,
+   ArrowDown:0xff54,Shift:0xffe1,Control:0xffe3,Alt:0xffe9,Meta:0xffeb,
+   CapsLock:0xffe5};
+  const keysym=e=>{if(keys[e.key])return keys[e.key];
+   if(/^F\d+$/.test(e.key))return 0xffbd+parseInt(e.key.slice(1),10);
+   if(e.key.length===1)return e.key.charCodeAt(0);return 0;};
+  canvas.addEventListener('keydown',e=>{const k=keysym(e);
+   if(k){rfbKey(k,true);e.preventDefault();}});
+  canvas.addEventListener('keyup',e=>{const k=keysym(e);
+   if(k){rfbKey(k,false);e.preventDefault();}});
+ }
+}
+async function loadConsole(id){try{S.consoleInfo=await api(
+  '/api/vms/'+encodeURIComponent(id)+'/console');}
+ catch(e){S.consoleInfo={error:e.message};}
+ if(S.tab==='console'&&String(S.selectedId)===String(id))renderInspector();}
+function snapshotRows(v,compact=false){const snaps=v.snapshots||[];
+ if(!snaps.length)return '<p class="small muted">No snapshots recorded for this VM.</p>';
+ return `<div style="overflow-x:auto"><table><thead><tr><th>Snapshot</th>
+  ${compact?'':'<th>Created</th><th>Description</th>'}<th></th></tr></thead><tbody>
+  ${snaps.map(s=>{const name=typeof s==='string'?s:(s.name||'');
+   return `<tr><td><b>${esc(name)}</b></td>
+   ${compact?'':`<td>${esc(fmtDate(s.created_at||s.created))}</td><td>${esc(s.description||'—')}</td>`}
+   <td><span class="row">
+    ${vmCan(v,'operate')?`<button class="btn sm" data-act="snap-revert" data-id="${esc(v.id)}" data-name="${esc(name)}">Revert</button>`:''}
+    ${can('vms.provision')?`<button class="btn sm" data-act="snap-clone" data-id="${esc(v.id)}" data-name="${esc(name)}">Clone from</button>`:''}
+    ${vmCan(v,'delete')||vmCan(v,'operate')?`<button class="btn sm danger" data-act="snap-delete" data-id="${esc(v.id)}" data-name="${esc(name)}">Delete</button>`:''}
+   </span></td></tr>`;}).join('')}
+  </tbody></table></div>`;}
+function snapshotsTab(v){return `${snapshotRows(v)}
+ ${vmCan(v,'operate')?`<form id="snapForm" data-id="${esc(v.id)}">
+  <label>New snapshot name</label><input name="name" required placeholder="e.g. pre-patch">
+  <label>Description</label><input name="description" placeholder="Optional">
+  <div class="actions"><button class="btn primary sm" type="submit">Take snapshot</button></div>
+ </form>`:'<p class="small muted">Taking snapshots needs operate permission.</p>'}
+ <p class="small muted" style="line-height:1.6">Reverting discards the current state since
+  the snapshot. Deleting a snapshot merges its disk chain and can take a while.</p>`;}
+function permissionsTab(v){
+ if(S.detail&&!S.detail.permissions&&String(S.permsFor)!==String(v.id)){
+  S.permsFor=v.id;S.permsRows=null;
+  api('/api/vms/'+encodeURIComponent(v.id)+'/permissions')
+   .then(d=>{S.permsRows=asList(d,'permissions');
+    if(S.tab==='permissions')renderInspector();})
+   .catch(()=>{S.permsRows=[];});}
+ const perms=S.detail?.permissions||S.permsRows||v.permissions||[];
+ const list=perms.length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>User</th><th>Operate</th><th>Delete</th></tr></thead><tbody>
+   ${perms.map(p=>`<tr><td><b>${esc(p.username||p.user||p.display_name||'')}</b></td>
+    <td>${p.operate?'✓':'—'}</td><td>${p.delete?'✓':'—'}</td></tr>`).join('')}
+   </tbody></table></div>`
+  :'<p class="small muted">No per-VM permission overrides recorded — role permissions apply.</p>';
+ if(!can('users.manage')&&!can('host.manage'))
+  return list+'<p class="small muted">Changing per-VM permissions needs user/host management permission.</p>';
+ if(S.users===null&&can('users.manage'))loadUsers();
+ const userField=S.users?.length?`<select name="username" required>
+   ${S.users.map(u=>`<option value="${esc(u.username)}">${esc(u.display_name||u.username)} (${esc(u.username)})</option>`).join('')}</select>`
+  :'<input name="username" required placeholder="Username">';
+ return `${list}<form id="permForm" data-id="${esc(v.id)}">
+  <label>User</label>${userField}
+  <label class="check"><input type="checkbox" name="operate"> Can operate (power, snapshots, console)</label>
+  <label class="check"><input type="checkbox" name="delete"> Can delete (still subject to approvals)</label>
+  <div class="actions"><button class="btn primary sm" type="submit">Save permission</button></div>
+ </form>`;}
+function eventsTab(v){const events=S.detail?.events||S.detail?.audit
+  ||(S.overview?.audit||[]).filter(a=>
+   String(a.obj||a.object||'').includes(v.name)||String(a.detail||'').includes(v.name));
+ if(!events.length)return '<p class="small muted">No events recorded for this VM yet.</p>';
+ return `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>User</th>
+  <th>Action</th><th>Detail</th></tr></thead><tbody>
+  ${events.map(a=>`<tr><td class="mono">${esc(fmtDate(a.ts||a.created_at))}</td>
+   <td>${esc(a.username||'—')}</td><td>${esc(a.action||'—')}</td>
+   <td>${esc(a.detail||a.obj||a.object||'—')}</td></tr>`).join('')}
+  </tbody></table></div>`;}
+
+/* ---------- bottom pane ---------- */
+function bottomRows(){const q=S.bottomQ.trim().toLowerCase();
+ if(S.bottomTab==='tasks'){const rows=S.overview?.tasks||[];
+  return rows.filter(t=>!q||[t.kind,t.vm_name,t.action,t.status,t.message,t.requested_by]
+   .join(' ').toLowerCase().includes(q));}
+ const rows=S.overview?.audit||[];
+ return rows.filter(a=>!q||[a.username,a.action,a.obj,a.object,a.detail]
+  .join(' ').toLowerCase().includes(q));}
+function renderBottom(){const el=$('#bottom');if(!el)return;
+ const rows=bottomRows();
+ const body=S.bottomTab==='tasks'
+  ?(rows.length?rows.map(t=>`<div>${esc(fmtDate(t.created_at))} · <b>${esc(t.requested_by||'system')}</b> ·
+     ${esc(t.kind||'task')} ${esc(t.action||'')} ${esc(t.vm_name||'')} —
+     ${esc(t.status||'')}${t.progress!=null?' '+esc(t.progress)+'%':''}
+     ${t.message?'· '+esc(t.message):''}</div>`).join('')
+    :'<div>No tasks match.</div>')
+  :(rows.length?rows.map(a=>`<div>${esc(fmtDate(a.ts||a.created_at))} · <b>${esc(a.username||'—')}</b> ·
+     ${esc(a.action||'')} ${esc(a.obj||a.object||'')} ${esc(a.detail||'')}</div>`).join('')
+    :'<div>No log entries match.</div>');
+ el.innerHTML=`<section class="pane">
+  <div class="row">
+   <div class="tabs" style="margin:0">
+    <button data-act="bottom-tab" data-tab="tasks" class="${S.bottomTab==='tasks'?'active':''}">Tasks &amp; events</button>
+    <button data-act="bottom-tab" data-tab="logs" class="${S.bottomTab==='logs'?'active':''}">Logs</button>
+   </div>
+   <input id="bottomQ" type="search" placeholder="Filter by user / action / VM…" value="${esc(S.bottomQ)}">
+   <span style="margin-left:auto" class="row">
+    ${S.bottomTab==='tasks'
+     ?'<button class="btn sm" data-act="export-tasks">Export tasks CSV</button>'
+     :(can('audit.view')?'<a class="btn sm" href="/api/audit.csv">Export audit CSV</a>':'')}
+    <button class="btn sm" data-act="goto" data-page="${S.bottomTab==='tasks'?'tasks':'logs'}">Full ${S.bottomTab}</button>
+    <button class="btn sm" data-act="bottom-toggle">${S.bottomCollapsed?'Expand ▸':'Collapse ▾'}</button>
+   </span></div>
+  ${S.bottomCollapsed?'':`<div class="log" style="margin-top:8px">${body}</div>`}
+ </section>`;}
+
+/* ---------- provision ---------- */
+async function loadIsos(){try{const d=await api('/api/host/isos');S.isos=d.isos||[];const dl=document.getElementById('isoList');if(dl)dl.innerHTML=S.isos.map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('');}catch(e){S.isos=[];}}
+function viewProvision(){if(!can('vms.provision'))
+  return card('prov-denied','Provision','',
+   '<div class="warnbox">Your account does not have the <b>vms.provision</b> permission.</div>');
+ const mode=S.provMode,src=vmById(S.provSource)||vms()[0];
+ const srcSnaps=src?.snapshots||[];
+ return card('provision','Provision a VM',
+  'Clone an existing VM/template, or create a blank VM and install from ISO. Runs as a task on the host.',
+  `${host().configured?'':'<div class="warnbox">No host is connected yet — connect it in Host &amp; SSH settings before provisioning.</div>'}
+  <div class="seg" role="group" aria-label="Provision mode">
+   <button type="button" data-act="prov-mode" data-mode="clone" class="${mode==='clone'?'active':''}">Clone existing / template</button>
+   <button type="button" data-act="prov-mode" data-mode="blank" class="${mode==='blank'?'active':''}">Blank VM + ISO</button>
+  </div>
+  <form id="provForm">
+   ${mode==='clone'?`<div class="formgrid">
+     <div><label>Source VM / template</label>
+      <select name="source_vm_id" id="provSource" required>
+       ${vms().length?vms().map(v=>`<option value="${esc(v.id)}"
+         ${src&&String(v.id)===String(src.id)?'selected':''}>${esc(v.name)}${v.template?' (template)':''} — ${esc(v.state||'')}</option>`).join('')
+        :'<option value="">No VMs on the host yet</option>'}
+      </select></div>
+     <div><label>Clone type</label><select name="clone_type">
+       <option value="full">Full clone (independent copy)</option>
+       <option value="linked">Linked clone (needs snapshot, shares base disk)</option>
+      </select></div>
+     <div><label>From snapshot (optional)</label><select name="snapshot">
+       <option value="">Current state</option>
+       ${srcSnaps.map(s=>{const n=typeof s==='string'?s:s.name;
+        return `<option value="${esc(n)}">${esc(n)}</option>`;}).join('')}
+      </select></div>
+    </div>`
+   :`<label>ISO path on the host</label>
+     <input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/vmware')+'/ubuntu-24.04.iso')}">
+     <datalist id="isoList">${(S.isos||[]).map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
+     <p class="small muted">Path as seen on the Mint host${host().iso_folder?' (ISO folder: <span class="mono">'+esc(host().iso_folder)+'</span>)':''}. Leave blank for a truly blank VM.</p>
+     <label>Guest OS hint</label><input name="guest_os" placeholder="e.g. Ubuntu 64-bit">`}
+   <div class="formgrid">
+    <div><label>New VM name</label><input name="name" required placeholder="e.g. ubuntu-lab-02"></div>
+    <div><label>Folder</label><input name="folder" list="provFolders" placeholder="Production / Lab / Templates">
+     <datalist id="provFolders">${folders().map(([f])=>`<option value="${esc(f)}">`).join('')}</datalist></div>
+    <div><label>vCPUs</label><input name="vcpus" type="number" min="1" max="64" value="2"></div>
+    <div><label>RAM (MB)</label><input name="ram_mb" type="number" min="128" step="128" value="4096"></div>
+    <div><label>Disk (GB)${mode==='clone'?' — clone keeps source disk if blank':''}</label>
+     <input name="disk_gb" type="number" min="1" value="${mode==='blank'?'40':''}" placeholder="${mode==='clone'?'Same as source':'40'}"></div>
+    <div><label>Firmware</label><select name="firmware">
+      <option value="bios">BIOS</option><option value="efi">EFI</option></select></div>
+    <div><label>Network</label><select name="network" id="provNetwork">
+      <option value="bridged">Bridged</option><option value="nat">NAT</option>
+      <option value="host-only">Host-only</option><option value="custom">Custom VMnet</option>
+     </select></div>
+    <div><label>VMnet (custom only)</label><input name="vmnet" placeholder="e.g. vmnet8"></div>
+    <div><label>Tags (comma separated)</label><input name="tags" placeholder="LAB"></div>
+    <div><label>Owner</label><input name="owner" value="${esc(S.user?.username||'')}"></div>
+   </div>
+   <label class="check"><input type="checkbox" name="start_after_create"> Start after create</label>
+   <label class="check"><input type="checkbox" name="enable_vnc"> Enable VNC console</label>
+   <div class="actions"><button class="btn primary" type="submit">Create VM</button>
+    <span class="small muted">Progress appears in Tasks; the inventory refreshes when it finishes.</span></div>
+   <div id="provResult"></div>
+  </form>`);}
+
+/* ---------- snapshots overview ---------- */
+function viewSnapshots(){const list=vms();
+ const total=counts().snapshots??list.reduce((n,v)=>n+(v.snapshot_count??v.snapshots?.length??0),0);
+ return card('snap-overview','Snapshots overview',
+  `${total} snapshot(s) across ${list.length} VM(s). Expand a VM to revert, clone or delete.`,
+  list.length?`<div style="overflow-x:auto"><table><thead><tr><th></th><th>VM</th>
+   <th>State</th><th>Folder</th><th>Snapshots</th><th>Names</th></tr></thead><tbody>
+   ${list.map(v=>{const open=S.expandedSnaps.has(String(v.id));
+    return `<tr><td><button class="btn sm" data-act="snap-expand" data-id="${esc(v.id)}">${open?'▾':'▸'}</button></td>
+     <td><b>${esc(v.name)}</b></td><td>${statePill(v)}</td><td>${esc(v.folder||'Unfiled')}</td>
+     <td>${esc(v.snapshot_count??(v.snapshots?.length??0))}</td>
+     <td class="small muted">${esc((v.snapshots||[]).map(s=>typeof s==='string'?s:s.name).join(', ')||'—')}</td></tr>
+     ${open?`<tr><td></td><td colspan="5">${snapshotRows(v,true)}
+      ${vmCan(v,'operate')?`<form class="snapQuickForm" data-id="${esc(v.id)}">
+       <div class="row"><input name="name" required placeholder="New snapshot name" style="max-width:260px">
+       <button class="btn primary sm" type="submit">Take snapshot</button></div></form>`:''}
+      </td></tr>`:''}`;}).join('')}
+   </tbody></table></div>`
+  :'<div class="empty"><b>No VMs yet</b>Connect the host and refresh the inventory first.</div>');}
+
+/* ---------- reports ---------- */
+const REPORT_TEMPLATES=[['inventory','VM inventory'],['host_capacity','Host capacity'],
+ ['snapshot_age','Snapshot age'],['user_activity','User activity'],
+ ['power_events','Power events']];
+function reportFiltersFromForm(form){const d=Object.fromEntries(new FormData(form));
+ return {state:d.f_state||'',folder:d.f_folder||'',owner:d.f_owner||'',tag:d.f_tag||''};}
+function viewReports(){const t=S.reportTemplate;
+ const exportQs=f=>`template=${encodeURIComponent(t)}&format=${f}`;
+ const preview=S.reportPreview;
+ let previewHtml='';
+ if(preview?.error)previewHtml=`<div class="error">${esc(preview.error)}</div>`;
+ else if(preview){const cols=preview.columns||(preview.rows?.[0]&&!Array.isArray(preview.rows[0])
+    ?Object.keys(preview.rows[0]):[]);
+  const rows=preview.rows||[];
+  previewHtml=rows.length?`<div style="overflow-x:auto"><table><thead><tr>
+    ${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map(r=>`<tr>${cols.map((c,i)=>`<td>${esc(Array.isArray(r)?r[i]:r[c])}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div><p class="small muted">${rows.length} row(s) in preview.</p>`
+   :'<p class="small muted">The preview returned no rows for these filters.</p>';}
+ const defs=S.definitions;
+ return card('reports','Reports',
+  'Preview live data, export CSV/PDF, or save a definition on a schedule.',
+  `<form id="reportForm">
+   <div class="formgrid">
+    <div><label>Template</label><select name="template" id="reportTemplate">
+     ${REPORT_TEMPLATES.map(([v,l])=>`<option value="${v}" ${t===v?'selected':''}>${l}</option>`).join('')}
+    </select></div>
+    <div><label>State filter</label><select name="f_state">
+     <option value="">All states</option><option>running</option><option>stopped</option>
+     <option>suspended</option><option>paused</option></select></div>
+    <div><label>Folder filter</label><input name="f_folder" placeholder="Any folder"></div>
+    <div><label>Owner / user filter</label><input name="f_owner" placeholder="Any owner"></div>
+    <div><label>Tag filter</label><input name="f_tag" placeholder="Any tag"></div>
+   </div>
+   <div class="actions">
+    <button class="btn primary" type="submit">Preview</button>
+    ${can('reports.export')?`<a class="btn" href="/api/reports/export?${exportQs('csv')}">Export CSV</a>
+     <a class="btn" href="/api/reports/export?${exportQs('pdf')}">Export PDF</a>`
+     :'<span class="small muted">Export needs the reports.export permission.</span>'}
+   </div></form><div id="reportPreview" style="margin-top:12px">${previewHtml}</div>`)
+ +card('report-defs','Saved report definitions',
+  'Run on demand or on a daily/weekly schedule.',
+  defs===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+  :(defs.length?`<div style="overflow-x:auto"><table><thead><tr><th>Name</th><th>Template</th>
+     <th>Schedule</th><th>Last run</th><th></th></tr></thead><tbody>
+     ${defs.map(d=>`<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.template)}</td>
+      <td>${esc(d.schedule||'none')}${d.time?' at '+esc(d.time):''}</td>
+      <td>${esc(fmtDate(d.last_run_at||d.last_run))}</td>
+      <td><span class="row">
+       <button class="btn sm" data-act="report-run" data-id="${esc(d.id)}">Run now</button>
+       <button class="btn sm danger" data-act="report-del" data-id="${esc(d.id)}">Delete</button>
+      </span></td></tr>`).join('')}</tbody></table></div>`
+    :'<p class="small muted">No saved definitions yet.</p>')
+  +`<form id="reportDefForm"><div class="formgrid">
+     <div><label>Definition name</label><input name="name" required placeholder="e.g. Weekly inventory"></div>
+     <div><label>Template</label><select name="template">
+      ${REPORT_TEMPLATES.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></div>
+     <div><label>Schedule</label><select name="schedule">
+      <option value="none">None (manual)</option><option value="daily">Daily</option>
+      <option value="weekly">Weekly</option></select></div>
+     <div><label>Time</label><input name="time" type="time" value="08:00"></div>
+    </div>
+    <div class="actions"><button class="btn primary" type="submit">Save definition</button></div>
+   </form>`);}
+async function loadDefinitions(){try{S.definitions=asList(
+  await api('/api/reports/definitions'),'definitions');}
+ catch(e){S.definitions=[];toast('Saved reports: '+e.message,'err');}
+ if(S.page==='reports')renderCentre();}
+
+/* ---------- logs & audit ---------- */
+function viewLogs(){if(!can('audit.view'))
+  return card('logs-denied','Logs & audit','',
+   '<div class="warnbox">Your account does not have the <b>audit.view</b> permission.</div>');
+ const rows=S.auditRows;
+ return card('logs','Logs & audit','Every sign-in, power action, change and approval.',
+  `<form id="auditForm"><div class="filters">
+    <input type="search" name="q" placeholder="Search…" value="${esc(S.auditQ)}">
+    <input name="action" placeholder="Action (e.g. vm.start)" value="${esc(S.auditAction)}">
+    <input name="username" placeholder="Username" value="${esc(S.auditUser)}">
+    <button class="btn primary" type="submit">Search</button>
+    <a class="btn" href="/api/audit.csv">Export CSV</a>
+   </div></form>
+   ${rows===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+    :rows.length?`<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>User</th>
+      <th>Action</th><th>Object</th><th>Detail</th></tr></thead><tbody>
+      ${rows.map(a=>`<tr><td class="mono">${esc(fmtDate(a.ts||a.created_at))}</td>
+       <td><b>${esc(a.username||'—')}</b></td><td>${esc(a.action||'—')}</td>
+       <td>${esc(a.obj||a.object||'—')}</td><td>${esc(a.detail||'—')}</td></tr>`).join('')}
+      </tbody></table></div>`
+    :'<p class="small muted">No audit entries match.</p>'}`);}
+async function loadAudit(){const qs=new URLSearchParams();
+ if(S.auditQ)qs.set('q',S.auditQ);
+ if(S.auditAction)qs.set('action',S.auditAction);
+ if(S.auditUser)qs.set('username',S.auditUser);
+ try{S.auditRows=asList(await api('/api/audit'+(qs.toString()?'?'+qs:'')),'audit');}
+ catch(e){S.auditRows=[];toast(e.message,'err');}
+ if(S.page==='logs')renderCentre();}
+
+/* ---------- users & roles ---------- */
+function viewUsers(){if(!can('users.manage'))
+  return card('users-denied','Users & roles','',
+   '<div class="warnbox">Your account does not have the <b>users.manage</b> permission.</div>');
+ if(S.users===null||S.roles===null)return loadingCard('Users & roles');
+ const ed=S.editingUser;
+ const roleNames=S.roles.map(r=>typeof r==='string'?r:r.name).filter(Boolean);
+ const allPerms=[...new Set(S.roles.flatMap(r=>r.permissions||[]))].sort();
+ const matrix=allPerms.length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>Permission</th>${S.roles.map(r=>`<th>${esc(r.name||r)}</th>`).join('')}</tr></thead>
+   <tbody>${allPerms.map(p=>`<tr><td class="mono">${esc(p)}</td>
+    ${S.roles.map(r=>`<td>${(r.permissions||[]).includes(p)||(r.permissions||[]).includes('*')?'✓':'—'}</td>`).join('')}
+    </tr>`).join('')}</tbody></table></div>`
+  :'<p class="small muted">The roles endpoint returned no permission matrix.</p>';
+ return card('users','Users','Local accounts. Passwords are write-only and never shown.',
+  `<div style="overflow-x:auto"><table><thead><tr><th>User</th><th>Name</th><th>Email</th>
+   <th>Role</th><th>Status</th><th>Last login</th><th></th></tr></thead><tbody>
+   ${S.users.map(u=>`<tr><td><b>${esc(u.username)}</b></td><td>${esc(u.display_name||'—')}</td>
+    <td>${esc(u.email||'—')}</td><td>${esc(u.role||'—')}</td>
+    <td>${u.active===false||u.disabled?'<span class="pill bad">Disabled</span>':'<span class="pill">Active</span>'}</td>
+    <td>${esc(fmtDate(u.last_login_at||u.last_login))}</td>
+    <td><span class="row">
+     <button class="btn sm" data-act="user-edit" data-id="${esc(u.id)}">Edit</button>
+     <button class="btn sm danger" data-act="user-del" data-id="${esc(u.id)}"
+      data-name="${esc(u.username)}">Delete</button></span></td></tr>`).join('')}
+   </tbody></table></div>
+   <form id="userForm" data-id="${ed?esc(ed.id):''}">
+    <h3 style="font-size:13px;margin:16px 0 0">${ed?'Edit '+esc(ed.username):'Add user'}</h3>
+    <div class="formgrid">
+     <div><label>Username</label><input name="username" required
+       value="${esc(ed?.username||'')}" ${ed?'disabled':''}></div>
+     <div><label>Display name</label><input name="display_name" value="${esc(ed?.display_name||'')}"></div>
+     <div><label>Email</label><input name="email" type="email" value="${esc(ed?.email||'')}"></div>
+     <div><label>Role</label><select name="role">
+      ${(roleNames.length?roleNames:['super_admin','vm_admin','operator','read_only'])
+       .map(r=>`<option value="${esc(r)}" ${ed?.role===r?'selected':''}>${esc(r)}</option>`).join('')}
+     </select></div>
+     <div><label>Password ${ed?'(leave blank to keep)':'(minimum 10 characters)'}</label>
+      <input name="password" type="password" autocomplete="new-password"
+       ${ed?'':'required minlength="10"'}></div>
+     <div><label class="check" style="margin-top:26px">
+      <input type="checkbox" name="active" ${!ed||ed.active!==false?'checked':''}> Account active</label></div>
+    </div>
+    <div class="actions"><button class="btn primary" type="submit">${ed?'Save user':'Add user'}</button>
+     ${ed?'<button class="btn" type="button" data-act="user-cancel">Cancel edit</button>':''}</div>
+   </form>`)
+ +card('roles','Roles & permissions matrix',
+  'What each role may do. Per-VM overrides live in the VM inspector.',matrix);}
+async function loadUsers(){try{
+  const [u,r]=await Promise.all([api('/api/users'),
+   api('/api/roles').catch(()=>({roles:[]}))]);
+  S.users=asList(u,'users');S.roles=asList(r,'roles');}
+ catch(e){S.users=[];S.roles=[];toast(e.message,'err');}
+ if(S.page==='users')renderCentre();
+ if(S.page==='vms'&&S.tab==='permissions')renderInspector();}
+
+/* ---------- approvals ---------- */
+function viewApprovals(){const list=(S.approvalsRows??S.overview?.approvals??[])
+  .filter(a=>S.approvalsStatus==='all'
+   ||String(a.status||'pending').toLowerCase()===S.approvalsStatus);
+ return card('approvals','Approvals',
+  'Destructive and critical actions wait here for a second pair of eyes.',
+  `<div class="filters"><select id="approvalStatus">
+    ${['pending','approved','rejected','all'].map(s=>
+     `<option value="${s}" ${S.approvalsStatus===s?'selected':''}>${s}</option>`).join('')}
+   </select>
+   <span class="small muted">${counts().pending_approvals??0} pending</span></div>
+   ${S.approvalsRows===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+    :list.length?`<div style="overflow-x:auto"><table><thead><tr><th>Requested</th>
+    <th>By</th><th>Action</th><th>VM / object</th><th>Detail</th><th>Status</th><th></th>
+    </tr></thead><tbody>
+    ${list.map(a=>`<tr><td>${esc(fmtDate(a.created_at||a.ts))}</td>
+     <td><b>${esc(a.requested_by||a.username||'—')}</b></td>
+     <td>${esc(a.action||'—')}</td><td>${esc(a.vm_name||a.obj||a.object||'—')}</td>
+     <td>${esc(a.detail||a.reason||'—')}</td>
+     <td>${healthPill(a.status||'pending')}</td>
+     <td>${String(a.status||'pending').toLowerCase()==='pending'&&can('approvals.approve')
+      ?`<span class="row">
+        <button class="btn sm primary" data-act="approval-decide" data-id="${esc(a.id)}" data-decision="approve">Approve</button>
+        <button class="btn sm danger" data-act="approval-decide" data-id="${esc(a.id)}" data-decision="reject">Reject</button>
+       </span>`
+      :(String(a.status||'').toLowerCase()==='pending'
+        ?'<span class="small muted">Awaiting approver</span>':'')}</td></tr>`).join('')}
+    </tbody></table></div>`
+   :'<div class="empty"><b>Nothing here</b>No approval requests with this status.</div>'}`);}
+
+/* ---------- tasks ---------- */
+function viewTasks(){const q=S.tasksQ.trim().toLowerCase();
+ const rows=(S.tasksRows??S.overview?.tasks??[]).filter(t=>
+  (!S.tasksStatus||String(t.status||'').toLowerCase()===S.tasksStatus)
+  &&(!q||[t.kind,t.vm_name,t.action,t.status,t.message,t.requested_by]
+    .join(' ').toLowerCase().includes(q)));
+ return card('tasks','Tasks','Background work: provisioning, clones, snapshots and power actions.',
+  `<div class="filters">
+    <input type="search" id="taskQ" placeholder="Search tasks…" value="${esc(S.tasksQ)}">
+    <select id="taskStatus"><option value="">Status: all</option>
+     ${['queued','running','completed','failed','cancelled'].map(s=>
+      `<option value="${s}" ${S.tasksStatus===s?'selected':''}>${s}</option>`).join('')}
+    </select>
+    <button class="btn" data-act="export-tasks">Export CSV</button></div>
+   ${S.tasksRows===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+    :rows.length?`<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Created</th>
+    <th>Kind</th><th>VM</th><th>Action</th><th>Status</th><th>Progress</th>
+    <th>Requested by</th><th>Message</th></tr></thead><tbody>
+    ${rows.map(t=>`<tr><td>${esc(t.id)}</td><td>${esc(fmtDate(t.created_at))}</td>
+     <td>${esc(t.kind||'—')}</td><td><b>${esc(t.vm_name||'—')}</b></td>
+     <td>${esc(t.action||'—')}</td><td>${healthPill(t.status||'—')}</td>
+     <td>${t.progress!=null?`<div class="bar" style="width:80px"><i style="width:${Math.min(100,Math.max(0,+t.progress))}%"></i></div> ${esc(t.progress)}%`:'—'}</td>
+     <td>${esc(t.requested_by||'—')}</td><td>${esc(t.message||'—')}</td></tr>`).join('')}
+    </tbody></table></div>`
+   :'<div class="empty"><b>No tasks match</b>Tasks appear here when VMs are provisioned, cloned or powered.</div>'}`);}
+
+async function loadApprovals(){const qs=S.approvalsStatus==='all'?''
+  :'?status='+encodeURIComponent(S.approvalsStatus);
+ try{S.approvalsRows=asList(await api('/api/approvals'+qs),'approvals');}
+ catch(e){S.approvalsRows=S.overview?.approvals||[];}
+ if(S.page==='approvals')renderCentre();}
+async function loadTasks(){const qs=new URLSearchParams();
+ if(S.tasksStatus)qs.set('status',S.tasksStatus);
+ if(S.tasksQ)qs.set('q',S.tasksQ);
+ try{S.tasksRows=asList(await api('/api/tasks'+(qs.toString()?'?'+qs:'')),'tasks');}
+ catch(e){S.tasksRows=S.overview?.tasks||[];}
+ if(S.page==='tasks')renderCentre();}
+
+/* ---------- host & settings ---------- */
+function viewHost(){const st=S.settings;
+ const twoPerson=st?.two_person??st?.two_person_approval;
+ return card('host-settings','Host & SSH settings',
+   'The Linux Mint host running VMware Workstation. Agentless over SSH/vmrun.',
+   hostForm('hostpage'))
+  +card('host-state','Connection state','Last known state from the host.',
+   `<dl class="kv">
+     <dt>State</dt><dd>${esc(host().state||(host().configured?'configured':'not configured'))}</dd>
+     <dt>Last seen</dt><dd>${esc(fmtDate(host().last_seen))}</dd>
+     <dt>Last error</dt><dd>${esc(host().last_error||'—')}</dd>
+     <dt>Host key</dt><dd class="mono">${esc(host().host_key_fingerprint||'Not recorded yet')}</dd>
+     <dt>VM folder</dt><dd class="mono">${esc(host().vm_folder||'—')}</dd>
+     <dt>ISO folder</dt><dd class="mono">${esc(host().iso_folder||'—')}</dd>
+     <dt>vmrun</dt><dd class="mono">${esc(host().vmrun_path||'Auto-detect')}</dd>
+    </dl>
+    ${host().configured&&(can('host.manage')||can('vms.operate'))
+     ?'<div class="actions"><button class="btn" data-act="refresh-host">Refresh inventory</button></div>':''}`)
+  +((can('host.manage')||can('settings.manage'))
+   ?card('settings','Change control','Two-person rule for destructive actions.',
+     st===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+     :`<form id="settingsForm">
+       <label class="check"><input type="checkbox" name="two_person" ${twoPerson?'checked':''}>
+        Require a second person to approve destructive actions
+        (delete, hard power-off on critical VMs)</label>
+       <div class="actions"><button class="btn primary" type="submit">Save settings</button></div>
+      </form>`)
+   :'');}
+async function loadSettings(){try{S.settings=await api('/api/settings');}
+ catch(e){S.settings={};toast('Settings: '+e.message,'err');}
+ if(S.page==='host')renderCentre();}
+
+/* ---------- help ---------- */
+function viewHelp(){const topics=S.helpTopics;
+ return card('help','Help','How MosVM works, and its honest limits.',
+  (topics===null?'<p class="small"><span class="spin"></span> Loading…</p>'
+   :topics.length?topics.map(t=>`<h3 style="font-size:13px;margin:14px 0 4px">
+      ${esc(t.title||t.name||'Topic')}</h3>
+     <p class="small muted" style="line-height:1.65;margin:0">${esc(t.body||t.text||t.content||'')}</p>`).join('')
+   :'<p class="small muted">No help topics returned by the service.</p>')
+  +`<h3 style="font-size:13px;margin:18px 0 4px">Honest limits</h3>
+   <ul class="small muted" style="line-height:1.75;margin:0;padding-left:18px">
+    <li><b>Guest IP &amp; per-VM usage</b> need VMware Tools running in the guest;
+     without it MosVM shows the IP as unknown rather than guessing.</li>
+    <li><b>Console:</b> in-browser VNC streams over an SSH tunnel to loopback
+     on the Mint host. Enabling VNC takes effect at next VM power-on.</li>
+    <li><b>Encrypted VMs</b> cannot be powered or cloned by vmrun without their
+     password; MosVM will surface the host error rather than work around it.</li>
+    <li><b>Nothing is installed on the Mint host.</b> If SSH or vmrun is down,
+     MosVM can only report that — it cannot fix the host for you.</li>
+    <li>Hard power-off and delete may need <b>approval</b> from a second person,
+     depending on the change-control setting and whether the VM is critical.</li>
+   </ul>`);}
+async function loadHelp(){try{const d=await api('/api/help');
+  S.helpTopics=asList(d,'topics');}
+ catch(e){S.helpTopics=[];}
+ if(S.page==='help')renderCentre();}
+
+/* ---------- actions ---------- */
+const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
+ suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',
+ delete:'Delete',clone:'Clone'};
+async function vmAction(id,action,btn){const v=vmById(id);if(!v)return;
+ S.menuFor=null;refreshVmTable();
+ if(action==='clone'){const name=await confirmModal({title:'Clone '+v.name,
+   body:'Create a full clone of this VM. The clone appears in the inventory when the task finishes.',
+   confirmLabel:'Clone',inputLabel:'New VM name',inputPlaceholder:v.name+'-clone',
+   inputRequired:true});
+  if(name===null)return;
+  return runAction(btn,()=>post('/api/vms/'+encodeURIComponent(id)+'/clone',
+   {name,clone_type:'full'}),'Clone started.');}
+ if(action==='delete'){const reason=await confirmModal({title:'Delete '+v.name+'?',
+   body:'This deletes the VM and its disks from the host. It cannot be undone, and it may '+
+    'require approval from a second person before it runs'+(v.critical?' — this VM is marked CRITICAL':'')+'.',
+   confirmLabel:'Request delete',danger:true,inputLabel:'Reason (for the approver)',
+   inputPlaceholder:'Why is this VM being deleted?'});
+  if(reason===null)return;
+  return runAction(btn,()=>del('/api/vms/'+encodeURIComponent(id),{reason}),
+   'Delete requested.');}
+ if(action==='hard_off'){const ok=await confirmModal({title:'Hard power-off '+v.name+'?',
+   body:'This is like pulling the power plug — the guest gets no chance to shut down cleanly '+
+    'and data can be lost.'+(v.critical?' This VM is CRITICAL, so approval may be required.':''),
+   confirmLabel:'Hard power-off',danger:true});
+  if(!ok)return;}
+ if(action==='restart'||action==='shutdown'){const ok=await confirmModal({
+   title:ACTION_LABEL[action]+' '+v.name+'?',
+   body:action==='shutdown'?'Ask the guest OS to shut down cleanly via VMware Tools.'
+    :'Ask the guest OS to restart cleanly via VMware Tools.',
+   confirmLabel:ACTION_LABEL[action]});
+  if(!ok)return;}
+ return runAction(btn,()=>post('/api/vms/'+encodeURIComponent(id)+'/action',{action}),
+  ACTION_LABEL[action]+' sent for '+v.name+'.');}
+async function runAction(btn,fn,fallback){await busy(btn,async()=>{try{
+  const r=await fn();actionToast(r,fallback);
+  S.detailFor=null;await refreshOverview(false).catch(()=>{});
+ }catch(e){toast(e.message,'err');}});}
+async function bulkAction(action,btn){const ids=[...S.checked];
+ if(!ids.length){toast('Select at least one VM first.','warn');return;}
+ const names=ids.map(id=>vmById(id)?.name||id).join(', ');
+ if(action==='delete'||action==='hard_off'){const ok=await confirmModal({
+   title:(action==='delete'?'Delete ':'Hard power-off ')+ids.length+' VM(s)?',
+   body:(action==='delete'
+     ?'This deletes the selected VMs and their disks. It cannot be undone and may require approval from a second person.'
+     :'This pulls the plug on the selected VMs with no clean shutdown, and may require approval for critical VMs.')
+    +' Selected: '+names,
+   confirmLabel:action==='delete'?'Request delete':'Hard power-off',danger:true});
+  if(!ok)return;}
+ else{const ok=await confirmModal({title:ACTION_LABEL[action]+' '+ids.length+' VM(s)?',
+   body:'Selected: '+names,confirmLabel:ACTION_LABEL[action]});
+  if(!ok)return;}
+ await runAction(btn,()=>post('/api/vms/bulk-action',{action,vm_ids:ids}),
+  'Bulk '+action+' sent.');
+ S.checked.clear();refreshVmTable();}
+async function snapshotAction(kind,id,name,btn){const v=vmById(id);
+ const base='/api/vms/'+encodeURIComponent(id)+'/snapshots/'+encodeURIComponent(name);
+ if(kind==='revert'){const ok=await confirmModal({title:'Revert to “'+name+'”?',
+   body:'The VM returns to this snapshot and everything since is discarded'+
+    (v?' ('+v.name+')':'')+'.',confirmLabel:'Revert',danger:true});
+  if(!ok)return;
+  return runAction(btn,()=>post(base+'/revert',{}),'Reverting to '+name+'.');}
+ if(kind==='delete'){const ok=await confirmModal({title:'Delete snapshot “'+name+'”?',
+   body:'The snapshot disk chain is merged. This cannot be undone and may need approval.',
+   confirmLabel:'Delete snapshot',danger:true});
+  if(!ok)return;
+  return runAction(btn,()=>del(base),'Snapshot delete requested.');}
+ if(kind==='clone'){const newName=await confirmModal({
+   title:'Clone from snapshot “'+name+'”',
+   body:'Create a new VM from this snapshot of '+(v?.name||'the VM')+'.',
+   confirmLabel:'Clone',inputLabel:'New VM name',
+   inputPlaceholder:(v?.name||'vm')+'-from-'+name,inputRequired:true});
+  if(newName===null)return;
+  return runAction(btn,()=>post(base+'/clone',{name:newName}),'Clone started.');}}
+
+/* ---------- global events ---------- */
+document.addEventListener('click',async e=>{
+ const themeBtn=e.target.closest('.theme button');
+ if(themeBtn){applyTheme(themeBtn.dataset.theme);return;}
+ const el=e.target.closest('[data-act]');
+ if(!el){if(e.target.closest('.menu'))return;
+  if(S.menuFor||S.colMenu){S.menuFor=null;S.colMenu=false;refreshVmTable();}return;}
+ const act=el.dataset.act;
+ if(act==='goto')gotoPage(el.dataset.page);
+ else if(act==='logout'){try{await post('/api/logout',{});}catch(err){}
+  S.user=null;S.overview=null;S.status=await api('/api/status').catch(()=>S.status);
+  renderLogin('Signed out.');}
+ else if(act==='toggle-card'){const cardEl=el.closest('.card');
+  const collapsed=cardEl.classList.toggle('collapsed');
+  el.textContent=collapsed?'▸':'▾';}
+ else if(act==='collapse-all'||act==='expand-all'){
+  $$('#centre .card,#inspector .card').forEach(c=>{
+   c.classList.toggle('collapsed',act==='collapse-all');
+   const t=c.querySelector('.card-toggle');
+   if(t)t.textContent=act==='collapse-all'?'▸':'▾';});
+  if(act==='collapse-all'){S.bottomCollapsed=true;}else{S.bottomCollapsed=false;}
+  renderBottom();}
+ else if(act==='refresh-host')await busy(el,async()=>{try{
+   const r=await post('/api/host/refresh',{});actionToast(r,'Inventory refreshed.');
+   await refreshOverview(true);}catch(err){toast(err.message,'err');}});
+ else if(act==='tree-all'){S.filters.folder='';S.filters.tag='';gotoPage('vms');}
+ else if(act==='tree-folder'){S.filters.folder=
+   S.filters.folder===el.dataset.folder?'':el.dataset.folder;
+  S.filters.tag='';gotoPage('vms');}
+ else if(act==='tree-tag'){S.filters.tag=
+   S.filters.tag===el.dataset.tag?'':el.dataset.tag;
+  S.filters.folder='';gotoPage('vms');}
+ else if(act==='select-vm'){if(e.target.closest('input,button,.menu'))return;
+  S.selectedId=el.dataset.id;S.detailFor=null;S.detail=null;S.consoleInfo=null;S.permsFor=null;
+  refreshVmTable();renderInspector();}
+ else if(act==='vm-menu'){e.stopPropagation();
+  S.menuFor=String(S.menuFor)===String(el.dataset.id)?null:el.dataset.id;
+  S.colMenu=false;refreshVmTable();}
+ else if(act==='col-menu'){e.stopPropagation();S.colMenu=!S.colMenu;
+  S.menuFor=null;refreshVmTable();}
+ else if(act==='vm-action')await vmAction(el.dataset.id,el.dataset.action,el);
+ else if(act==='vm-goto-tab'){S.selectedId=el.dataset.id;S.tab=el.dataset.tab;
+  S.menuFor=null;S.detailFor=null;S.detail=null;S.consoleInfo=null;
+  gotoPage('vms');}
+ else if(act==='bulk')await bulkAction(el.dataset.action,el);
+ else if(act==='console-connect')await consoleConnect(el.dataset.id);
+ else if(act==='console-disconnect')consoleDisconnect(false);
+ else if(act==='console-cad'){[0xffe3,0xffe9,0xffff].forEach(k=>rfbKey(k,true));
+  [0xffff,0xffe9,0xffe3].forEach(k=>rfbKey(k,false));}
+ else if(act==='console-fullscreen'){const w=document.getElementById('consoleWrap');
+  if(w&&w.requestFullscreen)w.requestFullscreen();}
+ else if(act==='insp-tab'){S.tab=el.dataset.tab;renderInspector();}
+ else if(act==='bottom-tab'){S.bottomTab=el.dataset.tab;renderBottom();}
+ else if(act==='bottom-toggle'){S.bottomCollapsed=!S.bottomCollapsed;renderBottom();}
+ else if(act==='export-vms'){const rows=[['Name','State','Guest OS','IP','vCPU','RAM MB',
+   'Disk GB','Network','Folder','Owner','Tags','Health','Snapshots','.vmx path'],
+   ...filteredVms().map(v=>[v.name,v.state,v.guest_os,v.ip||v.ip_state||'',v.vcpus,
+    v.ram_mb,v.disk_gb,v.network,v.folder,v.owner,(v.tags||[]).join(';'),
+    v.health,v.snapshot_count??(v.snapshots?.length??0),v.vmx_path])];
+  downloadCsv('mosvm-vms.csv',rows);toast('Exported '+filteredVms().length+' VM(s) to CSV.');}
+ else if(act==='export-tasks'){const rows=[['ID','Created','Kind','VM','Action','Status',
+   'Progress','Requested by','Message'],
+   ...(S.overview?.tasks||[]).map(t=>[t.id,t.created_at,t.kind,t.vm_name,t.action,
+    t.status,t.progress,t.requested_by,t.message])];
+  downloadCsv('mosvm-tasks.csv',rows);toast('Tasks exported to CSV.');}
+ else if(act==='view-clear'){S.filters={q:'',state:'',folder:'',owner:'',health:'',tag:''};
+  const gs=$('#globalSearch');if(gs)gs.value='';renderTree();renderCentre();}
+ else if(act==='view-apply'){const v=S.views.find(x=>String(x.id)===String(el.dataset.id));
+  if(v){const f=v.filters||v.definition||{};
+   S.filters={q:f.q||'',state:f.state||'',folder:f.folder||'',
+    owner:f.owner||'',health:f.health||'',tag:f.tag||''};
+   const gs=$('#globalSearch');if(gs)gs.value=S.filters.q;
+   renderTree();renderCentre();toast('View “'+v.name+'” applied.');}}
+ else if(act==='view-save'){const name=await confirmModal({title:'Save current view',
+   body:'Saves the current search, state, folder, owner, health and tag filters.',
+   confirmLabel:'Save view',inputLabel:'View name',inputPlaceholder:'e.g. Production',
+   inputRequired:true});
+  if(name===null)return;
+  try{await post('/api/views',{name,filters:{...S.filters}});
+   toast('View saved.');await loadViews();}
+  catch(err){toast(err.message,'err');}}
+ else if(act==='view-delete'){try{await del('/api/views/'+encodeURIComponent(el.dataset.id));
+   toast('View deleted.');await loadViews();}
+  catch(err){toast(err.message,'err');}}
+ else if(act==='host-auth'){const form=$(`.hostForm[data-prefix="${el.dataset.prefix}"]`);
+  if(form){const d=Object.fromEntries(new FormData(form));
+   S.hostDraft[el.dataset.prefix]={address:d.address,port:d.port,
+    ssh_user:d.ssh_user,workstation_version:d.workstation_version,
+    vm_folder:d.vm_folder,iso_folder:d.iso_folder,vmrun_path:d.vmrun_path};}
+  S.hostAuth[el.dataset.prefix]=el.dataset.method;renderCentre();}
+ else if(act==='host-test'){const prefix=el.dataset.prefix;
+  await busy(el,async()=>{try{const r=await post('/api/host/test',readHostForm(prefix));
+    S.hostTest[prefix]=r;toast(r.message||'Connection OK.');
+   }catch(err){S.hostTest[prefix]={error:err.message};toast(err.message,'err');}
+   const slot=document.getElementById('hostTest-'+prefix);
+   if(slot)slot.innerHTML=hostTestHtml(S.hostTest[prefix]);});}
+ else if(act==='prov-mode'){S.provMode=el.dataset.mode;renderCentre();loadIsos();}
+ else if(act==='snap-expand'){const id=String(el.dataset.id);
+  S.expandedSnaps.has(id)?S.expandedSnaps.delete(id):S.expandedSnaps.add(id);
+  renderCentre();}
+ else if(act==='snap-revert')await snapshotAction('revert',el.dataset.id,el.dataset.name,el);
+ else if(act==='snap-delete')await snapshotAction('delete',el.dataset.id,el.dataset.name,el);
+ else if(act==='snap-clone')await snapshotAction('clone',el.dataset.id,el.dataset.name,el);
+ else if(act==='report-run')await busy(el,async()=>{try{
+   const r=await post('/api/reports/definitions/'+encodeURIComponent(el.dataset.id)+'/run',{});
+   actionToast(r,'Report run started.');await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});
+ else if(act==='report-del'){const ok=await confirmModal({title:'Delete report definition?',
+   body:'The saved definition and its schedule are removed.',confirmLabel:'Delete',danger:true});
+  if(!ok)return;
+  try{await del('/api/reports/definitions/'+encodeURIComponent(el.dataset.id));
+   toast('Definition deleted.');S.definitions=null;loadDefinitions();}
+  catch(err){toast(err.message,'err');}}
+ else if(act==='user-edit'){S.editingUser=S.users.find(u=>String(u.id)===String(el.dataset.id))||null;
+  renderCentre();}
+ else if(act==='user-cancel'){S.editingUser=null;renderCentre();}
+ else if(act==='user-del'){const ok=await confirmModal({
+   title:'Delete user '+el.dataset.name+'?',
+   body:'The account is removed and can no longer sign in. Audit history is kept.',
+   confirmLabel:'Delete user',danger:true});
+  if(!ok)return;
+  try{await del('/api/users/'+encodeURIComponent(el.dataset.id));
+   toast('User deleted.');S.users=null;S.roles=null;loadUsers();}
+  catch(err){toast(err.message,'err');}}
+ else if(act==='approval-decide'){const decision=el.dataset.decision;
+  const reason=await confirmModal({
+   title:(decision==='approve'?'Approve':'Reject')+' this request?',
+   body:decision==='approve'
+    ?'Approving runs the requested action on the host straight away.'
+    :'Rejecting cancels the request; nothing runs on the host.',
+   confirmLabel:decision==='approve'?'Approve':'Reject',
+   danger:decision==='reject',inputLabel:'Reason (recorded in audit)',
+   inputPlaceholder:'Optional note'});
+  if(reason===null)return;
+  await busy(el,async()=>{try{
+   const r=await post('/api/approvals/'+encodeURIComponent(el.dataset.id)+'/'+decision,
+    {reason});actionToast(r,'Request '+decision+'d.');
+   S.approvalsRows=null;await refreshOverview(true).catch(()=>{});loadApprovals();
+  }catch(err){toast(err.message,'err');}});}
+});
+document.addEventListener('input',e=>{const el=e.target;
+ if(el.id==='globalSearch'){S.filters.q=el.value;
+  if(S.page!=='vms')gotoPage('vms');else refreshVmTable();
+  const fq=$('#fQ');if(fq&&fq!==el)fq.value=el.value;}
+ else if(el.id==='fQ'){S.filters.q=el.value;refreshVmTable();
+  const gs=$('#globalSearch');if(gs)gs.value=el.value;}
+ else if(el.id==='fOwner'){S.filters.owner=el.value;refreshVmTable();}
+ else if(el.id==='bottomQ'){S.bottomQ=el.value;
+  const pos=el.selectionStart;renderBottom();
+  const nq=$('#bottomQ');if(nq){nq.focus();nq.setSelectionRange(pos,pos);}}
+ else if(el.id==='taskQ'){S.tasksQ=el.value;
+  const pos=el.selectionStart;renderCentre();
+  const nq=$('#taskQ');if(nq){nq.focus();nq.setSelectionRange(pos,pos);}}});
+document.addEventListener('change',e=>{const el=e.target;
+ if(el.classList?.contains('vmcheck')){const id=String(el.dataset.id);
+  el.checked?S.checked.add(id):S.checked.delete(id);
+  const cc=$('#checkedCount');if(cc)cc.textContent=S.checked.size+' selected';
+  const all=$('#checkAll');if(all)all.checked=
+   filteredVms().every(v=>S.checked.has(String(v.id)));}
+ else if(el.id==='checkAll'){filteredVms().forEach(v=>
+   el.checked?S.checked.add(String(v.id)):S.checked.delete(String(v.id)));
+  refreshVmTable();}
+ else if(el.dataset?.col){S.columns[el.dataset.col]=el.checked;
+  try{localStorage.setItem('mosvm-columns',JSON.stringify(S.columns));}catch(err){}
+  refreshVmTable();}
+ else if(el.id==='fState'){S.filters.state=el.value;refreshVmTable();}
+ else if(el.id==='fFolder'){S.filters.folder=el.value;renderTree();refreshVmTable();}
+ else if(el.id==='fHealth'){S.filters.health=el.value;refreshVmTable();}
+ else if(el.id==='approvalStatus'){S.approvalsStatus=el.value;
+  S.approvalsRows=null;renderCentre();loadApprovals();}
+ else if(el.id==='taskStatus'){S.tasksStatus=el.value;
+  S.tasksRows=null;renderCentre();loadTasks();}
+ else if(el.id==='reportTemplate'){S.reportTemplate=el.value;renderCentre();}
+ else if(el.id==='provSource'){S.provSource=el.value;renderCentre();}});
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();
+  const gs=$('#globalSearch');if(gs){gs.focus();gs.select();}}
+ if(e.key==='Escape'&&S.modalOpen){const c=$('#modalCancel');if(c)c.click();}});
+
+/* ---------- forms ---------- */
+document.addEventListener('submit',async e=>{const form=e.target;
+ const btn=form.querySelector('button[type=submit]');
+ if(form.classList.contains('hostForm')){e.preventDefault();
+  const prefix=form.dataset.prefix;
+  await busy(btn,async()=>{try{
+   const r=await post('/api/host',readHostForm(prefix));
+   actionToast(r,'Host saved.');
+   const r2=await post('/api/host/refresh',{});
+   actionToast(r2,'Inventory refreshed.');
+   S.hostTest[prefix]=null;await refreshOverview(true);
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='metaForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  await busy(btn,async()=>{try{
+   const r=await patch('/api/vms/'+encodeURIComponent(form.dataset.id),{
+    folder:d.folder.trim(),owner:d.owner.trim(),
+    tags:d.tags.split(',').map(t=>t.trim()).filter(Boolean),
+    critical:!!form.elements.critical.checked,
+    template:!!form.elements.template.checked,notes:d.notes});
+   actionToast(r,'Metadata saved.');S.detailFor=null;
+   await refreshOverview(true).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='hwForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  await busy(btn,async()=>{try{
+   const r=await patch('/api/vms/'+encodeURIComponent(form.dataset.id)+'/hardware',{
+    vcpus:+d.vcpus,ram_mb:+d.ram_mb,network:d.network,vmnet:(d.vmnet||'').trim()});
+   actionToast(r,'Hardware saved.');S.detailFor=null;
+   await refreshOverview(true).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='consoleForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  const body={enabled:!!form.elements.enabled.checked,
+   port:d.port?+d.port:null};
+  if(d.password)body.password=d.password;
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/console',body);
+   actionToast(r,'Console settings saved.');
+   S.consoleInfo=null;S.detailFor=null;
+   await refreshOverview(false).catch(()=>{});renderInspector();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='snapForm'||form.classList.contains('snapQuickForm')){
+  e.preventDefault();const d=Object.fromEntries(new FormData(form));
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/snapshots',
+    {name:d.name.trim(),description:(d.description||'').trim()});
+   actionToast(r,'Snapshot started.');S.detailFor=null;
+   await refreshOverview(true).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='permForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  const user=(S.users||[]).find(u=>u.username===d.username);
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(form.dataset.id)+'/permissions',{
+    username:d.username,user_id:user?.id??null,
+    operate:!!form.elements.operate.checked,
+    delete:!!form.elements.delete.checked});
+   actionToast(r,'Permission saved.');S.detailFor=null;renderInspector();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='provForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  const body={mode:S.provMode,name:d.name.trim(),
+   vcpus:+d.vcpus||2,ram_mb:+d.ram_mb||4096,
+   firmware:d.firmware,network:d.network,vmnet:(d.vmnet||'').trim(),
+   folder:(d.folder||'').trim(),owner:(d.owner||'').trim(),
+   tags:(d.tags||'').split(',').map(t=>t.trim()).filter(Boolean),
+   start_after_create:!!form.elements.start_after_create.checked,
+   enable_vnc:!!form.elements.enable_vnc.checked,
+   vnc_enabled:!!form.elements.enable_vnc.checked};
+  if(d.disk_gb)body.disk_gb=+d.disk_gb;
+  if(S.provMode==='clone'){body.source_vm_id=isNaN(+d.source_vm_id)?d.source_vm_id:+d.source_vm_id;
+   body.clone_type=d.clone_type;if(d.snapshot)body.snapshot=d.snapshot;}
+  else{body.iso_path=(d.iso_path||'').trim();body.guest_os=(d.guest_os||'').trim();}
+  await busy(btn,async()=>{try{
+   const r=await post('/api/vms',body);actionToast(r,'Provisioning started.');
+   const slot=$('#provResult');
+   if(slot)slot.innerHTML=`<div class="notice">${esc(r.message||'Provisioning started.')}
+    ${r.task_id?' Task #'+esc(r.task_id)+' — follow it in Tasks.':''}
+    ${r.approval_required?' Approval is required first.':''}</div>`;
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');
+   const slot=$('#provResult');
+   if(slot)slot.innerHTML=`<div class="error">${esc(err.message)}</div>`;}});}
+ else if(form.id==='reportForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  S.reportTemplate=d.template;
+  await busy(btn,async()=>{try{
+   S.reportPreview=await post('/api/reports/preview',
+    {template:d.template,filters:reportFiltersFromForm(form)});
+  }catch(err){S.reportPreview={error:err.message};}
+  renderCentre();});}
+ else if(form.id==='reportDefForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  await busy(btn,async()=>{try{
+   const r=await post('/api/reports/definitions',{name:d.name.trim(),
+    template:d.template,schedule:d.schedule,time:d.time,filters:{}});
+   actionToast(r,'Report definition saved.');
+   S.definitions=null;loadDefinitions();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='auditForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  S.auditQ=d.q.trim();S.auditAction=d.action.trim();S.auditUser=d.username.trim();
+  S.auditRows=null;renderCentre();loadAudit();}
+ else if(form.id==='userForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  const body={display_name:(d.display_name||'').trim(),email:(d.email||'').trim(),
+   role:d.role,active:!!form.elements.active.checked};
+  if(d.password)body.password=d.password;
+  await busy(btn,async()=>{try{
+   if(form.dataset.id){const r=await patch('/api/users/'+encodeURIComponent(form.dataset.id),body);
+    actionToast(r,'User saved.');}
+   else{body.username=(d.username||'').trim();
+    const r=await post('/api/users',body);actionToast(r,'User added.');}
+   S.editingUser=null;S.users=null;S.roles=null;loadUsers();
+  }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='settingsForm'){e.preventDefault();
+  await busy(btn,async()=>{try{
+   const r=await post('/api/settings',
+    {two_person:!!form.elements.two_person.checked});
+   actionToast(r,'Settings saved.');S.settings=null;loadSettings();
+  }catch(err){toast(err.message,'err');}});}
+});
+boot();
+</script>
+</body></html>

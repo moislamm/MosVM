@@ -1,0 +1,29 @@
+version: "2.4"
+
+services:
+  mosvm-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mosvm:1.0.1
+    container_name: mosvm-app
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      MOSVM_DATA: /data
+      MOSVM_PORT: "8080"
+      MOSVM_HTTPS_PORT: "8443"
+    ports:
+      - "8092:8080"
+      - "8446:8443"
+    volumes:
+      - mosvm-data:/data
+    networks:
+      - mosvm-net
+
+volumes:
+  mosvm-data:
+
+networks:
+  mosvm-net:
+    driver: bridge

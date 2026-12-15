@@ -1,0 +1,31 @@
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    MOSVM_DATA=/data \
+    MOSVM_HOST=0.0.0.0 \
+    MOSVM_PORT=8080 \
+    MOSVM_HTTPS_PORT=8443 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir \
+      "paramiko>=3.4,<5" \
+      "cryptography>=43,<46" \
+      "argon2-cffi>=23,<26" \
+ && useradd --uid 10001 --create-home mosvm \
+ && mkdir -p /data && chown mosvm:mosvm /data
+
+WORKDIR /app
+COPY app.py /app/app.py
+COPY index.html /app/index.html
+COPY icon.png /app/icon.png
+RUN chmod 644 /app/app.py /app/index.html /app/icon.png
+
+USER mosvm
+VOLUME ["/data"]
+EXPOSE 8080 8443
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"
+CMD ["python3", "/app/app.py"]
