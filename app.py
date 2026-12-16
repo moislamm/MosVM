@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.10"
+VERSION = "1.3.11"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -6950,7 +6950,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.error(404, "icon not found")
                 else:
                     self.send_bytes(200, data, "image/png",
-                                    {"Cache-Control": "public, max-age=86400"})
+                                    {"Cache-Control": "public, max-age=86400, must-revalidate"})
                 return
             ws_match = re.match(r"^/api/vms/(\d+)/console/ws$", path)
             if self.command == "GET" and ws_match:

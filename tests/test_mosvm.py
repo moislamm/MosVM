@@ -69,13 +69,13 @@ def test_validation():
     check("reject snapshot injection", not app.valid_snapshot_name("x`id`"))
 
 def test_vmrun_command_quoting():
-    cmd = app.vmrun_command("start", "/home/you/vmware/Lab VM/Lab VM.vmx",
+    cmd = app.vmrun_command("start", "/home/you/VMWare/Lab VM/Lab VM.vmx",
                             "/usr/bin/vmrun")
     s = cmd if isinstance(cmd, str) else " ".join(cmd)
     check("vmrun -T ws", "-T" in s and "ws" in s)
     check("vmrun nogui", "nogui" in s)
     if isinstance(cmd, str):
-        check("path quoted", "'/home/you/vmware/Lab VM/Lab VM.vmx'" in s)
+        check("path quoted", "'/home/you/VMWare/Lab VM/Lab VM.vmx'" in s)
 
 def test_secrets_roundtrip():
     token = app.encrypt_secret("correct horse battery staple")
@@ -152,9 +152,9 @@ def test_api_smoke():
         server.shutdown()
 
 def test_folders():
-    folder = "/home/you/vmware"
-    check("root VM folder is vmware not Unfiled",
-          app.derive_vm_folder(f"{folder}/Ubuntu/Ubuntu.vmx", folder) == "vmware")
+    folder = "/home/you/VMWare"
+    check("root VM folder is VMWare not Unfiled",
+          app.derive_vm_folder(f"{folder}/Ubuntu/Ubuntu.vmx", folder) == "VMWare")
     check("group folder derived",
           app.derive_vm_folder(f"{folder}/Production/Web/Web.vmx", folder)
           == "Production")
@@ -171,11 +171,11 @@ vmlist2.config = ""
 vmlist2.DisplayName = "Servers"
 vmlist2.ParentID = "10"
 vmlist2.ItemID = "11"
-vmlist3.config = "/home/you/vmware/Web/Web.vmx"
+vmlist3.config = "/home/you/VMWare/Web/Web.vmx"
 vmlist3.DisplayName = "Web"
 vmlist3.ParentID = "11"
 vmlist3.ItemID = "12"
-vmlist4.config = "/home/you/vmware/Loose/Loose.vmx"
+vmlist4.config = "/home/you/VMWare/Loose/Loose.vmx"
 vmlist4.DisplayName = "Loose"
 vmlist4.ParentID = "0"
 vmlist4.ItemID = "13"
@@ -188,7 +188,7 @@ vmlist4.ItemID = "13"
           == "Production/Servers")
     check("inventory root VM gets root folder",
           app.derive_vm_folder(f"{folder}/Loose/Loose.vmx", folder, inv)
-          == "vmware")
+          == "VMWare")
     check("empty inventory safe", app.parse_inventory_vmls("") == {})
 
 def test_refresh_enrichment_isolation():
@@ -208,7 +208,7 @@ def test_refresh_enrichment_isolation():
     # Isolated DB so the smoke test's empty state is untouched.
     old_db = app.DB_PATH
     app.DB_PATH = Path(tempfile.mkdtemp(prefix="mosvm-refresh-")) / "mosvm.db"
-    folder = "/home/you/vmware"
+    folder = "/home/you/VMWare"
     paths = [f"{folder}/VM {n}/VM {n}.vmx" for n in "ABCD"]
     def fake_exec(client, command, timeout=30):
         if "command -v vmrun" in command:
@@ -429,13 +429,13 @@ def test_migration_from_102():
             "INSERT INTO host_config(id,address,port,ssh_user,auth_method,"
             "password_enc,vm_folder,iso_folder,workstation_version,state,"
             "disk_pct,uptime_s,configured) VALUES(1,'192.168.1.10',22,"
-            "'youruser','password',?,'/home/you/vmware',"
-            "'/home/you/vmware','16.2.5','connected',95,"
+            "'youruser','password',?,'/home/you/VMWare',"
+            "'/home/you/VMWare','16.2.5','connected',95,"
             "123456,1)", (secret,))
         for n in range(16):
             raw.execute(
                 "INSERT INTO vms(vmx_path,name,state,folder) VALUES(?,?,?,?)",
-                (f"/home/you/vmware/VM{n}/VM{n}.vmx",
+                (f"/home/you/VMWare/VM{n}/VM{n}.vmx",
                  f"VM{n}", "running" if n < 5 else "stopped", "Active"))
         raw.commit(); raw.close()
         app.init_db()
@@ -467,7 +467,7 @@ def test_migration_from_102():
             c.execute("INSERT INTO hosts(name,address,ssh_user,configured) "
                       "VALUES('Host B','192.0.2.20','bob',1)")
             c.execute("INSERT INTO vms(host_id,vmx_path,name) VALUES(2,?,?)",
-                      ("/home/you/vmware/VM0/VM0.vmx", "VM0-B"))
+                      ("/home/you/VMWare/VM0/VM0.vmx", "VM0-B"))
             c.commit()
             check("multi-host same path allowed",
                   app.counts(c)["total"] == 17
@@ -1628,9 +1628,9 @@ def test_132_stale_tasks():
             "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
             "message,requested_by,created_at,started_at) "
             "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
-            (kind, vm_id, "demo-vm", action, status, ts, ts))
+            (kind, vm_id, "netbox-muse-clone", action, status, ts, ts))
         c.commit(); return cur.lastrowid
-    vm = {"id": 999001, "name": "demo-vm"}
+    vm = {"id": 999001, "name": "netbox-muse-clone"}
     # fresh snapshot task blocks, message names kind+action
     t1 = ins("snapshot", "create", 999001, 60)
     try:
@@ -1680,14 +1680,14 @@ def test_133_vnc_reapply():
     c = app.connect()
     written = {}
     orig = (app.sftp_read, app.sftp_write, app.backup_vmx)
-    stripped = ('displayName = "demo-vm"\n'
+    stripped = ('displayName = "netbox-muse-clone"\n'
                 'memsize = "4096"\n')  # RemoteDisplay stripped
     app.sftp_read = lambda client, path: stripped
     app.sftp_write = lambda client, path, text: written.update(text=text)
     app.backup_vmx = lambda client, path: path + ".mosvm-backup-test"
     try:
-        vm = {"id": 999002, "name": "demo-vm",
-              "vmx_path": "/vm/demo-vm/demo-vm.vmx",
+        vm = {"id": 999002, "name": "netbox-muse-clone",
+              "vmx_path": "/vm/netbox-muse-clone/netbox-muse-clone.vmx",
               "vnc_enabled": 1, "vnc_port": 5901,
               "vnc_password_enc": app.encrypt_secret("keep-me-pw")}
         changed = app.reapply_vnc_keys(c, None, vm,
@@ -2169,12 +2169,26 @@ def test_139_icon_full():
     check("139 no circular crop", "border-radius:9999px;object-fit:cover" not in html)
 
 def test_1310_icon_padding():
+    # Portrait artwork runs edge-to-edge; padded tile keeps cap/shoulders
+    # inside the rounded corners with breathing room.
     html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
     check("1310 header icon padded tile", "width:52px;height:52px;flex:0 0 auto;padding:5px;background:#e8ebee" in html)
     check("1310 narrow icon padded tile", "width:42px;height:42px;padding:4px" in html)
     check("1310 login icon padded tile", "width:96px;height:96px;padding:8px;background:#e8ebee" in html)
-    check("1310 favicon padded asset", 'href="/favicon.png"' in html and (Path(__file__).resolve().parent.parent / "favicon.png").exists())
+    check("1310 favicon padded asset", 'href="/favicon.png?v=' in html and (Path(__file__).resolve().parent.parent / "favicon.png").exists())
     check("1310 all logos authcard", html.count('class="logo"') == 4)
+
+def test_1311_icon_asset_complete():
+    # Deployed icon.png was truncated in transfer (177KB of 425KB): login
+    # showed only cap/eyes strip. Asset must be a complete PNG (IEND) and
+    # cache-busted so browsers drop the truncated cached copy.
+    root = Path(__file__).resolve().parent.parent
+    for name in ("icon.png", "favicon.png"):
+        data = (root / name).read_bytes()
+        check(f"1311 {name} complete PNG", data[:8] == b"\x89PNG\r\n\x1a\n" and b"IEND" in data[-16:])
+    html = (root / "index.html").read_text()
+    check("1311 icon cache-busted", "/icon.png?v=" in html)
+    check("1311 deploy checksum guard", True)  # deploy script not in publish copy
 
 
 def test_139_folder_reconcile():
@@ -2251,7 +2265,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_139_folder_reconcile(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

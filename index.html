@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.3.11">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -112,7 +112,7 @@ border-radius:9px;font-size:11.5px;font-weight:750;white-space:nowrap}
 .authwrap{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px}
 .authcard{width:min(430px,94vw);background:var(--card);border:1px solid var(--line);
 border-radius:18px;padding:30px 28px;box-shadow:0 12px 40px var(--mosnic-shadow)}
-.authcard .logo{width:96px;height:96px;padding:8px;background:#e8ebee;border-radius:24px;object-fit:contain;display:block;
+.authcard .logo{width:96px;height:96px;padding:8px;background:#e8ebee;border-radius:24px;object-fit:contain;object-position:center;display:block;box-sizing:border-box;
 margin:0 auto 12px;box-shadow:0 0 0 2px var(--line)}
 .authcard h1{margin:0;text-align:center;font-size:26px;letter-spacing:-.02em}
 .authcard .sub{text-align:center;color:var(--muted);font-size:12.5px;margin:5px 0 8px;line-height:1.55}
@@ -125,7 +125,7 @@ margin:0 auto 12px;box-shadow:0 0 0 2px var(--line)}
 .topbar{display:flex;gap:13px;align-items:center;background:var(--topbar);color:var(--topbar-ink);
 padding:8px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .topbar .brand{display:flex;gap:10px;align-items:center;flex:0 0 auto}
-.topbar .brand img{width:52px;height:52px;flex:0 0 auto;padding:5px;background:#e8ebee;border-radius:14px;object-fit:contain;box-shadow:0 0 0 1px var(--line)}
+.topbar .brand img{width:52px;height:52px;flex:0 0 auto;padding:5px;background:#e8ebee;border-radius:14px;object-fit:contain;object-position:center;display:block;box-sizing:border-box;box-shadow:0 0 0 1px var(--line)}
 .topbar .brand b{font-size:16px}.topbar .brand div div{font-size:11px;color:var(--muted)}
 .topbar input.search{flex:1;max-width:520px;min-width:200px}
 .topbar .who{font-size:12.5px;color:var(--muted);white-space:nowrap}
@@ -232,7 +232,7 @@ font-size:11px;padding:4px 8px;line-height:1.4}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -492,7 +492,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -500,7 +500,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -529,7 +529,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -604,7 +604,7 @@ function renderShell(){const u=S.user||{};
  $('#app').innerHTML=`
  <div class="appheader" id="appHeader">
  <header class="topbar">
-  <div class="brand"><img src="/icon.png" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.3.11" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"

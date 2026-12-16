@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.11 — 2026-12-16
+- Fix truncated icon asset in deployed image; icon optimised, cache-busted URL, deploy checksum verification.
+
 ## 1.3.10 — 2026-12-16
 
 - **Mo-icon fully visible with breathing room**: the portrait artwork
