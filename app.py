@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.7"
+VERSION = "1.3.8"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -1165,6 +1165,7 @@ CREATE TABLE IF NOT EXISTS host_config(id INTEGER PRIMARY KEY CHECK(id=1),
   mem_pct REAL NOT NULL DEFAULT 0, mem_total_mb INTEGER NOT NULL DEFAULT 0,
   mem_used_mb INTEGER NOT NULL DEFAULT 0, disk_pct REAL NOT NULL DEFAULT 0,
   disk_total_gb REAL NOT NULL DEFAULT 0, disk_free_gb REAL NOT NULL DEFAULT 0,
+  disk_device TEXT NOT NULL DEFAULT '', disk_mount TEXT NOT NULL DEFAULT '',
   uptime_s INTEGER NOT NULL DEFAULT 0, configured INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT NOT NULL,
   host_id INTEGER NOT NULL DEFAULT 1, autostart INTEGER NOT NULL DEFAULT 0,
@@ -1240,6 +1241,7 @@ CREATE TABLE IF NOT EXISTS hosts(id INTEGER PRIMARY KEY,
   mem_pct REAL NOT NULL DEFAULT 0, mem_total_mb INTEGER NOT NULL DEFAULT 0,
   mem_used_mb INTEGER NOT NULL DEFAULT 0, disk_pct REAL NOT NULL DEFAULT 0,
   disk_total_gb REAL NOT NULL DEFAULT 0, disk_free_gb REAL NOT NULL DEFAULT 0,
+  disk_device TEXT NOT NULL DEFAULT '', disk_mount TEXT NOT NULL DEFAULT '',
   uptime_s INTEGER NOT NULL DEFAULT 0, configured INTEGER NOT NULL DEFAULT 0,
   is_primary INTEGER NOT NULL DEFAULT 0,
   autostart_on_boot INTEGER NOT NULL DEFAULT 0,
@@ -1394,7 +1396,8 @@ HOST_COLUMNS = ("name", "address", "port", "ssh_user", "auth_method",
     "password_enc", "key_enc", "key_pass_enc", "vm_folder", "iso_folder",
     "vmrun_path", "workstation_version", "host_key_fingerprint", "state",
     "last_seen", "last_error", "cpu_pct", "mem_pct", "mem_total_mb",
-    "mem_used_mb", "disk_pct", "disk_total_gb", "disk_free_gb", "uptime_s",
+    "mem_used_mb", "disk_pct", "disk_total_gb", "disk_free_gb",
+    "disk_device", "disk_mount", "uptime_s",
     "configured")
 # Connection fields mirrored between legacy host_config (id=1) and hosts id=1
 # so pre-1.1.0 code paths and direct host_config writes keep working.
@@ -1477,6 +1480,12 @@ def migrate_db(c):
                  d["disk_total_gb"], d["disk_free_gb"], d["uptime_s"],
                  d["configured"], d["uptime_s"], d["state"], now_iso()))
 
+    # 1.3.8 disk identity columns (lossless, idempotent).
+    for _t in ("hosts", "host_config"):
+        _cols = _table_columns(c, _t)
+        for _col in ("disk_device", "disk_mount"):
+            if _col not in _cols:
+                c.execute(f"ALTER TABLE {_t} ADD COLUMN {_col} TEXT NOT NULL DEFAULT ''")
     # 1.3.0 enterprise columns (lossless, idempotent).
     for table, cols in (
             ("users", (("auth_source", "TEXT NOT NULL DEFAULT 'local'"),
@@ -1586,7 +1595,8 @@ def update_host_fields(c, host_id, fields):
                   if k in _HOST_MIRROR or k in
                   ("state", "last_seen", "last_error", "cpu_pct", "mem_pct",
                    "mem_total_mb", "mem_used_mb", "disk_pct",
-                   "disk_total_gb", "disk_free_gb", "uptime_s")}
+                   "disk_total_gb", "disk_free_gb", "disk_device",
+                   "disk_mount", "uptime_s")}
         if mirror:
             sets = ",".join(f"{k}=?" for k in mirror)
             c.execute(f"UPDATE host_config SET {sets} WHERE id=1",
@@ -1616,6 +1626,8 @@ def public_host(row, vm_count=None, running_count=None):
         "mem_pct": d["mem_pct"], "mem_total_mb": d["mem_total_mb"],
         "mem_used_mb": d["mem_used_mb"], "disk_pct": d["disk_pct"],
         "disk_total_gb": d["disk_total_gb"], "disk_free_gb": d["disk_free_gb"],
+        "disk_device": d.get("disk_device") or "",
+        "disk_mount": d.get("disk_mount") or "",
         "uptime_s": d["uptime_s"], "configured": bool(d["configured"]),
         "is_primary": bool(d.get("is_primary")),
         "autostart_on_boot": bool(d.get("autostart_on_boot")),
@@ -2079,7 +2091,8 @@ def collect_host_stats(client, vm_folder):
         f"df -kP {folder_q} | tail -1", "cat /proc/uptime"]), timeout=15)
     stats = {"cpu_pct": 0.0, "mem_pct": 0.0, "mem_total_mb": 0,
              "mem_used_mb": 0, "disk_pct": 0.0, "disk_total_gb": 0.0,
-             "disk_free_gb": 0.0, "uptime_s": 0}
+             "disk_free_gb": 0.0, "disk_device": "", "disk_mount": "",
+             "uptime_s": 0}
     if rc != 0:
         return stats
     lines = [l for l in out.splitlines() if l.strip()]
@@ -2099,6 +2112,8 @@ def collect_host_stats(client, vm_folder):
             stats["disk_total_gb"] = round(int(parts[1]) / 1048576, 1)
             stats["disk_free_gb"] = round(int(parts[3]) / 1048576, 1)
             stats["disk_pct"] = float(parts[4].rstrip("%"))
+            stats["disk_device"] = parts[0]
+            stats["disk_mount"] = parts[5] if len(parts) > 5 else ""
         if len(parts) == 2:
             try:
                 stats["uptime_s"] = int(float(parts[0]))
@@ -2114,6 +2129,8 @@ def persist_host_stats(c, stats, vmrun="", host_id=1):
               "disk_pct": stats["disk_pct"],
               "disk_total_gb": stats["disk_total_gb"],
               "disk_free_gb": stats["disk_free_gb"],
+              "disk_device": stats.get("disk_device", ""),
+              "disk_mount": stats.get("disk_mount", ""),
               "uptime_s": stats["uptime_s"],
               "prev_uptime_s": stats["uptime_s"],
               "prev_state": "connected", "refresh_failures": 0,

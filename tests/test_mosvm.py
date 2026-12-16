@@ -2155,6 +2155,12 @@ def test_137_sticky_header_compact_menu():
     check("137 menu compact padding", "padding:4px 9px" in html)
 
 
+def test_138_disk_label():
+    html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    check("138 RAM labelled", "RAM ${esc(fmtRam(h.mem_used_mb))}" in html)
+    check("138 VM disk mount labelled", "VM disk" in html and "h.disk_mount" in html)
+    check("138 collect parses mount", 'stats["disk_mount"]' in (Path(__file__).resolve().parent.parent / "app.py").read_text())
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -2165,7 +2171,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

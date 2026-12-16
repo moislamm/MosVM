@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.8 — 2026-12-16
+
+- **Header stats labelled unambiguously**: RAM figures now say "RAM",
+  and the disk meter is "VM disk (<mount>)" with device/mount recorded
+  from `df` of the VM folder — the disk meter has always reported the
+  filesystem holding the VM folder, not the host root filesystem.
+
 ## 1.3.7 — 2026-12-16
 
 - **Host stats are part of the sticky header**: the top bar and the

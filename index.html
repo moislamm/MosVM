@@ -653,9 +653,9 @@ function renderStrip(){const el=$('#strip');if(!el)return;requestAnimationFrame(
    ${h.ssh_user?'· '+esc(h.ssh_user):''}</span>
   <span>Workstation ${esc(h.workstation_version||'—')}</span>
   <span><b>${esc(c.running??0)}/${esc(c.total??0)}</b> running</span>
-  ${meter('Host CPU',h.last_seen?h.cpu_pct:null)}${meter('MEM',h.last_seen?h.mem_pct:null)}${meter('Disk',h.last_seen?h.disk_pct:null)}
-  ${h.mem_total_mb?`<span class="small">${esc(fmtRam(h.mem_used_mb))} / ${esc(fmtRam(h.mem_total_mb))}</span>`:''}
-  ${h.disk_total_gb?`<span class="small">${esc(h.disk_free_gb)} GB free of ${esc(h.disk_total_gb)} GB</span>`:''}
+  ${meter('Host CPU',h.last_seen?h.cpu_pct:null)}${meter('MEM',h.last_seen?h.mem_pct:null)}${meter('VM disk'+(h.disk_mount?' ('+h.disk_mount+')':''),h.last_seen?h.disk_pct:null)}
+  ${h.mem_total_mb?`<span class="small">RAM ${esc(fmtRam(h.mem_used_mb))} / ${esc(fmtRam(h.mem_total_mb))}</span>`:''}
+  ${h.disk_total_gb?`<span class="small">VM disk${h.disk_mount?' ('+esc(h.disk_mount)+')':''}: ${esc(h.disk_free_gb)} GB free of ${esc(h.disk_total_gb)} GB</span>`:''}
   <span>Uptime ${esc(fmtUptime(h.uptime_s))}</span>
   <span>${h.last_seen?'Updated '+esc(fmtDate(h.last_seen)):'Not contacted yet'}</span>
   ${h.last_error?`<span style="color:var(--bad)">Error: ${esc(h.last_error)}</span>`:''}
@@ -1086,7 +1086,7 @@ function summaryTab(v){const running=String(v.state).toLowerCase()==='running';
   </form>${disksHtml(v)}`:'<p class="small muted" style="margin-top:14px">Metadata and hardware editing need operate permission.</p>'+disksHtml(v)}`;}
 function monitorTab(v){const h=host();
  return `<h3 style="font-size:13px;margin:0 0 8px">Host</h3>
-  <div class="row">${meter('CPU',h.cpu_pct)}${meter('MEM',h.mem_pct)}${meter('Disk',h.disk_pct)}</div>
+  <div class="row">${meter('CPU',h.cpu_pct)}${meter('MEM',h.mem_pct)}${meter('VM disk'+(h.disk_mount?' ('+h.disk_mount+')':''),h.disk_pct)}</div>
   <p class="small muted">${h.mem_total_mb?esc(fmtRam(h.mem_used_mb))+' of '+esc(fmtRam(h.mem_total_mb))+' RAM used · ':''}
    ${esc(counts().running??0)} of ${esc(counts().total??0)} VMs running.</p>
   <h3 style="font-size:13px;margin:16px 0 8px">This VM</h3>
