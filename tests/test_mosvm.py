@@ -2394,7 +2394,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
           == "demo-clone" and bool(backup))
-    check("143 version", app.VERSION == "1.4.4")
+    check("143 version", app.VERSION == "1.4.5")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,24 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.4.4")
+    check("144 version", app.VERSION == "1.4.5")
+
+def test_145_inspector_collapse():
+    """1.4.5: right inspector collapsible like left sidebar."""
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ["mosvm-inspector", "inspectorCollapsed",
+                   "toggle-inspector", "inspectorToggle",
+                   "inspectorContent", "inspector-collapsed",
+                   "aria-controls=\"inspectorContent\"",
+                   "Expand inspector", "Collapse inspector",
+                   "grid-template-columns:242px minmax(0,1fr) 44px",
+                   ".inspector-collapsed #inspectorContent{display:none}"]:
+        check(f"145 ui {needle[:32]}", needle in html)
+    check("145 console preserved comment",
+          "live console session/canvas survives" in html)
+    check("145 version", app.VERSION == "1.4.5")
+
 
 
 if __name__ == "__main__":
@@ -2479,7 +2496,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

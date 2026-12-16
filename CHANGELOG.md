@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.5 — 2026-12-16
+- **Collapsible inspector (right panel)**: like the left sidebar, the
+  VM inspector now collapses to a slim rail with a vertical
+  "Inspector" label and an expand handle, so the centre VM area
+  fills the freed width. State persists in `localStorage`
+  (`mosvm-inspector`); the toggle is a native button
+  (`aria-expanded`/`aria-controls`, visible focus, focus retained).
+  Content is hidden, not destroyed, so a live console session and
+  its canvas survive collapse/expand; screen wall and multi-console
+  are unaffected. On narrow layouts the collapsed inspector becomes
+  a slim horizontal bar above the main column.
+
 ## 1.4.4 — 2026-12-16
 - **Fix: custom VMnet on clone always defaulted to the source's
   (e.g. VMnet12).** The provision form sent network/vmnet, but

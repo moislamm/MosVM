@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.4">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.5">
 <style>
 /* MosSuite design tokens — shared across the suite. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -143,6 +143,8 @@ background:var(--mosnic-surface-muted)}
 height:calc(100dvh - var(--header-h))}
 .b1.noinsp{grid-template-columns:242px minmax(0,1fr)}
 .b1.sidebar-collapsed{grid-template-columns:60px minmax(0,1fr) 348px}
+.b1.inspector-collapsed{grid-template-columns:242px minmax(0,1fr) 44px}
+.b1.sidebar-collapsed.inspector-collapsed{grid-template-columns:60px minmax(0,1fr) 44px}
 .b1.noinsp.sidebar-collapsed{grid-template-columns:60px minmax(0,1fr)}
 body:has(.b1){overflow:hidden}
 .b1>*{min-height:0;min-width:0}
@@ -150,7 +152,7 @@ body:has(.b1){overflow:hidden}
 border:1px solid var(--line);background:transparent;color:var(--topbar-ink);
 font-size:17px;line-height:1}
 #sidebarToggle:hover{border-color:var(--accent);color:var(--accent)}
-#sidebarToggle:focus-visible,.tree button:focus-visible{
+#sidebarToggle:focus-visible,#inspectorToggle:focus-visible,.tree button:focus-visible{
 outline:3px solid var(--mosnic-focus);outline-offset:2px}
 .tree-ico{flex:0 0 auto;width:20px;text-align:center;font-size:15px;line-height:1}
 .tree-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -206,6 +208,21 @@ html{scroll-padding-top:calc(var(--header-h) + 8px)}
 .insp{border-left:1px solid var(--line);background:var(--card);padding:16px;
 height:100%;min-height:0;overflow-y:auto}
 .insp h2{margin:0;font-size:16px;word-break:break-word}
+.insp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.insp-title{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
+#inspectorToggle{flex:0 0 auto;width:32px;height:32px;border-radius:9px;
+border:1px solid var(--line);background:transparent;color:var(--ink);
+font-size:16px;line-height:1;cursor:pointer}
+#inspectorToggle:hover{border-color:var(--accent);color:var(--accent)}
+.insp-rail-label{display:none;color:var(--muted);font-size:10.5px;font-weight:700;
+text-transform:uppercase;letter-spacing:.12em;writing-mode:vertical-rl;margin:10px auto 0}
+/* Collapsed inspector: slim rail; content hidden, not destroyed, so a
+   live console session/canvas survives collapse + expand (1.4.5). */
+.inspector-collapsed .insp{padding:10px 5px;overflow:hidden}
+.inspector-collapsed .insp-head{flex-direction:column;justify-content:flex-start;margin-bottom:0}
+.inspector-collapsed .insp-title{display:none}
+.inspector-collapsed .insp-rail-label{display:block}
+.inspector-collapsed #inspectorContent{display:none}
 .pane{margin-top:0;background:var(--topbar);color:var(--topbar-ink);
 border:1px solid var(--line);border-radius:12px;padding:12px 14px}
 html[data-theme="daylight"] .pane{background:var(--card);color:var(--ink)}
@@ -282,28 +299,34 @@ white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
 .vmthumb{width:100%;height:100%;object-fit:cover;display:block}
 .thumbnote{position:absolute;left:0;right:0;bottom:0;background:rgba(2,6,23,.78);color:#e2e8f0;
 font-size:11px;padding:4px 8px;line-height:1.4}
-@media(max-width:1240px){.b1,.b1.noinsp{grid-template-columns:220px minmax(0,1fr);
+@media(max-width:1240px){.b1,.b1.noinsp,.b1.inspector-collapsed{grid-template-columns:220px minmax(0,1fr);
 grid-template-rows:minmax(0,auto) minmax(0,1fr)}
-.b1.sidebar-collapsed,.b1.noinsp.sidebar-collapsed{grid-template-columns:60px minmax(0,1fr)}
+.b1.sidebar-collapsed,.b1.noinsp.sidebar-collapsed,
+.b1.sidebar-collapsed.inspector-collapsed{grid-template-columns:60px minmax(0,1fr)}
 .tree{grid-row:1/span 2}
 .main{grid-column:2;grid-row:2}
 /* inspector sits above the main column here so the bottom logs
    panel stays pinned to the viewport bottom (1.4.1) */
 .insp{grid-column:2;grid-row:1;border-left:0;border-bottom:1px solid var(--line);
-height:auto;max-height:32dvh}}
+height:auto;max-height:32dvh}
+.inspector-collapsed .insp{padding:6px 10px;max-height:none}
+.inspector-collapsed .insp-head{flex-direction:row;justify-content:space-between}
+.inspector-collapsed .insp-title{display:block}
+.inspector-collapsed .insp-rail-label{display:none}}
 @media(max-width:860px){.strip{gap:3px 9px;padding:5px 12px;font-size:11px}
 .strip .meter .bar{width:38px}.topbar{padding:6px 12px;gap:6px}
 .topbar .brand img{width:42px;height:42px;padding:4px;border-radius:11px}.topbar .brand div div{display:none}
 .topbar .who{display:none}.theme button{padding:4px 6px;font-size:10.5px}
 .topbar .btn{padding:5px 9px;font-size:12px}
 .topbar input.search{padding:6px 10px}
-.b1,.b1.noinsp{grid-template-columns:minmax(0,1fr);
+.b1,.b1.noinsp,.b1.inspector-collapsed{grid-template-columns:minmax(0,1fr);
 grid-template-rows:minmax(0,auto) minmax(0,auto) minmax(0,1fr)}
 .tree{grid-row:1;height:auto;max-height:22dvh;border-right:0;
 border-bottom:1px solid var(--line)}
 .insp{grid-column:1;grid-row:2;max-height:22dvh}.formgrid{grid-template-columns:1fr}
 .main{grid-column:1;grid-row:3}
-.b1.sidebar-collapsed,.b1.noinsp.sidebar-collapsed{
+.b1.sidebar-collapsed,.b1.noinsp.sidebar-collapsed,
+.b1.sidebar-collapsed.inspector-collapsed{
 grid-template-columns:56px minmax(0,1fr);grid-template-rows:minmax(0,auto) minmax(0,1fr)}
 .b1.sidebar-collapsed .tree{grid-row:1/span 2;height:100%;max-height:none;
 border-right:1px solid var(--line);border-bottom:0}
@@ -315,7 +338,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -345,6 +368,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  bottomH:(()=>{try{const n=parseInt(localStorage.getItem('mosvm-bottom-h')||'',10);
   return n>=90&&n<=900?n:220}catch(e){return 220}})(),
  sidebarCollapsed:(()=>{try{return localStorage.getItem('mosvm-sidebar')==='collapsed'}catch(e){return false}})(),
+ inspectorCollapsed:(()=>{try{return localStorage.getItem('mosvm-inspector')==='collapsed'}catch(e){return false}})(),
  treeSections:(()=>{try{return JSON.parse(localStorage.getItem('mosvm-tree-sections')||'{}')}catch(e){return {}}})(),
  menuFor:null,colMenu:false,
  provMode:'clone',provSource:'',hostAuth:{},hostTest:{},approvalsStatus:'pending',
@@ -583,7 +607,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -591,7 +615,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -620,7 +644,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -721,7 +745,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.4" alt="MosVM">
+  <div class="brand"><img src="/icon.png?v=1.4.5" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -734,13 +758,21 @@ function renderShell(){const u=S.user||{};
  </header>
  <div class="strip" id="strip"></div>
  </div>
- <div class="b1${S.sidebarCollapsed?' sidebar-collapsed':''}" id="layout">
+ <div class="b1${S.sidebarCollapsed?' sidebar-collapsed':''}${S.inspectorCollapsed?' inspector-collapsed':''}" id="layout">
   <aside class="tree" id="tree"></aside>
   <main class="main"><div id="centre"></div><div id="bottom"></div></main>
-  <aside class="insp" id="inspector"></aside>
+  <aside class="insp" id="inspector" aria-label="VM inspector">
+   <div class="insp-head"><span class="insp-title">Inspector</span>
+    <button type="button" id="inspectorToggle" data-act="toggle-inspector"
+     aria-controls="inspectorContent" aria-expanded="${S.inspectorCollapsed?'false':'true'}"
+     aria-label="${S.inspectorCollapsed?'Expand inspector':'Collapse inspector'}"
+     title="${S.inspectorCollapsed?'Expand inspector':'Collapse inspector'}">${S.inspectorCollapsed?'\u00ab':'\u00bb'}</button>
+    <span class="insp-rail-label" aria-hidden="true">Inspector</span></div>
+   <div id="inspectorContent"></div>
+  </aside>
  </div>`;
  renderBadges();renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
- applySidebar();applyBottomHeight();syncHeaderHeight();}
+ applySidebar();applyInspector();applyBottomHeight();syncHeaderHeight();}
 function applySidebar(){const layout=$('#layout'),t=$('#sidebarToggle');
  if(layout)layout.classList.toggle('sidebar-collapsed',S.sidebarCollapsed);
  if(t){t.setAttribute('aria-expanded',S.sidebarCollapsed?'false':'true');
@@ -751,6 +783,18 @@ function toggleSidebar(){S.sidebarCollapsed=!S.sidebarCollapsed;
  try{localStorage.setItem('mosvm-sidebar',
   S.sidebarCollapsed?'collapsed':'expanded');}catch(e){}
  applySidebar();}
+function applyInspector(){const layout=$('#layout'),t=$('#inspectorToggle');
+ if(layout)layout.classList.toggle('inspector-collapsed',S.inspectorCollapsed);
+ if(t){t.setAttribute('aria-expanded',S.inspectorCollapsed?'false':'true');
+  const label=S.inspectorCollapsed?'Expand inspector':'Collapse inspector';
+  t.setAttribute('aria-label',label);t.title=label;
+  t.textContent=S.inspectorCollapsed?'\u00ab':'\u00bb';}}
+function toggleInspector(){S.inspectorCollapsed=!S.inspectorCollapsed;
+ try{localStorage.setItem('mosvm-inspector',
+  S.inspectorCollapsed?'collapsed':'expanded');}catch(e){}
+ applyInspector();
+ if(!S.inspectorCollapsed)rebindCanvases();
+ const t=$('#inspectorToggle');if(t)t.focus();}
 function applyBottomHeight(){
  document.documentElement.style.setProperty('--bottom-h',S.bottomH+'px');
  const h=document.getElementById('bottomResize');
@@ -1007,7 +1051,7 @@ function filteredVms(){const f=S.filters,q=f.q.trim().toLowerCase();
 function viewVms(){const h=host(),f=S.filters;
  let html='';
  if(!h.configured){html+=card('host-wizard','Connect your VMware host',
-  'MosVM talks to VMware Workstation on your Linux host over SSH/vmrun. Nothing is installed on the host.',
+  'MosVM talks to VMware Workstation on your Linux Workstation host over SSH/vmrun. Nothing is installed on the host.',
   hostForm('wizard'));}
  else if(/error|fail|unreach|offline/i.test(String(h.state||''))){
   html+=`<div class="error"><b>Host connection problem.</b>
@@ -1125,10 +1169,11 @@ async function loadDetail(id){if(String(S.detailFor)===String(id)&&S.detail)retu
 function detailVm(){const v=selectedVm();if(!v)return null;
  const d=S.detail&&!S.detail.error?(S.detail.vm||S.detail):{};
  return {...v,...d,id:v.id,name:d.name||v.name};}
-function renderInspector(){const el=$('#inspector');if(!el)return;
+function renderInspector(){const aside=$('#inspector'),el=$('#inspectorContent');
+ if(!aside||!el)return;
  const consoleWasFocused=document.activeElement?.id==='consoleCanvas';
- if(S.page!=='vms'){el.innerHTML='';el.style.display='none';return;}
- el.style.display='';
+ if(S.page!=='vms'){aside.style.display='none';return;}
+ aside.style.display='';applyInspector();
  const v=selectedVm();
  if(!v){el.innerHTML=`<div class="empty"><b>No VM selected</b>
    ${host().configured?'Select a VM in the table to inspect it.'
@@ -2127,7 +2172,7 @@ async function loadTasks(){const qs=new URLSearchParams();
 function viewHost(){const st=S.settings;
  const twoPerson=st?.two_person??st?.two_person_approval;
  return card('host-settings','Host & SSH settings',
-   'The Linux host running VMware Workstation. Agentless over SSH/vmrun.',
+   'The Linux Workstation host running VMware Workstation. Agentless over SSH/vmrun.',
    hostForm('hostpage'))
   +card('host-state','Connection state','Last known state from the host.',
    `<dl class="kv">
@@ -2205,7 +2250,7 @@ function hostAdminForm(h){
  return `<form id="hostAdminForm" data-id="${h?esc(h.id):''}">
   <div class="formgrid">
    <div><label>Display name</label><input name="name" value="${esc(h?.name||'')}"
-     placeholder="e.g. Linux host workstation" ${ro?'disabled':''}></div>
+     placeholder="e.g. Mint workstation" ${ro?'disabled':''}></div>
    <div><label>Host address</label><input name="address" required
      value="${esc(h?.address||'')}" placeholder="192.168.1.10" ${ro?'disabled':''}></div>
    <div><label>SSH port</label><input name="port" type="number" min="1" max="65535"
@@ -2227,7 +2272,7 @@ function hostAdminForm(h){
   <input name="passphrase" type="password" autocomplete="new-password" ${ro?'disabled':''}>
   <div class="formgrid">
    <div><label>VM folder</label><input name="vm_folder" required
-     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/VMWare" ${ro?'disabled':''}></div>
+     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}></div>
    <div><label>ISO folder</label><input name="iso_folder"
      value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}></div>
    <div><label>vmrun path</label><input name="vmrun_path"
@@ -2674,6 +2719,7 @@ document.addEventListener('click',async e=>{
   closePortal();
  const act=el.dataset.act;
  if(act==='toggle-sidebar')toggleSidebar();
+ else if(act==='toggle-inspector')toggleInspector();
  else if(act==='toggle-tree-section')toggleTreeSection(el.dataset.section);
  else if(act==='goto')gotoPage(el.dataset.page);
  else if(act==='logout'){try{await post('/api/logout',{});}catch(err){}
