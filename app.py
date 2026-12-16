@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """MosVM — MosSuite web UI for VMware Workstation (agentless, over SSH).
 
-Runs in Docker on the NetBox VM and drives VMware Workstation 16.2.5 on a
-Linux Mint host over SSH using the already-installed ``vmrun -T ws`` plus
-.vmx reads/edits over SFTP. Nothing is installed on the Mint host.
+Runs in Docker anywhere on your network and drives VMware Workstation on a
+Linux host over SSH using the already-installed ``vmrun -T ws`` plus
+.vmx reads/edits over SFTP. Nothing is installed on the Workstation host.
 
 Single-file stdlib HTTP app. paramiko / argon2-cffi / cryptography exist in
 the Docker image but are imported lazily so this module compiles and its
@@ -64,13 +64,13 @@ REPORT_TEMPLATES = {
 VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
               "unpause", "hard_off", "power_cycle")
 HELP = {
-    "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Mint host over SSH (vmrun + .vmx files).",
+    "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Workstation host over SSH (vmrun + .vmx files).",
     "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
-    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation 16.2); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Mint host.",
+    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation 16+); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
     "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
-    "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Mint host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab.",
+    "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Workstation host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab.",
     "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
-    "Host & SSH": "MosVM installs nothing on the Mint host; it connects over SSH (password or key) and uses the already-installed vmrun. Secrets are encrypted at rest and never displayed. If the SSH host key fingerprint changes, MosVM flags it and does not silently trust the new key — re-save the host settings (or tick accept) only if you expected the change.",
+    "Host & SSH": "MosVM installs nothing on the Workstation host; it connects over SSH (password or key) and uses the already-installed vmrun. Secrets are encrypted at rest and never displayed. If the SSH host key fingerprint changes, MosVM flags it and does not silently trust the new key — re-save the host settings (or tick accept) only if you expected the change.",
     "Users & roles": "Super Admin, VM Admin, Operator and Read-only roles, plus per-VM operate/delete overrides in the VM inspector. Overrides only restrict: the role must also grant the permission. Super Admin bypasses per-VM overrides.",
     "Approvals": "Deletes, hard power-off of critical VMs and snapshot deletes on critical VMs wait for approval. With two-person mode on, the requester cannot approve their own request while another approver exists.",
     "Reports": "Inventory, host capacity, snapshots, user activity and power events — preview, CSV/PDF export, saved definitions and daily/weekly scheduled runs (recorded in-app; no email is sent).",
@@ -330,7 +330,7 @@ def build_vmx(name, vcpus=2, ram_mb=4096, guest_os="ubuntu-64",
               network="nat", vmnet="", iso_path="", firmware="bios",
               vnc_enabled=False, vnc_port=None, vnc_password="",
               disk_file=None):
-    """Pure: .vmx text for a blank VM (conservative for Workstation 16.2)."""
+    """Pure: .vmx text for a blank VM (conservative for Workstation 16+)."""
     conn = {"bridged": "bridged", "nat": "nat", "hostonly": "hostonly",
             "host-only": "hostonly", "custom": "custom"}.get(str(network or "nat").lower(), "nat")
     lines = [
@@ -1636,7 +1636,7 @@ def init_db():
             "auth_method,vm_folder,iso_folder,vmrun_path,workstation_version,"
             "configured) VALUES(1,'192.168.1.10',22,'youruser','password',"
             "'/home/you/VMWare',"
-            "'/home/you/VMWare','','16.2.5',0)")
+            "'/home/you/VMWare','','',0)")
         migrate_db(c)
         c.commit()
 
@@ -1919,7 +1919,7 @@ def finish_task(c, task_id, ok, message, output=""):
 # Tasks run in-process (request/scheduler threads), so a task still
 # 'running' after a restart, or far beyond its sane duration, is
 # orphaned and must never block the VM forever (11:23 snapshot-create
-# orphaned by the 1.3.1 deploy blocked Mo's power cycle).
+# orphaned by the 1.3.1 deploy blocked a power cycle).
 TASK_TIMEOUTS_S = {"power": 1800, "snapshot": 3600, "clone": 14400,
                    "delete": 1800, "hardware": 3600, "guest": 1800,
                    "backup": 14400, "restore": 14400, "ovf": 14400,
@@ -2035,7 +2035,7 @@ def friendly_ssh_error(exc):
     if isinstance(exc, (socket.timeout, TimeoutError)) or "timed out" in text.lower():
         return "SSH connection timed out — check the host address and that SSH is reachable"
     if isinstance(exc, ConnectionRefusedError) or "refused" in text.lower():
-        return "SSH connection refused — check the address/port and that sshd is running on the Mint host"
+        return "SSH connection refused — check the address/port and that sshd is running on the Workstation host"
     if name in ("NoValidConnectionsError", "SSHException") and "unable to connect" in text.lower():
         return f"Could not connect over SSH: {text}"
     if isinstance(exc, socket.gaierror):
@@ -2048,7 +2048,7 @@ def ssh_connect(cfg):
         import paramiko
     except ImportError:
         raise SSHError("paramiko is not available in this environment; "
-                       "SSH to the Mint host cannot run here")
+                       "SSH to the Workstation host cannot run here")
     if not cfg.get("address") or not cfg.get("ssh_user"):
         raise SSHError("Host address and SSH user are required")
     client = paramiko.SSHClient()
@@ -2159,7 +2159,7 @@ def resolve_vmrun(client, cfg):
         client, "command -v vmrun || ls /usr/bin/vmrun 2>/dev/null || true")
     path = out.strip().splitlines()[0].strip() if out.strip() else ""
     if not path:
-        raise SSHError("vmrun not found on the Mint host — is VMware "
+        raise SSHError("vmrun not found on the Workstation host — is VMware "
                        "Workstation installed there?")
     return path
 
@@ -2428,7 +2428,7 @@ def refresh_host(c, user, ip="", host_id=None):
     prev_uptime = row["uptime_s"] or 0
     prev_state = row["state"] or ""
     if not cfg["vm_folder"] or not posixpath.isabs(cfg["vm_folder"]):
-        raise ApiError(400, "VM folder must be an absolute path on the Mint host")
+        raise ApiError(400, "VM folder must be an absolute path on the Workstation host")
     c.commit()
     client = None
     try:
@@ -2624,7 +2624,7 @@ def refresh_host(c, user, ip="", host_id=None):
                 if state in ("running", "paused"):
                     resolve_alert(c, f"vm_down:{old['id']}")
                 # Folder reconciliation: the Workstation inventory
-                # wins on refresh (Mo reorganising in the GUI must
+                # wins on refresh (the operator reorganising in the GUI must
                 # show up), unless the folder was explicitly edited
                 # in MosVM metadata (folder_edited). VMs absent from
                 # the inventory keep their folder unless unset.
@@ -4094,7 +4094,7 @@ def execute_guest_op(c, user, vm, op, body, ip=""):
 
 # ------------------------------------------------------- console (VNC/WS)
 # Browser console: MosVM session + one-time token -> WebSocket -> paramiko
-# direct-tcpip tunnel to 127.0.0.1:<vnc_port> on the Mint host. RFB
+# direct-tcpip tunnel to 127.0.0.1:<vnc_port> on the Workstation host. RFB
 # security handshake (incl. VNC password auth) is done server-side, so the
 # VNC password never reaches the browser; after a {"type":"ready"} text
 # frame the socket carries raw RFB from ClientInit/ServerInit onwards.
@@ -4153,7 +4153,7 @@ def console_not_listening_message(port):
 def console_preflight(c, vm):
     """Check VNC answers through the SSH tunnel. Returns (ok, detail).
 
-    Opens a direct-tcpip channel to 127.0.0.1:<port> on the Mint host
+    Opens a direct-tcpip channel to 127.0.0.1:<port> on the Workstation host
     and reads the RFB banner, then closes. Never raises for a refused
     VNC connection — that is the expected 'needs power cycle' state.
     """
@@ -4499,9 +4499,9 @@ def vnc_thumbnail_png(c, vm):
 
 # ------------------------------------------------- automation (1.1.0)
 # Multi-host helpers, autostart, cron schedules, snapshot policies and
-# health alerts. Safety defaults: nothing here runs until Mo creates and
+# health alerts. Safety defaults: nothing here runs until the operator creates and
 # enables it; host-boot autostart is OFF per host; alert email/webhook
-# delivery only happens for channels Mo configured and enabled.
+# delivery only happens for channels the operator configured and enabled.
 
 SCHEDULE_ACTIONS = ("start", "shutdown", "restart", "hard_off", "snapshot")
 DESTRUCTIVE_SCHEDULE_ACTIONS = ("shutdown", "restart", "hard_off")
@@ -4673,7 +4673,7 @@ def send_alert_webhook(c, alert):
 def dispatch_alert_notification(alert_id):
     """Deliver an alert on configured channels (own DB connection).
 
-    No-op unless Mo configured AND enabled SMTP and/or webhook.
+    No-op unless the operator configured AND enabled SMTP and/or webhook.
     """
     try:
         with connect() as c:
@@ -5233,7 +5233,7 @@ def automation_scheduler():
 # Backup jobs, maintenance/change windows, chargeback, API tokens,
 # webhooks, LDAP/TOTP, OVF/OVA and cross-host clone. Safety defaults:
 # no backup jobs, maintenance blocking OFF, no API tokens, LDAP off,
-# webhooks disabled until Mo configures them. Nothing here touches a
+# webhooks disabled until the operator configures them. Nothing here touches a
 # live VM; execution layers below are guarded and audited.
 
 BACKUP_EXCLUDES_ALWAYS = ("*.lck", "*.vmem.lck", "*.vmsn.lck")
@@ -5243,7 +5243,7 @@ WEBHOOK_EVENTS = ("vm.power", "vm.snapshot", "alert.raised",
 API_SCOPES = ("read", "operate", "admin")
 OVF_INSTALL_GUIDANCE = (
     "ovftool was not found on the host. Install VMware OVF Tool on the "
-    "Mint host (download 'OVF Tool' from VMware/Broadcom, then e.g. "
+    "Workstation host (download 'OVF Tool' from VMware/Broadcom, then e.g. "
     "chmod +x VMware-ovftool-*.bundle && sudo ./VMware-ovftool-*.bundle), "
     "or place the ovftool binary on PATH / at /usr/bin/ovftool. MosVM "
     "installs nothing on the host itself; re-run Detect tools after "
@@ -6303,7 +6303,7 @@ def _backup_one_vm(c, user, job, vm, stamp, ip=""):
                                    or f"tar failed (exit {rc})")
             else:
                 raise SSHError("Neither rsync nor tar found on the host; "
-                               "install rsync on the Mint host")
+                               "install rsync on the Workstation host")
             prune_client = client
         else:
             # Second-host target: relay file-by-file through MosVM SFTP.
@@ -7092,7 +7092,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             client, _fp = ssh_connect(cfg)
             transport = client.get_transport()
-            # Tunnel only to loopback VNC on the configured Mint host.
+            # Tunnel only to loopback VNC on the configured Workstation host.
             channel = transport.open_channel(
                 "direct-tcpip", ("127.0.0.1", port), ("127.0.0.1", 0),
                 timeout=10)
@@ -8710,7 +8710,7 @@ class Handler(BaseHTTPRequestHandler):
         for key in ("vm_folder", "iso_folder", "vmrun_path"):
             v = body.get(key)
             if v and not posixpath.isabs(str(v)):
-                raise ApiError(400, f"{key} must be an absolute path on the Mint host")
+                raise ApiError(400, f"{key} must be an absolute path on the Workstation host")
 
     def api_host_save(self, c, user, body):
         self._validate_host_body(body)
@@ -9230,7 +9230,7 @@ class Handler(BaseHTTPRequestHandler):
                 "has_password": bool(vm["vnc_password_enc"]),
                 "message": detail or (
                     "In-browser console streams over an SSH tunnel "
-                    "to loopback VNC on the Mint host; raw VNC is "
+                    "to loopback VNC on the Workstation host; raw VNC is "
                     "never exposed on the LAN. Enabling VNC takes "
                     "effect only after a full power off/on — a guest "
                     "restart is not enough.")})
@@ -9649,7 +9649,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "vmnet is required for custom networking")
         iso_path = str(body.get("iso_path") or "")
         if iso_path and not posixpath.isabs(iso_path):
-            raise ApiError(400, "iso_path must be an absolute path on the Mint host")
+            raise ApiError(400, "iso_path must be an absolute path on the Workstation host")
         guest_os = str(body.get("guest_os") or "ubuntu-64")
         if not re.match(r"^[A-Za-z0-9._-]{1,64}$", guest_os):
             raise ApiError(400, "Invalid guest_os")
@@ -9678,7 +9678,7 @@ class Handler(BaseHTTPRequestHandler):
                         "ls /usr/bin/vmware-vdiskmanager 2>/dev/null || true")
             vdisk = out.strip().splitlines()[0].strip() if out.strip() else ""
             if not vdisk:
-                raise SSHError("vmware-vdiskmanager not found on the Mint host; "
+                raise SSHError("vmware-vdiskmanager not found on the Workstation host; "
                                "cannot create the virtual disk")
             if iso_path:
                 rc, _o, _e = ssh_exec(client, f"test -f {shlex.quote(iso_path)}")

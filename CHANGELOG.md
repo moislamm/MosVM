@@ -87,7 +87,7 @@
 
 ## 1.3.10 — 2026-12-16
 
-- **Mo-icon fully visible with breathing room**: the portrait artwork
+- **App icon fully visible with breathing room**: the portrait artwork
   runs edge-to-edge (cap at the top, shoulders in the bottom
   corners), so the rounded tile corners still clipped it. The icon
   now sits in a padded light tile (52px header / 42px narrow / 96px
@@ -96,7 +96,7 @@
 
 ## 1.3.9 — 2026-12-16
 
-- **Mo-icon shows in full in the header and on login/setup**: the
+- **App icon shows in full in the header and on login/setup**: the
   square icon was forced into a circle with `object-fit:cover`,
   cropping the cap and shoulders. It now renders as a larger
   rounded square with `object-fit:contain` (46px header, 36px
@@ -406,10 +406,10 @@ opt-in or read-only until used.
 
 ## 1.0.0 — 2026-12-15
 
-- First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
-- Agentless SSH/`vmrun -T ws` engine for VMware Workstation 16.2.5 on Linux
-  Mint; SSH password and private-key auth, encrypted secrets, host-key
-  fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
+- First release. B1 Enterprise Ops GUI (MosSuite themes, login, app icon).
+- Agentless SSH/`vmrun -T ws` engine for VMware your Workstation version on Linux
+  Linux host; SSH password and private-key auth, encrypted secrets, host-key
+  fingerprint pinning. Wizard example values 192.168.1.10 / youruser /
   `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
   provisioning (clone full/linked, blank + ISO), snapshots, hardware edits
@@ -420,4 +420,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.
+- Separate Docker stack: HTTP 8092, HTTPS 8446.

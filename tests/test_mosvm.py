@@ -2,7 +2,7 @@
 """MosVM unit tests — pure helpers + API smoke against a throwaway instance.
 
 Run: python3 tests/test_mosvm.py   (or pytest)
-No real Mint host, no real credentials: SSH paths are tested for command
+No real Workstation host, no real credentials: SSH paths are tested for command
 construction/validation only.
 """
 import json, os, sys, tempfile, threading, time, urllib.request, urllib.error
@@ -424,13 +424,13 @@ def test_migration_from_102():
         """)
         secret = app.encrypt_secret("host-password-xyz")
         raw.execute("INSERT INTO users(username,role,password_hash) "
-                    "VALUES('mo','Super Admin','hash')")
+                    "VALUES('demo-admin','Super Admin','hash')")
         raw.execute(
             "INSERT INTO host_config(id,address,port,ssh_user,auth_method,"
             "password_enc,vm_folder,iso_folder,workstation_version,state,"
             "disk_pct,uptime_s,configured) VALUES(1,'192.168.1.10',22,"
             "'youruser','password',?,'/home/you/VMWare',"
-            "'/home/you/VMWare','16.2.5','connected',95,"
+            "'/home/you/VMWare','17.6','connected',95,"
             "123456,1)", (secret,))
         for n in range(16):
             raw.execute(
@@ -457,7 +457,7 @@ def test_migration_from_102():
             check("migration VM autostart off",
                   all(v["autostart"] == 0 for v in vms))
             check("migration user preserved",
-                  c.execute("SELECT role FROM users WHERE username='mo'")
+                  c.execute("SELECT role FROM users WHERE username='demo-admin'")
                   .fetchone()[0] == "Super Admin")
             check("migration no schedules/policies by default",
                   c.execute("SELECT COUNT(*) FROM schedules").fetchone()[0] == 0
@@ -977,22 +977,22 @@ def test_iso_safety():
           and listing[0]["modified_at"].startswith("2023-"))
 
 def test_guest_ops():
-    cmd = app.guest_op_command("/usr/bin/vmrun", "/vm/a/a.vmx", "mo",
+    cmd = app.guest_op_command("/usr/bin/vmrun", "/vm/a/a.vmx", "demo",
                                "s3cret-pw", "run", program="/bin/echo",
                                args=["hello world"])
     check("guest run cmd", "runProgramInGuest" in cmd
-          and "'hello world'" in cmd and "-gu mo" in cmd)
-    cmd2 = app.guest_op_command("vmrun", "/vm/a/a.vmx", "mo", "pw",
+          and "'hello world'" in cmd and "-gu demo" in cmd)
+    cmd2 = app.guest_op_command("vmrun", "/vm/a/a.vmx", "demo", "pw",
                                 "copy_in", host_path="/tmp/x",
-                                guest_path="/home/mo/x")
+                                guest_path="/home/demo/x")
     check("guest copy-in cmd", "copyFileFromHostToGuest" in cmd2)
-    detail = app.guest_audit_detail("run", "/usr/bin/id", ["-u"], username="mo")
+    detail = app.guest_audit_detail("run", "/usr/bin/id", ["-u"], username="demo")
     check("guest audit no password", "s3cret" not in detail
           and "/usr/bin/id" in detail)
     long_detail = app.guest_audit_detail("run", "/bin/x", ["y" * 500])
     check("guest audit truncated", len(long_detail) <= 340)
-    check("guest path posix", app.valid_guest_path("/home/mo/f"))
-    check("guest path windows", app.valid_guest_path("C:\\Users\\mo\\f"))
+    check("guest path posix", app.valid_guest_path("/home/demo/f"))
+    check("guest path windows", app.valid_guest_path("C:\\Users\\demo\\f"))
     check("guest path relative rejected", not app.valid_guest_path("etc/passwd"))
     # Credential non-storage: per-op creds without remember stay unstored.
     old_db = _fresh_db("mosvm-guest-")
@@ -1002,11 +1002,11 @@ def test_guest_ops():
                       "VALUES(1,'/vm/G/G.vmx','G','running')")
             vm = c.execute("SELECT * FROM vms").fetchone()
             user, _pw = app._guest_credentials(
-                c, vm, {"username": "mo", "password": "per-op-pw"})
+                c, vm, {"username": "demo", "password": "per-op-pw"})
             fresh = c.execute("SELECT * FROM vms").fetchone()
             check("guest creds not stored by default",
-                  user == "mo" and not fresh["guest_pass_enc"])
-            app._guest_credentials(c, fresh, {"username": "mo",
+                  user == "demo" and not fresh["guest_pass_enc"])
+            app._guest_credentials(c, fresh, {"username": "demo",
                 "password": "vault-pw", "remember": True})
             fresh = c.execute("SELECT * FROM vms").fetchone()
             check("guest vault opt-in encrypted",
@@ -1146,11 +1146,11 @@ def test_api_120():
         check("api disk remove needs approval", s == 202
               and b["approval_required"], str(b))
         s, b, _ = req("POST", f"/api/vms/{vm_id}/guest/run",
-                      {"username": "mo", "password": "pw",
+                      {"username": "demo", "password": "pw",
                        "program": "/bin/id"}, cookie=cookie)
         check("api guest run stopped vm 409", s == 409, str(b))
         s, b, _ = req("POST", f"/api/vms/{vm_id}/guest/vault",
-                      {"username": "mo", "password": "vault-pw-123"},
+                      {"username": "demo", "password": "vault-pw-123"},
                       cookie=cookie)
         check("api guest vault save", s == 200
               and "vault-pw-123" not in json.dumps(b))
@@ -1290,16 +1290,16 @@ def test_enterprise_pure():
           app.maintenance_decision("block", True, override_reason="fix")
           ["allowed"])
     # Chargeback.
-    vms = [{"id": 1, "owner": "Mo", "folder": "Lab", "host_id": 1,
+    vms = [{"id": 1, "owner": "demo", "folder": "Lab", "host_id": 1,
             "vcpus": 2, "ram_mb": 4096, "disk_gb": 40, "state": "running"},
-           {"id": 2, "owner": "Mo", "folder": "Prod", "host_id": 1,
+           {"id": 2, "owner": "demo", "folder": "Prod", "host_id": 1,
             "vcpus": 4, "ram_mb": 8192, "disk_gb": 80, "state": "stopped"},
            {"id": 3, "owner": "", "folder": "Lab", "host_id": 2,
             "vcpus": 1, "ram_mb": 1024, "disk_gb": 10, "state": "running"}]
     rates = {"vcpu": 10, "ram_gb": 5, "disk_gb": 0.5}
     check("vm monthly cost", app.vm_monthly_cost(vms[0], rates) == 60.0)
     grouped = app.chargeback_rows(vms, rates, "owner", {1: 100.0, 2: 0})
-    mo = [g for g in grouped if g["group"] == "Mo"][0]
+    mo = [g for g in grouped if g["group"] == "demo"][0]
     check("chargeback group totals", mo["vms"] == 2
           and mo["monthly_cost"] == 180.0
           and mo["powered_on_hours_est"] == 100.0)
@@ -1347,8 +1347,8 @@ def test_enterprise_pure():
     check("totp verify window",
           app.verify_totp(secret, app.totp_code(secret, 100000), 100000)
           and not app.verify_totp(secret, "000000", 100000))
-    check("otpauth uri", app.otpauth_uri("mo", secret).startswith(
-        "otpauth://totp/MosVM%3Amo?secret="))
+    check("otpauth uri", app.otpauth_uri("demo", secret).startswith(
+        "otpauth://totp/MosVM%3Ademo?secret="))
     codes = app.generate_recovery_codes(3)
     hashed = [app.hash_recovery_code(c) for c in codes]
     ok, remaining = app.check_recovery_code(codes[0].lower(), hashed)
@@ -1446,7 +1446,7 @@ def test_api_130():
         with app.connect() as c:
             c.execute("INSERT INTO vms(host_id,vmx_path,name,state,owner,"
                       "vcpus,ram_mb,disk_gb,folder) VALUES(1,"
-                      "'/vm/Lab1/Lab1.vmx','Lab1','stopped','Mo',2,4096,"
+                      "'/vm/Lab1/Lab1.vmx','Lab1','stopped','demo',2,4096,"
                       "40,'Lab')")
             vm_id = c.execute("SELECT id FROM vms").fetchone()[0]
             now = app.now_ts()
@@ -1628,9 +1628,9 @@ def test_132_stale_tasks():
             "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
             "message,requested_by,created_at,started_at) "
             "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
-            (kind, vm_id, "netbox-muse-clone", action, status, ts, ts))
+            (kind, vm_id, "demo-vm-01", action, status, ts, ts))
         c.commit(); return cur.lastrowid
-    vm = {"id": 999001, "name": "netbox-muse-clone"}
+    vm = {"id": 999001, "name": "demo-vm-01"}
     # fresh snapshot task blocks, message names kind+action
     t1 = ins("snapshot", "create", 999001, 60)
     try:
@@ -1680,14 +1680,14 @@ def test_133_vnc_reapply():
     c = app.connect()
     written = {}
     orig = (app.sftp_read, app.sftp_write, app.backup_vmx)
-    stripped = ('displayName = "netbox-muse-clone"\n'
+    stripped = ('displayName = "demo-vm-01"\n'
                 'memsize = "4096"\n')  # RemoteDisplay stripped
     app.sftp_read = lambda client, path: stripped
     app.sftp_write = lambda client, path, text: written.update(text=text)
     app.backup_vmx = lambda client, path: path + ".mosvm-backup-test"
     try:
-        vm = {"id": 999002, "name": "netbox-muse-clone",
-              "vmx_path": "/vm/netbox-muse-clone/netbox-muse-clone.vmx",
+        vm = {"id": 999002, "name": "demo-vm-01",
+              "vmx_path": "/vm/demo-vm-01/demo-vm-01.vmx",
               "vnc_enabled": 1, "vnc_port": 5901,
               "vnc_password_enc": app.encrypt_secret("keep-me-pw")}
         changed = app.reapply_vnc_keys(c, None, vm,
@@ -1740,7 +1740,7 @@ def test_134_console_ws_http11():
     try:
         with app.connect() as c:
             c.execute("INSERT INTO users(id,username,password_hash,role,"
-                      "active) VALUES(1,'mo','x','Super Admin',1)")
+                      "active) VALUES(1,'demo','x','Super Admin',1)")
             tok = "test-session-token"
             c.execute("INSERT INTO sessions(token_hash,user_id,expires_at,"
                       "created_at) VALUES(?,?,?,?)",
@@ -1971,7 +1971,7 @@ def test_135_insert_alignment_and_linked_clone():
                       "state,vcpus,ram_mb,disk_gb,network,firmware,folder,"
                       "tags,owner) VALUES(1,1,'/vm/src/src.vmx','src',"
                       "'ubuntu-64','stopped',2,4096,20,'nat','efi','Labs',"
-                      "'[]','mo')")
+                      "'[]','demo')")
             c.commit()
             source = c.execute("SELECT * FROM vms WHERE id=1").fetchone()
             app.ssh_connect = lambda cfg: (_FakeClient(), "fp")
@@ -1979,7 +1979,7 @@ def test_135_insert_alignment_and_linked_clone():
             app.resolve_vmrun = lambda client, cfg: "/usr/bin/vmrun"
             app.running_vmx_paths = lambda client, vmrun: set()
             app.note_fingerprint = lambda *a, **k: None
-            user = {"id": 1, "username": "mo", "role": "Super Admin"}
+            user = {"id": 1, "username": "demo", "role": "Super Admin"}
             result = app.execute_clone(c, user, source, "src-linked",
                                        mode="linked", snapshot="base")
             row = c.execute("SELECT * FROM vms WHERE name='src-linked'"
@@ -1989,7 +1989,7 @@ def test_135_insert_alignment_and_linked_clone():
                   any("clone" in x and "linked" in x
                       and "-snapshot=base" in x for x in cmds), str(cmds))
             check("135 linked clone fields", row["state"] == "stopped"
-                  and row["folder"] == "Labs" and row["owner"] == "mo"
+                  and row["folder"] == "Labs" and row["owner"] == "demo"
                   and row["health"] == "ok")
             task = c.execute("SELECT status FROM tasks ORDER BY id DESC "
                              "LIMIT 1").fetchone()
@@ -2035,16 +2035,16 @@ def test_136_inventory_registration():
         'vmlist2.ItemID = "11"\n'
         'vmlist2.SeqID = "2"\n')
     new, added = app.add_inventory_entry(
-        fixture, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active",
+        fixture, "/vm/demo-clone/demo-clone.vmx", "demo-clone", folder="Active",
         is_clone=True)
     check("136 entry added", added)
     inv = app.parse_inventory_vmls(new)
-    check("136 clone in Active folder", inv.get("/vm/mosvm1/mosvm1.vmx")
+    check("136 clone in Active folder", inv.get("/vm/demo-clone/demo-clone.vmx")
           == "Active", str(inv))
     check("136 existing entries preserved",
           inv.get("/vm/Ubuntu/Ubuntu.vmx") == "Active")
     again, added2 = app.add_inventory_entry(
-        new, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active")
+        new, "/vm/demo-clone/demo-clone.vmx", "demo-clone", folder="Active")
     check("136 idempotent", not added2 and again == new)
     root_new, _ = app.add_inventory_entry(
         fixture, "/vm/Loose/Loose.vmx", "Loose", folder="VMWare")
@@ -2101,13 +2101,13 @@ def test_136_inventory_registration():
     try:
         with app.connect() as c:
             c.execute("INSERT INTO vms(host_id,vmx_path,name,folder,state) "
-                      "VALUES(1,'/vm/mosvm1/mosvm1.vmx','mosvm1',"
+                      "VALUES(1,'/vm/demo-clone/demo-clone.vmx','demo-clone',"
                       "'Active','stopped')")
             c.commit()
-            vm = c.execute("SELECT * FROM vms WHERE name='mosvm1'"
+            vm = c.execute("SELECT * FROM vms WHERE name='demo-clone'"
                            ).fetchone()
             cfg = {"ssh_user": "u", "vm_folder": "/vm", "host_id": 1}
-            user = {"username": "mo"}
+            user = {"username": "demo-admin"}
             r = app.register_vm_in_workstation(
                 c, user, vm, client=_Client(), cfg=cfg, is_clone=True)
             check("136 queued while gui running",
@@ -2115,22 +2115,22 @@ def test_136_inventory_registration():
             check("136 inventory untouched while gui running",
                   files["/home/u/.vmware/inventory.vmls"] == fixture)
             row = c.execute("SELECT inventory_pending FROM vms "
-                            "WHERE name='mosvm1'").fetchone()
+                            "WHERE name='demo-clone'").fetchone()
             check("136 pending flag set", row[0] == 1)
             gui["running"] = False
             done = app.apply_pending_inventory(c, 1, _Client(), cfg)
             check("136 queue applied when gui closed",
-                  done == ["mosvm1"], str(done))
+                  done == ["demo-clone"], str(done))
             check("136 inventory now contains clone",
-                  "/vm/mosvm1/mosvm1.vmx" in app.parse_inventory_vmls(
+                  "/vm/demo-clone/demo-clone.vmx" in app.parse_inventory_vmls(
                       files["/home/u/.vmware/inventory.vmls"]))
             row = c.execute("SELECT inventory_registered,"
                             "inventory_pending FROM vms "
-                            "WHERE name='mosvm1'").fetchone()
+                            "WHERE name='demo-clone'").fetchone()
             check("136 registered flags", tuple(row) == (1, 0), str(row))
             r2 = app.register_vm_in_workstation(
                 c, user, c.execute("SELECT * FROM vms WHERE "
-                                   "name='mosvm1'").fetchone(),
+                                   "name='demo-clone'").fetchone(),
                 client=_Client(), cfg=cfg)
             check("136 already registered", r2["status"] == "already")
     finally:
@@ -2354,16 +2354,16 @@ def test_143_clone_display_name():
     rsrc = _inspect.getsource(app.refresh_host)
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
-    inv = ('vmlist7.config = "/vm/boooo/boooo.vmx"\n'
-           'vmlist7.DisplayName = "Clone of Ubuntu Server Clone"\n'
+    inv = ('vmlist7.config = "/vm/demo-clone/demo-clone.vmx"\n'
+           'vmlist7.DisplayName = "Clone of demo-template"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
-        inv, "/vm/boooo/boooo.vmx", "boooo")
+        inv, "/vm/demo-clone/demo-clone.vmx", "demo-clone")
     check("143 inventory rename", changed
-          and 'DisplayName = "boooo"' in new)
+          and 'DisplayName = "demo-clone"' in new)
     # set_vm_display_name against a fake SFTP client.
-    store = {"/vm/boooo/boooo.vmx":
-             'displayName = "Clone of Ubuntu Server Clone"\n'
+    store = {"/vm/demo-clone/demo-clone.vmx":
+             'displayName = "Clone of demo-template"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
         def __init__(self, path, mode):
@@ -2387,13 +2387,13 @@ def test_143_clone_display_name():
     orig_exec = app.ssh_exec
     app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
     try:
-        backup = app.set_vm_display_name(_Client(), "/vm/boooo/boooo.vmx",
-                                         "boooo")
+        backup = app.set_vm_display_name(_Client(), "/vm/demo-clone/demo-clone.vmx",
+                                         "demo-clone")
     finally:
         app.ssh_exec = orig_exec
     check("143 vmx displayName repaired",
-          app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
-          == "boooo" and bool(backup))
+          app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
+          == "demo-clone" and bool(backup))
     check("143 version", app.VERSION == "1.4.4")
 
 def test_144_clone_custom_vmnet():

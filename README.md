@@ -1,11 +1,53 @@
 # MosVM
 
-MosSuite web UI for **VMware Workstation on Linux Mint** — control, provision
-and monitor VMs from the browser, agentlessly. MosVM runs in Docker (on the
-NetBox VM, 192.168.1.17) and drives the Mint host remotely over SSH using the
-already-installed `vmrun`. **Nothing is installed on the Mint host.**
+![MosVM](icon.png)
 
-Version **1.4.4**. GUI: Option B1 — Enterprise Ops.
+**Enterprise-style web console for VMware Workstation** — control, provision
+and monitor VMs from the browser, agentlessly. MosVM runs in Docker anywhere
+on your network and drives one or more Linux Workstation hosts remotely over
+SSH using the already-installed `vmrun`. **Nothing is installed on the
+Workstation host.**
+
+Version **1.4.4**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Daylight and Graphite Violet included).
+
+## Who is this for? The use case
+
+VMware Workstation is a great hypervisor with no web console: Broadcom ships
+only the `vmrest` API and an API Explorer page, and expects anyone wanting
+browser management to buy vSphere/ESXi. MosVM fills that gap for people
+running Workstation in a **homelab, dev/test bench, training lab, small team
+or MSP lab** who want vSphere-style management without vCenter:
+
+- one central web console for several Workstation hosts (fleet view)
+- multi-user accounts with RBAC, approvals for destructive actions, audit
+- folders/tags, bulk actions, saved views, reporting and capacity trends
+- browser console, live screen wall and multi-console — no VNC exposed raw
+- provisioning/cloning, templates, snapshots with retention policies
+- autostart/schedules, health alerts, backup jobs, REST API and webhooks
+
+All agentless: MosVM connects over SSH (password or key) and uses the
+`vmrun` already on the host. Screenshots below use demo data only.
+
+## Screenshots
+
+![MosVM main console](docs/screenshots/main-dark.png)
+
+| Screen wall | Multi-console |
+|---|---|
+| ![Screen wall](docs/screenshots/screen-wall-dark.png) | ![Multi-console](docs/screenshots/multi-console-dark.png) |
+
+| Sticky host-stats header | Compact actions menu |
+|---|---|
+| ![Sticky header](docs/screenshots/sticky-header-dark.png) | ![Actions menu](docs/screenshots/actions-menu-compact-dark.png) |
+
+| Collapsible sidebar sections | Collapsed icon rail |
+|---|---|
+| ![Sidebar sections](docs/screenshots/tree-sections-collapsed-dark.png) | ![Icon rail](docs/screenshots/sidebar-collapsed-dark.png) |
+
+| Pinned logs panel | Login |
+|---|---|
+| ![Pinned logs](docs/screenshots/bottom-panel-scrolled-dark.png) | ![Login](docs/screenshots/login-dark.png) |
 
 ## Run
 
@@ -17,13 +59,12 @@ docker compose up -d --build
 - HTTPS: `https://<host>:8446/` (self-signed certificate generated on first
   start in the data volume; browsers will warn until trusted)
 - First visit creates the local Super Admin. There are no default credentials.
-- Then the host setup wizard connects MosVM to the Mint host. Prefilled for
-  Mo's host: `192.168.1.10`, SSH user `youruser`, VM + ISO folder
-  `/home/you/VMWare`, Workstation 16.2.5. Enter the SSH password
+- Then the host setup wizard connects MosVM to the Workstation host. Example values: `192.168.1.10`, SSH user `youruser`, VM + ISO folder
+  `/home/you/VMWare`, your Workstation version. Enter the SSH password
   **or** paste a private key, Test connection, then Save & connect.
 
 The stack is separate: one `mosvm-app` container, one `mosvm-data` volume,
-one bridge network. It does not touch NetBox, MosInbox, MosLog or MosAutomate.
+one bridge network. It is a standalone stack.
 
 Rollback: `docker compose down` in the stack directory stops MosVM only; data
 persists in the `mosvm_mosvm-data` volume.
@@ -35,7 +76,7 @@ persists in the `mosvm_mosvm-data` volume.
   views, column chooser, filters, collapsible panels, VM table, right
   inspector (Summary / Monitor / Console / Snapshots / Permissions / Events),
   bottom tasks & audit pane. MosSuite themes: Daylight, Midnight Teal,
-  Graphite Violet; MosNIC-style login; mo-icon throughout.
+  Graphite Violet; suite-style login; app icon throughout.
 - **VM control** via `vmrun -T ws` over SSH: start (headless), graceful
   shutdown, restart, suspend, pause/unpause, hard power-off. Bulk actions
   with per-VM results; every action is a task + audit entry.
@@ -49,7 +90,7 @@ persists in the `mosvm_mosvm-data` volume.
   VMnet), start-after-create and optional VNC console enablement.
 - **Snapshots**: list, create, revert, delete, clone from snapshot.
 - **Hardware editing** while powered off (CPU/RAM/NIC) with a timestamped
-  `.vmx` backup written on the Mint host before any edit.
+  `.vmx` backup written on the Workstation host before any edit.
 - **Approvals**: VM delete always requires approval; hard power-off and
   snapshot delete on CRITICAL-tagged VMs too. Two-person rule by default
   (requester cannot approve their own request when another admin exists).
@@ -128,12 +169,12 @@ persists in the `mosvm_mosvm-data` volume.
 
 ## Honest limits
 
-- Live VM control is only proven once MosVM is connected to the real Mint
+- Live VM control is only proven once MosVM is connected to the real Linux host
   host and a refresh + power action succeed there. Until then the app shows
   an empty inventory and the setup wizard — never demo VMs.
 - Guest IP needs VMware Tools running in the guest; otherwise MosVM says so.
 - Browser console streams per-VM VNC (`RemoteDisplay.vnc.*`, bound to
-  loopback on the Mint host, password encrypted at rest) over an SSH tunnel
+  loopback on the Workstation host, password encrypted at rest) over an SSH tunnel
   with RFB authentication done server-side. VNC is never exposed raw on the
   LAN; enabling it takes effect at next VM power-on.
 - Encrypted VMs and VMs outside the configured VM folder are not managed.
@@ -143,8 +184,7 @@ persists in the `mosvm_mosvm-data` volume.
   read-only VNC framebuffer grab over the SSH tunnel when the console
   is enabled (captureScreen needs guest login on some VMs). A guest
   with no display yet yields a placeholder, not a fake screen.
-- LDAP has not been proven against a live directory in this
-  deployment (bind/search codec is unit-tested with fake messages);
+- LDAP has not been proven against a live directory yet (bind/search codec is unit-tested with fake messages);
   use Test bind and keep the local admin as fallback. Backing up a
   running VM is crash-consistent at best — stop/suspend for a clean
   copy. Cross-host clone and OVF need a second host / `ovftool`
@@ -158,3 +198,10 @@ persists in the `mosvm_mosvm-data` volume.
 ```bash
 python3 -m pytest tests/ -q   # or: python3 tests/test_mosvm.py
 ```
+
+## Keywords
+
+#vmware #vmwareworkstation #virtualization #vmmanagement #homelab
+#selfhosted #docker #vspherealternative #vcenteralternative #hypervisor
+#virtualmachines #rbac #auditlog #vnc #ssh #python #sqlite #enterprise
+#sysadmin #devops #lab #networklab #proxmoxalternative #webconsole

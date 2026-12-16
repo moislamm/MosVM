@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.4">
 <style>
-/* MosSuite design tokens — shared with MosNIC / MosAutomate. */
+/* MosSuite design tokens — shared across the suite. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
 --mosnic-surface-muted:#f8fafc;--mosnic-text:#0f172a;--mosnic-muted:#64748b;
 --mosnic-border:#e2e8f0;--mosnic-accent:#0d9488;--mosnic-on-accent:#ffffff;
@@ -315,7 +315,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -583,7 +583,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -591,7 +591,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -620,7 +620,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.4" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -721,7 +721,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.4" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.4.4" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -886,7 +886,7 @@ function hostForm(prefix){const h={...host(),...(S.hostDraft[prefix]||{})};
    <div><label>SSH user</label>
     <input name="ssh_user" required value="${esc(h.ssh_user||'youruser')}" ${ro?'disabled':''}></div>
    <div><label>Workstation version</label>
-    <input name="workstation_version" value="${esc(h.workstation_version||'16.2.5')}" ${ro?'disabled':''}></div>
+    <input name="workstation_version" value="${esc(h.workstation_version||'')}" ${ro?'disabled':''}></div>
   </div>
   <label>SSH authentication</label>
   <div class="seg" role="group" aria-label="SSH authentication method">
@@ -918,7 +918,7 @@ function hostForm(prefix){const h={...host(),...(S.hostDraft[prefix]||{})};
     <input value="${esc(h.host_key_fingerprint||'Not recorded yet')}" disabled></div>
   </div>
   <p class="small muted" style="line-height:1.6">Secrets are write-only: they are sent to MosVM
-   once, stored encrypted, and never shown again. Nothing is installed on the Mint host —
+   once, stored encrypted, and never shown again. Nothing is installed on the Workstation host —
    MosVM drives the already-installed <span class="mono">vmrun</span> over SSH.</p>
   <div class="actions">
    <button type="button" class="btn" data-act="host-test" data-prefix="${esc(prefix)}" ${ro?'disabled':''}>Test connection</button>
@@ -1007,7 +1007,7 @@ function filteredVms(){const f=S.filters,q=f.q.trim().toLowerCase();
 function viewVms(){const h=host(),f=S.filters;
  let html='';
  if(!h.configured){html+=card('host-wizard','Connect your VMware host',
-  'MosVM talks to VMware Workstation on your Linux Mint host over SSH/vmrun. Nothing is installed on the host.',
+  'MosVM talks to VMware Workstation on your Linux host over SSH/vmrun. Nothing is installed on the host.',
   hostForm('wizard'));}
  else if(/error|fail|unreach|offline/i.test(String(h.state||''))){
   html+=`<div class="error"><b>Host connection problem.</b>
@@ -1068,7 +1068,7 @@ const VM_SORT={name:v=>v.name,state:v=>v.state,guest_os:v=>v.guest_os||'',
  snapshots:v=>+v.snapshot_count||0};
 function vmTableHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host();
  if(!h.configured)return `<div class="empty"><b>No host connected</b>
-  Connect the Mint host with the wizard above and MosVM will list the real VMs
+  Connect the Workstation host with the wizard above and MosVM will list the real VMs
   found in the VM folder. No sample VMs are shown.
   <div class="actions" style="justify-content:center">
    <button class="btn primary" data-act="goto" data-page="host">Open host setup</button></div></div>`;
@@ -1485,7 +1485,7 @@ function consoleTab(v){const info=S.consoleInfo;
  const port=info.port??info.vnc_port??v.vnc_port??'';
  const running=['running','paused'].includes(v.state);
  return `<p class="small muted" style="line-height:1.6">In-browser console, streamed
-   over an SSH tunnel to loopback VNC on the Mint host. Raw VNC is never exposed
+   over an SSH tunnel to loopback VNC on the Workstation host. Raw VNC is never exposed
    on the LAN and the VNC password never reaches your browser.</p>
   ${!enabled?'<div class="warnbox">VNC is <b>disabled</b> for this VM. Enable it below, then <b>power cycle</b> the VM (full power off/on) — a guest restart is not enough, it does not reload the .vmx.</div>':''}
   ${enabled&&!running?'<div class="warnbox">VNC is enabled but the VM is not running. Start the VM, then connect.</div>':''}
@@ -1834,7 +1834,7 @@ function viewProvision(){if(!can('vms.provision'))
    :`<label>ISO path on the host</label>
      <input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/VMWare')+'/ubuntu-24.04.iso')}">
      <datalist id="isoList">${(S.isos||[]).map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
-     <p class="small muted">Path as seen on the Mint host${host().iso_folder?' (ISO folder: <span class="mono">'+esc(host().iso_folder)+'</span>)':''}. Leave blank for a truly blank VM.</p>
+     <p class="small muted">Path as seen on the Workstation host${host().iso_folder?' (ISO folder: <span class="mono">'+esc(host().iso_folder)+'</span>)':''}. Leave blank for a truly blank VM.</p>
      <label>Guest OS hint</label><input name="guest_os" placeholder="e.g. Ubuntu 64-bit">`}
    <div class="formgrid">
     <div><label>New VM name</label><input name="name" required placeholder="e.g. ubuntu-lab-02"></div>
@@ -2127,7 +2127,7 @@ async function loadTasks(){const qs=new URLSearchParams();
 function viewHost(){const st=S.settings;
  const twoPerson=st?.two_person??st?.two_person_approval;
  return card('host-settings','Host & SSH settings',
-   'The Linux Mint host running VMware Workstation. Agentless over SSH/vmrun.',
+   'The Linux host running VMware Workstation. Agentless over SSH/vmrun.',
    hostForm('hostpage'))
   +card('host-state','Connection state','Last known state from the host.',
    `<dl class="kv">
@@ -2185,10 +2185,10 @@ function viewHelp(){const topics=S.helpTopics;
     <li><b>Guest IP &amp; per-VM usage</b> need VMware Tools running in the guest;
      without it MosVM shows the IP as unknown rather than guessing.</li>
     <li><b>Console:</b> in-browser VNC streams over an SSH tunnel to loopback
-     on the Mint host. Enabling VNC takes effect at next VM power-on.</li>
+     on the Workstation host. Enabling VNC takes effect at next VM power-on.</li>
     <li><b>Encrypted VMs</b> cannot be powered or cloned by vmrun without their
      password; MosVM will surface the host error rather than work around it.</li>
-    <li><b>Nothing is installed on the Mint host.</b> If SSH or vmrun is down,
+    <li><b>Nothing is installed on the Workstation host.</b> If SSH or vmrun is down,
      MosVM can only report that — it cannot fix the host for you.</li>
     <li>Hard power-off and delete may need <b>approval</b> from a second person,
      depending on the change-control setting and whether the VM is critical.</li>
@@ -2205,7 +2205,7 @@ function hostAdminForm(h){
  return `<form id="hostAdminForm" data-id="${h?esc(h.id):''}">
   <div class="formgrid">
    <div><label>Display name</label><input name="name" value="${esc(h?.name||'')}"
-     placeholder="e.g. Mint workstation" ${ro?'disabled':''}></div>
+     placeholder="e.g. Linux host workstation" ${ro?'disabled':''}></div>
    <div><label>Host address</label><input name="address" required
      value="${esc(h?.address||'')}" placeholder="192.168.1.10" ${ro?'disabled':''}></div>
    <div><label>SSH port</label><input name="port" type="number" min="1" max="65535"
@@ -2217,7 +2217,7 @@ function hostAdminForm(h){
      <option value="key" ${h?.auth_method==='key'?'selected':''}>Private key</option>
     </select></div>
    <div><label>Workstation version</label>
-     <input name="workstation_version" value="${esc(h?.workstation_version||'16.2.5')}" ${ro?'disabled':''}></div>
+     <input name="workstation_version" value="${esc(h?.workstation_version||'')}" ${ro?'disabled':''}></div>
   </div>
   <label>SSH password ${h?.has_password?'(saved — leave blank to keep)':''}</label>
   <input name="password" type="password" autocomplete="new-password" ${ro?'disabled':''}>
