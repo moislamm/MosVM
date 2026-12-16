@@ -1628,9 +1628,9 @@ def test_132_stale_tasks():
             "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
             "message,requested_by,created_at,started_at) "
             "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
-            (kind, vm_id, "netbox-muse-clone", action, status, ts, ts))
+            (kind, vm_id, "demo-vm", action, status, ts, ts))
         c.commit(); return cur.lastrowid
-    vm = {"id": 999001, "name": "netbox-muse-clone"}
+    vm = {"id": 999001, "name": "demo-vm"}
     # fresh snapshot task blocks, message names kind+action
     t1 = ins("snapshot", "create", 999001, 60)
     try:
@@ -1680,14 +1680,14 @@ def test_133_vnc_reapply():
     c = app.connect()
     written = {}
     orig = (app.sftp_read, app.sftp_write, app.backup_vmx)
-    stripped = ('displayName = "netbox-muse-clone"\n'
+    stripped = ('displayName = "demo-vm"\n'
                 'memsize = "4096"\n')  # RemoteDisplay stripped
     app.sftp_read = lambda client, path: stripped
     app.sftp_write = lambda client, path, text: written.update(text=text)
     app.backup_vmx = lambda client, path: path + ".mosvm-backup-test"
     try:
-        vm = {"id": 999002, "name": "netbox-muse-clone",
-              "vmx_path": "/vm/netbox-muse-clone/netbox-muse-clone.vmx",
+        vm = {"id": 999002, "name": "demo-vm",
+              "vmx_path": "/vm/demo-vm/demo-vm.vmx",
               "vnc_enabled": 1, "vnc_port": 5901,
               "vnc_password_enc": app.encrypt_secret("keep-me-pw")}
         changed = app.reapply_vnc_keys(c, None, vm,
@@ -2139,6 +2139,22 @@ def test_136_inventory_registration():
         app.init_db()
 
 
+def test_137_sticky_header_compact_menu():
+    html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    check("137 sticky appheader", ".appheader{position:sticky;top:0" in html)
+    check("137 strip inside header",
+          '<div class="appheader" id="appHeader">' in html
+          and html.index('id="appHeader"') < html.index('id="strip"')
+          < html.index('id="layout"'))
+    check("137 header height var", "--header-h" in html
+          and "syncHeaderHeight" in html
+          and "top:var(--header-h)" in html)
+    check("137 scroll padding", "scroll-padding-top" in html)
+    check("137 menu auto width", ".menu{position:absolute" in html
+          and "width:max-content" in html and "min-width:210px" not in html)
+    check("137 menu compact padding", "padding:4px 9px" in html)
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -2149,7 +2165,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

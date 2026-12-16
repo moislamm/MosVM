@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.7 — 2026-12-16
+
+- **Host stats are part of the sticky header**: the top bar and the
+  host stats strip (CPU/MEM/disk meters, RAM, disk free, uptime,
+  running count, last-updated) now stick together at the top and
+  stay visible while scrolling, in all themes and at narrow widths.
+  The tree/inspector offsets follow the real header height.
+- **Actions menu is compact and auto-sized**: the hover/click menu
+  now sizes to its options (content width, tighter padding) instead
+  of opening as a large fixed panel. Hover, click, keyboard and
+  edge-flipping behaviour unchanged.
+
 ## 1.3.6 — 2026-12-16
 
 - **Cloned/created VMs now register in the Workstation GUI library**:

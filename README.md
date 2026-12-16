@@ -5,7 +5,7 @@ and monitor VMs from the browser, agentlessly. MosVM runs in Docker (on the
 NetBox VM, 192.168.1.100) and drives the Mint host remotely over SSH using the
 already-installed `vmrun`. **Nothing is installed on the Mint host.**
 
-Version **1.3.6**. GUI: Option B1 — Enterprise Ops.
+Version **1.3.7**. GUI: Option B1 — Enterprise Ops.
 
 ## Run
 
