@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -400,6 +400,120 @@ def parse_inventory_vmls(text):
         if config and not is_folder(entry):
             result[posixpath.normpath(config)] = folder_path(entry)
     return result
+
+def parse_inventory_entries(text):
+    """inventory.vmls -> {vmlist_index: {lowercase_key: value}}."""
+    items = {}
+    for line in str(text or "").splitlines():
+        m = re.match(r'\s*vmlist(\d+)\.(\w+)\s*=\s*"(.*)"\s*$', line)
+        if m:
+            items.setdefault(int(m.group(1)), {})[m.group(2).lower()] = m.group(3)
+    return items
+
+def _inventory_folder_id(entries, folder):
+    """ItemID of the GUI folder matching `folder` path/name, else "0".
+
+    MosVM folders mirror the Workstation tree (e.g. "Active",
+    "Labs/K3s"); a root-name folder such as "VMWare" usually has no
+    matching GUI folder, so those VMs register at the library root.
+    """
+    folder = (folder or "").strip().strip("/")
+    if not folder:
+        return "0"
+    by_id = {e.get("itemid", ""): e for e in entries.values()
+             if e.get("itemid")}
+    def is_folder(e):
+        return not (e.get("config") or "").strip()
+    def path_of(entry):
+        parts, seen, cur = [], set(), entry
+        while cur is not None:
+            name = (cur.get("displayname") or "").strip()
+            if name and name.lower() not in ("my computer", "root"):
+                parts.append(name)
+            pid = cur.get("parentid", "")
+            if not pid or pid == "0" or pid in seen:
+                break
+            seen.add(pid)
+            cur = by_id.get(pid)
+        return "/".join(reversed(parts))
+    folders = [e for e in entries.values() if is_folder(e)]
+    for e in folders:
+        if path_of(e).lower() == folder.lower():
+            return e.get("itemid") or "0"
+    if "/" not in folder:
+        named = [e for e in folders
+                 if (e.get("displayname") or "").strip().lower()
+                 == folder.lower()]
+        if len(named) == 1:
+            return named[0].get("itemid") or "0"
+    return "0"
+
+def add_inventory_entry(text, vmx_path, display_name, folder="",
+                        uuid="", cfg_version="8", is_clone=False):
+    """Pure: append a VM to inventory.vmls text.
+
+    Returns (new_text, added). Already-registered VMs return the
+    original text unchanged. Workstation only reads this file at
+    GUI start and rewrites it from memory on exit/change, so callers
+    must only write it while the GUI is closed.
+    """
+    text = str(text or "")
+    entries = parse_inventory_entries(text)
+    target = posixpath.normpath(vmx_path)
+    for e in entries.values():
+        if posixpath.normpath((e.get("config") or "").strip()) == target:
+            return text, False
+    index = max(entries.keys(), default=0) + 1
+    def _max_int(key):
+        vals = []
+        for e in entries.values():
+            try:
+                vals.append(int(e.get(key) or 0))
+            except ValueError:
+                pass
+        return max(vals, default=0)
+    item_id = max(_max_int("itemid"), index - 1) + 1
+    seq_id = _max_int("seqid") + 1
+    parent_id = _inventory_folder_id(entries, folder)
+    def q(v):
+        return str(v).replace("\\", "\\\\").replace('"', '\\"')
+    lines = []
+    if not text.strip():
+        lines.append('.encoding = "UTF-8"')
+    fields = [("config", vmx_path), ("DisplayName", display_name),
+              ("ParentID", parent_id), ("ItemID", str(item_id)),
+              ("SeqID", str(seq_id)), ("IsFavorite", "FALSE"),
+              ("IsClone", "TRUE" if is_clone else "FALSE"),
+              ("CfgVersion", str(cfg_version or "8")),
+              ("State", "normal")]
+    if uuid:
+        fields.append(("UUID", uuid))
+    for k, v in fields:
+        lines.append(f'vmlist{index}.{k} = "{q(v)}"')
+    new_text = text
+    if new_text and not new_text.endswith("\n"):
+        new_text += "\n"
+    new_text += "\n".join(lines) + "\n"
+    # Validate before anyone writes this to a live host.
+    if target not in parse_inventory_vmls(new_text):
+        raise ValueError("inventory entry failed validation")
+    return new_text, True
+
+def workstation_gui_running(ps_output):
+    """True if the Workstation/Player GUI process is running.
+
+    vmware-vmx (running VMs), vmware-authd and vmnet helpers do not
+    count — only the GUI that owns inventory.vmls.
+    """
+    for line in str(ps_output or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if not parts:
+            continue
+        args = parts[1] if len(parts) > 1 and parts[0].isdigit() else line.strip()
+        first = args.split()[0] if args.split() else ""
+        if posixpath.basename(first) in ("vmware", "vmplayer"):
+            return True
+    return False
 
 def derive_vm_folder(vmx_path, vm_folder, inventory=None):
     """Folder for a VM: Workstation inventory first, then path layout.
@@ -1078,7 +1192,9 @@ CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT NOT NULL,
   disks_json TEXT NOT NULL DEFAULT '[]',
   cdroms_json TEXT NOT NULL DEFAULT '[]',
   maintenance INTEGER NOT NULL DEFAULT 0,
-  maintenance_reason TEXT NOT NULL DEFAULT '');
+  maintenance_reason TEXT NOT NULL DEFAULT '',
+  inventory_registered INTEGER NOT NULL DEFAULT 0,
+  inventory_pending INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS vm_permissions(vm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
   operate INTEGER NOT NULL DEFAULT 1, delete_perm INTEGER NOT NULL DEFAULT 0,
@@ -1370,7 +1486,9 @@ def migrate_db(c):
                        ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
                        ("totp_recovery_json", "TEXT NOT NULL DEFAULT '[]'"))),
             ("vms", (("maintenance", "INTEGER NOT NULL DEFAULT 0"),
-                     ("maintenance_reason", "TEXT NOT NULL DEFAULT ''"))),
+                     ("maintenance_reason", "TEXT NOT NULL DEFAULT ''"),
+                     ("inventory_registered", "INTEGER NOT NULL DEFAULT 0"),
+                     ("inventory_pending", "INTEGER NOT NULL DEFAULT 0"))),
             ("hosts", (("maintenance", "INTEGER NOT NULL DEFAULT 0"),
                        ("maintenance_reason", "TEXT NOT NULL DEFAULT ''"))),
             ("metric_samples", (("state", "TEXT NOT NULL DEFAULT ''"),))):
@@ -1506,6 +1624,8 @@ def public_host(row, vm_count=None, running_count=None):
         "vm_count": vm_count, "running_count": running_count,
         "maintenance": bool(d.get("maintenance")),
         "maintenance_reason": d.get("maintenance_reason") or "",
+        "inventory_registered": bool(d.get("inventory_registered")),
+        "inventory_pending": bool(d.get("inventory_pending")),
         "has_password": bool(d["password_enc"]),
         "has_key": bool(d["key_enc"]),
         "has_key_passphrase": bool(d["key_pass_enc"]),
@@ -2005,6 +2125,160 @@ def persist_host_stats(c, stats, vmrun="", host_id=1):
     update_host_fields(c, host_id, fields)
     c.commit()
 
+# --------------------------------------- Workstation library registration
+# vmrun clone/create does NOT update ~/.vmware/inventory.vmls, and the
+# Workstation GUI never rescans the VM folder — so MosVM-created VMs
+# were invisible in the GUI library. Registration appends a vmlist
+# entry, but ONLY while the GUI is closed: the GUI reads the file at
+# start and rewrites it from memory on exit/change, which would drop
+# external edits (same mechanism that strips RemoteDisplay keys).
+# While the GUI runs, registration is queued (inventory_pending) and
+# applied by refresh/scheduler once the GUI has been closed; the VM
+# then appears next time Workstation starts.
+def inventory_path(cfg):
+    return f"/home/{cfg['ssh_user']}/.vmware/inventory.vmls"
+
+def _gui_running(client):
+    try:
+        rc, out, _e = ssh_exec(
+            client, "ps -eo pid,args 2>/dev/null | grep -i vmware "
+                    "| grep -v grep || true", timeout=15)
+        return workstation_gui_running(out) if rc == 0 else True
+    except Exception:
+        return True  # unknown -> treat as running, queue safely
+
+def register_vm_in_workstation(c, user, vm, client=None, cfg=None,
+                               ip="", is_clone=False):
+    """Register/queue one VM in the Workstation GUI library.
+
+    Never raises: returns {status: registered|already|queued|error,
+    message}. Safe to call after clone/create/restore/import.
+    """
+    own_client = client is None
+    try:
+        if cfg is None:
+            _row, cfg = require_host(c, vm_host_id(vm))
+        if own_client:
+            client, fingerprint = ssh_connect(cfg)
+            note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        inv_path = inventory_path(cfg)
+        try:
+            text = sftp_read(client, inv_path)
+        except Exception:
+            text = ""
+        if posixpath.normpath(vm["vmx_path"]) in parse_inventory_vmls(text):
+            c.execute("UPDATE vms SET inventory_registered=1,"
+                      "inventory_pending=0 WHERE id=?", (vm["id"],))
+            c.commit()
+            return {"status": "already",
+                    "message": "Already in the Workstation library"}
+        if _gui_running(client):
+            c.execute("UPDATE vms SET inventory_registered=0,"
+                      "inventory_pending=1 WHERE id=?", (vm["id"],))
+            audit(c, user["username"], "vm.inventory.queued", vm["name"],
+                  "Workstation GUI is running; registration queued — "
+                  "close Workstation and MosVM will register it, then "
+                  "it appears on next Workstation start", ip)
+            c.commit()
+            return {"status": "queued",
+                    "message": ("Workstation library registration queued: "
+                                "the Workstation GUI is running and would "
+                                "overwrite inventory.vmls. Close "
+                                "Workstation, MosVM registers it "
+                                "automatically, and it appears next time "
+                                "Workstation starts")}
+        uuid = ""
+        try:
+            kv = parse_vmx(sftp_read(client, vm["vmx_path"]))
+            uuid = kv.get("uuid.bios") or kv.get("uuid.location") or ""
+        except Exception:
+            pass
+        new_text, added = add_inventory_entry(
+            text, vm["vmx_path"], vm["name"], vm["folder"] or "",
+            uuid=uuid, is_clone=is_clone)
+        if added:
+            if text:
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+                backup = f"{inv_path}.mosvm-backup-{stamp}"
+                rc, _o, err = ssh_exec(
+                    client, f"cp -a {shlex.quote(inv_path)} "
+                            f"{shlex.quote(backup)}")
+                if rc != 0:
+                    raise SSHError("Could not back up inventory.vmls: "
+                                   + (err or "").strip()[:200])
+            else:
+                backup = ""
+                ssh_exec(client, "mkdir -p "
+                         + shlex.quote(posixpath.dirname(inv_path)))
+            sftp_write(client, inv_path, new_text)
+            check = sftp_read(client, inv_path)
+            if posixpath.normpath(vm["vmx_path"]) not in \
+                    parse_inventory_vmls(check):
+                if backup:
+                    ssh_exec(client, f"cp -a {shlex.quote(backup)} "
+                                     f"{shlex.quote(inv_path)}")
+                raise SSHError("inventory.vmls validation failed after "
+                               "write; original restored from backup")
+        c.execute("UPDATE vms SET inventory_registered=1,"
+                  "inventory_pending=0 WHERE id=?", (vm["id"],))
+        audit(c, user["username"], "vm.inventory.register", vm["name"],
+              f"registered in Workstation library ({inv_path})"
+              + (f", backup {backup}" if added and text else ""), ip)
+        c.commit()
+        return {"status": "registered",
+                "message": ("Registered in the Workstation library — "
+                            "it will appear next time Workstation starts")}
+    except Exception as exc:
+        try:
+            c.execute("UPDATE vms SET inventory_pending=1 WHERE id=?",
+                      (vm["id"],))
+            audit(c, user["username"], "vm.inventory.queued", vm["name"],
+                  f"registration deferred: {exc}", ip)
+            c.commit()
+        except Exception:
+            pass
+        return {"status": "queued",
+                "message": ("Workstation library registration queued "
+                            f"(will retry): {exc}")}
+    finally:
+        if own_client and client:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+def apply_pending_inventory(c, host_id, client, cfg, username="system"):
+    """Apply queued registrations for a host if the GUI is closed."""
+    pending = c.execute(
+        "SELECT * FROM vms WHERE host_id=? AND inventory_pending=1 "
+        "AND missing=0 ORDER BY name", (host_id,)).fetchall()
+    if not pending or _gui_running(client):
+        return []
+    done = []
+    for vm in pending:
+        result = register_vm_in_workstation(
+            c, {"username": username}, vm, client=client, cfg=cfg)
+        if result["status"] in ("registered", "already"):
+            done.append(vm["name"])
+    return done
+
+def process_inventory_queue():
+    """Scheduler: apply queued registrations once GUIs are closed."""
+    with connect() as c:
+        host_ids = [r[0] for r in c.execute(
+            "SELECT DISTINCT host_id FROM vms WHERE inventory_pending=1"
+        ).fetchall()]
+        for host_id in host_ids:
+            try:
+                _row, cfg = require_host(c, host_id)
+                client, _fp = ssh_connect(cfg)
+                try:
+                    apply_pending_inventory(c, host_id, client, cfg)
+                finally:
+                    client.close()
+            except Exception:
+                pass
+
 def refresh_host(c, user, ip="", host_id=None):
     row, cfg = require_host(c, host_id)
     host_id = row["id"]
@@ -2144,6 +2418,8 @@ def refresh_host(c, user, ip="", host_id=None):
                 "firmware": "efi" if kv.get("firmware", "").lower() == "efi" else "bios",
                 "vnc_enabled": 1 if vnc_enabled else 0, "vnc_port": vnc_port,
                 "last_seen": now_iso(), "missing": 0,
+                "inventory_registered": 1 if posixpath.normpath(vmx_path)
+                    in inventory else 0,
                 "nics_json": json.dumps(parse_nics(kv)),
                 "disks_json": json.dumps(parse_disks(kv)),
                 "cdroms_json": json.dumps(parse_cdroms(kv)),
@@ -2192,15 +2468,17 @@ def refresh_host(c, user, ip="", host_id=None):
                     "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,ip,"
                     "ip_state,vcpus,ram_mb,disk_gb,network,firmware,folder,"
                     "health,vnc_enabled,vnc_port,vnc_password_enc,last_seen,"
-                    "missing,nics_json,disks_json,cdroms_json) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
+                    "missing,nics_json,disks_json,cdroms_json,"
+                    "inventory_registered) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)",
                     (host_id, vmx_path, fields["name"], fields["guest_os"], state,
                      ip_addr, ip_state, fields["vcpus"], fields["ram_mb"],
                      fields["disk_gb"], network, fields["firmware"],
                      derived_folder, fields["health"], fields["vnc_enabled"],
                      vnc_port, encrypt_secret(vnc_pw) if vnc_pw else "",
                      fields["last_seen"], fields["nics_json"],
-                     fields["disks_json"], fields["cdroms_json"]))
+                     fields["disks_json"], fields["cdroms_json"],
+                     fields["inventory_registered"]))
                 vm_row = c.execute("SELECT * FROM vms WHERE id=?",
                                    (cur.lastrowid,)).fetchone()
             imported.append((vm_row["id"], vmx_path, name, state))
@@ -2218,7 +2496,19 @@ def refresh_host(c, user, ip="", host_id=None):
                             host_id=host_id, vm_id=old["id"])
             elif path in seen:
                 resolve_alert(c, f"vm_missing:{old['id']}")
+        c.execute("UPDATE vms SET inventory_pending=0 WHERE host_id=? "
+                  "AND inventory_registered=1", (host_id,))
         c.commit()
+        try:
+            registered_now = apply_pending_inventory(
+                c, host_id, client, cfg, user["username"])
+            if registered_now:
+                warnings.append(
+                    "Registered in Workstation library: "
+                    + ", ".join(registered_now)
+                    + " (visible next Workstation start)")
+        except Exception as exc:
+            warnings.append(f"Workstation library registration: {exc}")
         # Phase 2: best-effort enrichment, isolated per VM. A timeout or
         # error here is a warning only — it never aborts the refresh and
         # never marks the host disconnected.
@@ -2803,8 +3093,11 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
         fresh = c.execute("SELECT * FROM vms WHERE id=?",
                           (cur.lastrowid,)).fetchone()
         refresh_snapshots(c, client, vmrun, fresh)
+        reg = register_vm_in_workstation(c, user, fresh, client=client,
+                                         cfg=cfg, ip=ip, is_clone=True)
         message = f"Cloned {source['name']} to {name} ({mode})" + (
             f" from auto-snapshot {snapshot}" if auto_snapshot else "")
+        message += ". " + reg["message"]
         finish_task(c, task_id, True, message, out)
         audit(c, user["username"], "vm.clone", name,
               f"cloned from {source['name']} ({mode})", ip)
@@ -4559,6 +4852,18 @@ def automation_tick(now_local=None):
                         (job["id"],)).fetchone()
                     run_backup_job(c, fresh, system, trigger="scheduled")
             evaluate_alerts(c)
+            try:
+                last_q = int(get_setting(
+                    c, "last_inventory_queue", "0") or 0)
+                if now_ts() - last_q >= 120 and c.execute(
+                        "SELECT COUNT(*) FROM vms "
+                        "WHERE inventory_pending=1").fetchone()[0]:
+                    set_setting(c, "last_inventory_queue", str(now_ts()))
+                    c.commit()
+                    threading.Thread(target=process_inventory_queue,
+                                     daemon=True).start()
+            except Exception:
+                pass
             # Resource-history sampler (configurable interval).
             try:
                 interval = app_settings(c)["history_interval_s"]
@@ -5816,10 +6121,17 @@ def execute_restore(c, user, backup, new_name, dest_folder,
              f"Restored from backup #{backup['id']} "
              f"({backup['created_at']})"))
         c.commit()
+        fresh0 = c.execute("SELECT * FROM vms WHERE host_id=? AND "
+                           "vmx_path=?", (dest_host_id,
+                                           plan["dest_vmx"])).fetchone()
+        reg = register_vm_in_workstation(c, user, fresh0, client=client,
+                                         cfg=cfg, ip=ip) if fresh0 else \
+            {"message": ""}
         message = (f"Restored {backup['vm_name']} backup "
                    f"#{backup['id']} as {new_name} at {plan['dest_dir']}"
                    + (" (overwrote live VM folder)"
-                      if overwrite_live else ""))
+                      if overwrite_live else "")
+                   + (". " + reg["message"] if reg["message"] else ""))
         finish_task(c, task_id, True, message)
         audit(c, user["username"], "backup.restore", new_name, message, ip)
         c.commit()
@@ -6126,7 +6438,14 @@ def execute_ovf_import(c, user, host_id, source_path, name, ip=""):
              posixpath.basename(cfg["vm_folder"].rstrip("/")) or "Imported",
              now_iso(), f"Imported from {src} via ovftool"))
         c.commit()
+        fresh0 = c.execute("SELECT * FROM vms WHERE host_id=? AND "
+                           "vmx_path=?", (row["id"], vmx)).fetchone()
+        reg = register_vm_in_workstation(c, user, fresh0, client=client,
+                                         cfg=cfg, ip=ip) if fresh0 else \
+            {"message": ""}
         message = f"Imported {src} as {name} ({vmx})"
+        if reg["message"]:
+            message += ". " + reg["message"]
         c.execute("UPDATE ovf_jobs SET status='success',detail=?,"
                   "finished_at=? WHERE id=?", (message, now_iso(), job_id))
         finish_task(c, task_id, True, message, out)
@@ -6248,13 +6567,20 @@ def execute_clone_cross_host(c, user, vm, dest_host_id, new_name, ip=""):
              f"Cross-host clone of {vm['name']} from "
              f"{srow['name'] or srow['address']}"))
         c.commit()
+        fresh0 = c.execute("SELECT * FROM vms WHERE host_id=? AND "
+                           "vmx_path=?", (drow["id"], dest_vmx)).fetchone()
+        reg = register_vm_in_workstation(c, user, fresh0,
+                                         client=dst_client, cfg=dcfg,
+                                         ip=ip, is_clone=True) \
+            if fresh0 else {"message": ""}
         message = (f"Cloned {vm['name']} to {new_name} on "
                    f"{drow['name'] or drow['address']}: {len(files)} "
                    f"file(s), {copied} bytes relayed; verification "
                    + ("passed (file count matches, .vmx parses)"
                       if verified else
                       f"WARNING file count differs "
-                      f"({len(dst_files)} vs {len(files)})"))
+                      f"({len(dst_files)} vs {len(files)})")
+                   + (". " + reg["message"] if reg["message"] else ""))
         finish_task(c, task_id, True, message)
         audit(c, user["username"], "vm.clone_cross_host", new_name,
               message, ip)
@@ -8402,6 +8728,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, execute_vm_action(
                 c, user, vm, action, self.client_ip(),
                 override_reason=override_reason))
+        if rest == "/register-inventory" and m == "POST":
+            self.require_perm(c, "vms.operate")
+            vm = self.get_vm(c, vm_id)
+            result = register_vm_in_workstation(
+                c, user, vm, ip=self.client_ip())
+            return self.send_json(200, {
+                "ok": True, **result,
+                "vm": public_vm(c, user, self.get_vm(c, vm_id))})
         if rest == "/clone-cross-host" and m == "POST":
             self.require_perm(c, "vms.provision")
             vm = self.get_vm(c, vm_id)
@@ -9012,7 +9346,10 @@ class Handler(BaseHTTPRequestHandler):
             vm_id = cur.lastrowid
             c.execute("UPDATE tasks SET vm_id=? WHERE id=?", (vm_id, task_id))
             c.commit()
-            message = f"Created blank VM {name}"
+            reg = register_vm_in_workstation(
+                c, user, self.get_vm(c, vm_id), client=client, cfg=cfg,
+                ip=self.client_ip())
+            message = f"Created blank VM {name}. " + reg["message"]
             if vnc_enabled:
                 message += (f" with VNC on loopback port {vnc_port} "
                             "(password generated and stored encrypted)")

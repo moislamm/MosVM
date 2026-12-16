@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.6 — 2026-12-16
+
+- **Cloned/created VMs now register in the Workstation GUI library**:
+  `vmrun clone` does not update `~/.vmware/inventory.vmls` and the
+  GUI never rescans the VM folder, so MosVM clones were invisible in
+  Workstation. Clone/create/restore/OVF-import/cross-host clone now
+  append a `vmlist` entry (correct GUI folder, backup first,
+  validated) — but only while the Workstation GUI is closed, because
+  the GUI rewrites inventory.vmls from memory on exit/change and
+  would drop external edits. While the GUI runs, registration is
+  queued and applied automatically by refresh/scheduler once it is
+  closed; the VM appears next Workstation start. VM summary and
+  Actions menu show library status with a "Register in Workstation"
+  action for existing VMs.
+
 ## 1.3.5 — 2026-12-16
 
 - **Linked clone died with `OperationalError: 18 values for 17

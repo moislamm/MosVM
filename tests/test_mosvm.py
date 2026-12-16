@@ -153,7 +153,7 @@ def test_api_smoke():
 
 def test_folders():
     folder = "/home/you/vmware"
-    check("root VM folder is VMWare not Unfiled",
+    check("root VM folder is vmware not Unfiled",
           app.derive_vm_folder(f"{folder}/Ubuntu/Ubuntu.vmx", folder) == "vmware")
     check("group folder derived",
           app.derive_vm_folder(f"{folder}/Production/Web/Web.vmx", folder)
@@ -2017,6 +2017,128 @@ def test_135_insert_alignment_and_linked_clone():
         app.init_db()
 
 
+def test_136_inventory_registration():
+    """1.3.6: vmrun clone/create does not update inventory.vmls, so
+    cloned VMs were invisible in the Workstation GUI library.
+    Registration appends a vmlist entry only while the GUI is closed
+    (GUI rewrites the file from memory), else queues it."""
+    fixture = (
+        '.encoding = "UTF-8"\n'
+        'vmlist1.config = ""\n'
+        'vmlist1.DisplayName = "Active"\n'
+        'vmlist1.ParentID = "0"\n'
+        'vmlist1.ItemID = "10"\n'
+        'vmlist1.SeqID = "1"\n'
+        'vmlist2.config = "/vm/Ubuntu/Ubuntu.vmx"\n'
+        'vmlist2.DisplayName = "Ubuntu"\n'
+        'vmlist2.ParentID = "10"\n'
+        'vmlist2.ItemID = "11"\n'
+        'vmlist2.SeqID = "2"\n')
+    new, added = app.add_inventory_entry(
+        fixture, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active",
+        is_clone=True)
+    check("136 entry added", added)
+    inv = app.parse_inventory_vmls(new)
+    check("136 clone in Active folder", inv.get("/vm/mosvm1/mosvm1.vmx")
+          == "Active", str(inv))
+    check("136 existing entries preserved",
+          inv.get("/vm/Ubuntu/Ubuntu.vmx") == "Active")
+    again, added2 = app.add_inventory_entry(
+        new, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active")
+    check("136 idempotent", not added2 and again == new)
+    root_new, _ = app.add_inventory_entry(
+        fixture, "/vm/Loose/Loose.vmx", "Loose", folder="VMWare")
+    check("136 unknown folder registers at root",
+          app.parse_inventory_vmls(root_new).get("/vm/Loose/Loose.vmx")
+          == "")
+    empty_new, added3 = app.add_inventory_entry(
+        "", "/vm/A/A.vmx", "A")
+    check("136 empty inventory created", added3
+          and "/vm/A/A.vmx" in app.parse_inventory_vmls(empty_new))
+    check("136 gui detected", app.workstation_gui_running(
+        " 1234 /usr/lib/vmware/bin/vmware\n 99 /usr/lib/vmware/bin/"
+        "vmware-vmx -x /vm/A/A.vmx"))
+    check("136 vmx process is not gui", not app.workstation_gui_running(
+        " 99 /usr/lib/vmware/bin/vmware-vmx -x /vm/A/A.vmx\n"
+        " 100 /usr/sbin/vmware-authd"))
+    # End-to-end register/queue with fake SFTP + ps.
+    old_db = _fresh_db("mosvm-136-")
+    orig_exec = app.ssh_exec
+    files = {"/home/u/.vmware/inventory.vmls": fixture}
+    gui = {"running": True}
+    class _FH:
+        def __init__(self, path, mode):
+            self.path, self.mode, self.buf = path, mode, ""
+        def read(self):
+            return files[self.path].encode()
+        def write(self, data):
+            self.buf += data
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            if "w" in self.mode:
+                files[self.path] = self.buf
+    class _SFTP:
+        def open(self, path, mode="r"):
+            if "r" in mode and path not in files:
+                raise FileNotFoundError(path)
+            return _FH(path, mode)
+        def close(self):
+            pass
+    class _Client:
+        def open_sftp(self):
+            return _SFTP()
+        def close(self):
+            pass
+    def fake_exec(client, cmd, timeout=None):
+        if cmd.startswith("ps "):
+            return 0, (" 5 /usr/lib/vmware/bin/vmware"
+                       if gui["running"] else ""), ""
+        if cmd.startswith("cp -a"):
+            return 0, "", ""
+        return 0, "ok", ""
+    app.ssh_exec = fake_exec
+    try:
+        with app.connect() as c:
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,folder,state) "
+                      "VALUES(1,'/vm/mosvm1/mosvm1.vmx','mosvm1',"
+                      "'Active','stopped')")
+            c.commit()
+            vm = c.execute("SELECT * FROM vms WHERE name='mosvm1'"
+                           ).fetchone()
+            cfg = {"ssh_user": "u", "vm_folder": "/vm", "host_id": 1}
+            user = {"username": "mo"}
+            r = app.register_vm_in_workstation(
+                c, user, vm, client=_Client(), cfg=cfg, is_clone=True)
+            check("136 queued while gui running",
+                  r["status"] == "queued", str(r))
+            check("136 inventory untouched while gui running",
+                  files["/home/u/.vmware/inventory.vmls"] == fixture)
+            row = c.execute("SELECT inventory_pending FROM vms "
+                            "WHERE name='mosvm1'").fetchone()
+            check("136 pending flag set", row[0] == 1)
+            gui["running"] = False
+            done = app.apply_pending_inventory(c, 1, _Client(), cfg)
+            check("136 queue applied when gui closed",
+                  done == ["mosvm1"], str(done))
+            check("136 inventory now contains clone",
+                  "/vm/mosvm1/mosvm1.vmx" in app.parse_inventory_vmls(
+                      files["/home/u/.vmware/inventory.vmls"]))
+            row = c.execute("SELECT inventory_registered,"
+                            "inventory_pending FROM vms "
+                            "WHERE name='mosvm1'").fetchone()
+            check("136 registered flags", tuple(row) == (1, 0), str(row))
+            r2 = app.register_vm_in_workstation(
+                c, user, c.execute("SELECT * FROM vms WHERE "
+                                   "name='mosvm1'").fetchone(),
+                client=_Client(), cfg=cfg)
+            check("136 already registered", r2["status"] == "already")
+    finally:
+        app.ssh_exec = orig_exec
+        app.DB_PATH = old_db
+        app.init_db()
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -2027,7 +2149,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

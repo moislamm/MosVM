@@ -460,6 +460,8 @@ function vmMenuItems(v){const running=String(v.state).toLowerCase()==='running';
   <button data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="snapshots" role="menuitem">Snapshots</button>`;
  if(v.template&&can('vms.provision'))items+=`<button data-act="tpl-deploy-pick" data-id="${esc(v.id)}" role="menuitem">Deploy from template…</button>`;
  if(can('vms.provision'))items+=item('clone','Clone…');
+ if(!v.inventory_registered&&vmCan(v,'operate'))
+  items+=`<button data-act="register-inventory" data-id="${esc(v.id)}" role="menuitem">Register in Workstation${v.inventory_pending?' (pending)':''}</button>`;
  items+=`<button data-act="goto" data-page="backups" role="menuitem">Backups…</button>
   <button data-act="goto" data-page="ovf" role="menuitem">Export OVF / clone to host…</button>
   <button data-act="goto" data-page="maintenance" role="menuitem">Maintenance${v.maintenance?' (ON)':''}…</button>`;
@@ -1013,6 +1015,9 @@ function summaryTab(v){const running=String(v.state).toLowerCase()==='running';
    <dt>Owner</dt><dd>${esc(v.owner||'—')}</dd>
    <dt>Snapshots</dt><dd>${esc(v.snapshot_count??(v.snapshots?.length??0))}</dd>
    <dt>VNC console</dt><dd>${v.vnc_enabled?'Enabled on port '+esc(v.vnc_port||'—'):'Disabled'}</dd>
+   <dt>Workstation library</dt><dd>${v.inventory_registered?'Registered — shown in the Workstation GUI library'
+     :v.inventory_pending?'Registration pending — close the Workstation GUI and MosVM registers it automatically; it appears next Workstation start'
+     :'Not registered — MosVM clones/creates do not auto-appear in the Workstation GUI'}${!v.inventory_registered?` <button class="btn sm" data-act="register-inventory" data-id="${esc(v.id)}">Register in Workstation</button>`:''}</dd>
    <dt>.vmx path</dt><dd class="mono">${esc(v.vmx_path||'—')}</dd>
    ${v.deploy_notes?`<dt>Deploy notes</dt><dd>${esc(v.deploy_notes)}</dd>`:''}
    ${v.notes&&v.notes!==v.deploy_notes?`<dt>Notes</dt><dd>${esc(v.notes)}</dd>`:''}
@@ -2300,6 +2305,13 @@ document.addEventListener('click',async e=>{
   try{localStorage.setItem('mosvm-sort',JSON.stringify(S.sort));}catch(err){}
   preserveScroll(()=>renderCentre());}
  else if(act==='vm-action')await vmAction(el.dataset.id,el.dataset.action,el);
+ else if(act==='register-inventory'){closePortal();
+  await busy(el,async()=>{try{
+   const r=await post('/api/vms/'+encodeURIComponent(el.dataset.id)+'/register-inventory',{});
+   toast(r.message||'Registration updated.');
+   S.detailFor=null;S.detail=null;await refreshOverview(false).catch(()=>{});
+   renderInspector();
+  }catch(err){toast(err.message,'err');}});}
  else if(act==='vm-goto-tab'){closePortal();
   S.selectedId=el.dataset.id;S.tab=el.dataset.tab;
   S.detailFor=null;S.detail=null;S.consoleInfo=null;
