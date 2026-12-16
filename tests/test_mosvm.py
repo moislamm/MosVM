@@ -2,7 +2,7 @@
 """MosVM unit tests — pure helpers + API smoke against a throwaway instance.
 
 Run: python3 tests/test_mosvm.py   (or pytest)
-No real Workstation host, no real credentials: SSH paths are tested for command
+No real Linux host, no real credentials: SSH paths are tested for command
 construction/validation only.
 """
 import json, os, sys, tempfile, threading, time, urllib.request, urllib.error
@@ -424,13 +424,13 @@ def test_migration_from_102():
         """)
         secret = app.encrypt_secret("host-password-xyz")
         raw.execute("INSERT INTO users(username,role,password_hash) "
-                    "VALUES('demo-admin','Super Admin','hash')")
+                    "VALUES('mo','Super Admin','hash')")
         raw.execute(
             "INSERT INTO host_config(id,address,port,ssh_user,auth_method,"
             "password_enc,vm_folder,iso_folder,workstation_version,state,"
             "disk_pct,uptime_s,configured) VALUES(1,'192.168.1.10',22,"
             "'youruser','password',?,'/home/you/VMWare',"
-            "'/home/you/VMWare','17.6','connected',95,"
+            "'/home/you/VMWare','17.0','connected',95,"
             "123456,1)", (secret,))
         for n in range(16):
             raw.execute(
@@ -457,7 +457,7 @@ def test_migration_from_102():
             check("migration VM autostart off",
                   all(v["autostart"] == 0 for v in vms))
             check("migration user preserved",
-                  c.execute("SELECT role FROM users WHERE username='demo-admin'")
+                  c.execute("SELECT role FROM users WHERE username='mo'")
                   .fetchone()[0] == "Super Admin")
             check("migration no schedules/policies by default",
                   c.execute("SELECT COUNT(*) FROM schedules").fetchone()[0] == 0
@@ -2035,16 +2035,16 @@ def test_136_inventory_registration():
         'vmlist2.ItemID = "11"\n'
         'vmlist2.SeqID = "2"\n')
     new, added = app.add_inventory_entry(
-        fixture, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active",
+        fixture, "/vm/demo-clone-1/demo-clone-1.vmx", "demo-clone-1", folder="Active",
         is_clone=True)
     check("136 entry added", added)
     inv = app.parse_inventory_vmls(new)
-    check("136 clone in Active folder", inv.get("/vm/mosvm1/mosvm1.vmx")
+    check("136 clone in Active folder", inv.get("/vm/demo-clone-1/demo-clone-1.vmx")
           == "Active", str(inv))
     check("136 existing entries preserved",
           inv.get("/vm/Ubuntu/Ubuntu.vmx") == "Active")
     again, added2 = app.add_inventory_entry(
-        new, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active")
+        new, "/vm/demo-clone-1/demo-clone-1.vmx", "demo-clone-1", folder="Active")
     check("136 idempotent", not added2 and again == new)
     root_new, _ = app.add_inventory_entry(
         fixture, "/vm/Loose/Loose.vmx", "Loose", folder="VMWare")
@@ -2101,10 +2101,10 @@ def test_136_inventory_registration():
     try:
         with app.connect() as c:
             c.execute("INSERT INTO vms(host_id,vmx_path,name,folder,state) "
-                      "VALUES(1,'/vm/mosvm1/mosvm1.vmx','mosvm1',"
+                      "VALUES(1,'/vm/demo-clone-1/demo-clone-1.vmx','demo-clone-1',"
                       "'Active','stopped')")
             c.commit()
-            vm = c.execute("SELECT * FROM vms WHERE name='mosvm1'"
+            vm = c.execute("SELECT * FROM vms WHERE name='demo-clone-1'"
                            ).fetchone()
             cfg = {"ssh_user": "u", "vm_folder": "/vm", "host_id": 1}
             user = {"username": "mo"}
@@ -2115,22 +2115,22 @@ def test_136_inventory_registration():
             check("136 inventory untouched while gui running",
                   files["/home/u/.vmware/inventory.vmls"] == fixture)
             row = c.execute("SELECT inventory_pending FROM vms "
-                            "WHERE name='mosvm1'").fetchone()
+                            "WHERE name='demo-clone-1'").fetchone()
             check("136 pending flag set", row[0] == 1)
             gui["running"] = False
             done = app.apply_pending_inventory(c, 1, _Client(), cfg)
             check("136 queue applied when gui closed",
-                  done == ["mosvm1"], str(done))
+                  done == ["demo-clone-1"], str(done))
             check("136 inventory now contains clone",
-                  "/vm/mosvm1/mosvm1.vmx" in app.parse_inventory_vmls(
+                  "/vm/demo-clone-1/demo-clone-1.vmx" in app.parse_inventory_vmls(
                       files["/home/u/.vmware/inventory.vmls"]))
             row = c.execute("SELECT inventory_registered,"
                             "inventory_pending FROM vms "
-                            "WHERE name='mosvm1'").fetchone()
+                            "WHERE name='demo-clone-1'").fetchone()
             check("136 registered flags", tuple(row) == (1, 0), str(row))
             r2 = app.register_vm_in_workstation(
                 c, user, c.execute("SELECT * FROM vms WHERE "
-                                   "name='mosvm1'").fetchone(),
+                                   "name='demo-clone-1'").fetchone(),
                 client=_Client(), cfg=cfg)
             check("136 already registered", r2["status"] == "already")
     finally:
@@ -2287,7 +2287,7 @@ def test_140_wall_multi_console():
         check(f"140 ui {needle}", needle in html)
     check("140 single console kept", "consoleConnect" in html
           and "consoleCanvas" in html)
-    check("140 version", app.VERSION >= "1.4.0")
+    check("140 version", tuple(map(int,app.VERSION.split("."))) >= tuple(map(int,"1.4.0".split("."))))
 
 
 
@@ -2320,7 +2320,7 @@ def test_141_console_sidebar_bottom():
                    "#centre{flex:1 1 0", "overflow-y:auto",
                    "bottom-collapsed", "--bottom-h"):
         check(f"141 bottom {needle}", needle in html)
-    check("141 version", app.VERSION >= "1.4.1")
+    check("141 version", tuple(map(int,app.VERSION.split("."))) >= tuple(map(int,"1.4.1".split("."))))
     check("141 icon cache-bust", "/icon.png?v=" in html
           and "/favicon.png?v=" in html)
 
@@ -2338,7 +2338,7 @@ def test_142_tree_sections():
     for key in ("inventory", "folders", "tags", "manage", "hosts"):
         check(f"142 section {key}",
               f"treeSection('{key}'" in html)
-    check("142 version", app.VERSION >= "1.4.2")
+    check("142 version", tuple(map(int,app.VERSION.split("."))) >= tuple(map(int,"1.4.2".split("."))))
     check("142 icon cache-bust", "/icon.png?v=" in html
           and "/favicon.png?v=" in html)
 
@@ -2354,16 +2354,16 @@ def test_143_clone_display_name():
     rsrc = _inspect.getsource(app.refresh_host)
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
-    inv = ('vmlist7.config = "/vm/demo-clone/demo-clone.vmx"\n'
-           'vmlist7.DisplayName = "Clone of Demo Server Clone"\n'
+    inv = ('vmlist7.config = "/vm/demo-clone-2/demo-clone-2.vmx"\n'
+           'vmlist7.DisplayName = "demo-clone"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
-        inv, "/vm/demo-clone/demo-clone.vmx", "demo-clone")
+        inv, "/vm/demo-clone-2/demo-clone-2.vmx", "demo-clone-2")
     check("143 inventory rename", changed
-          and 'DisplayName = "demo-clone"' in new)
+          and 'DisplayName = "demo-clone-2"' in new)
     # set_vm_display_name against a fake SFTP client.
-    store = {"/vm/demo-clone/demo-clone.vmx":
-             'displayName = "Clone of Demo Server Clone"\n'
+    store = {"/vm/demo-clone-2/demo-clone-2.vmx":
+             'displayName = "demo-clone"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
         def __init__(self, path, mode):
@@ -2387,14 +2387,14 @@ def test_143_clone_display_name():
     orig_exec = app.ssh_exec
     app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
     try:
-        backup = app.set_vm_display_name(_Client(), "/vm/demo-clone/demo-clone.vmx",
-                                         "demo-clone")
+        backup = app.set_vm_display_name(_Client(), "/vm/demo-clone-2/demo-clone-2.vmx",
+                                         "demo-clone-2")
     finally:
         app.ssh_exec = orig_exec
     check("143 vmx displayName repaired",
-          app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
-          == "demo-clone" and bool(backup))
-    check("143 version", app.VERSION == "1.4.9")
+          app.parse_vmx(store["/vm/demo-clone-2/demo-clone-2.vmx"]).get("displayname")
+          == "demo-clone-2" and bool(backup))
+    check("143 version", app.VERSION == "1.4.10")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.4.9")
+    check("144 version", app.VERSION == "1.4.10")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.4.9")
+    check("145 version", app.VERSION == "1.4.10")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION=="1.4.9")
+    check("146 version",app.VERSION=="1.4.10")
 
 
 def test_147_filters():
@@ -2542,9 +2542,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.4.9"]:
+                   "Export filtered CSV","v=1.4.10"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION=="1.4.9")
+    check("147 version", app.VERSION=="1.4.10")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2573,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.4.9"]:
+                   "Send test message","Preview template","v=1.4.10"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION=="1.4.9")
+    check("148 version", app.VERSION=="1.4.10")
 
 
 def test_149_popout_console():
@@ -2679,9 +2679,61 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.4.9"):
+                   "Operate permission required", "v=1.4.10"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.4.9")
+    check("149 version", app.VERSION == "1.4.10")
+
+def test_1410_state_key_collision():
+    """1.4.10: scoped list filters must not overwrite VM filters.
+
+    Regression: 1.4.7 added a second `filters:` key to the S state
+    object; JS kept the last one, so S.filters.q was undefined,
+    filteredVms() threw, clicking Virtual Machines left the previous
+    page in the centre, and hard refresh showed 'SSH not configured'
+    while the host was connected.
+    """
+    import re as _re
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    m = _re.search(r"const S=\{", html)
+    check("1410 state object found", bool(m))
+    # Scan top-level keys of the S object literal (brace depth 1),
+    # skipping strings/template literals crudely via quote tracking.
+    i = m.end(); depth = 1; keys = []; buf = ""
+    in_str = None; esc = False
+    while i < len(html) and depth > 0:
+        ch = html[i]
+        if in_str:
+            if esc: esc = False
+            elif ch == "\\": esc = True
+            elif ch == in_str: in_str = None
+        elif ch in "'\"`": in_str = ch
+        elif ch in "{[(": depth += 1
+        elif ch in "}])":
+            depth -= 1
+            if depth == 0: break
+        elif depth == 1:
+            buf += ch
+            if ch == ",":
+                km = _re.match(r"\s*([A-Za-z_][\w]*)\s*:", buf)
+                if km: keys.append(km.group(1))
+                buf = ""
+        i += 1
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    check("1410 no duplicate S keys", not dupes, f"dupes={dupes}")
+    check("1410 vm filters intact",
+          "filters:{q:'',state:'',folder:'',owner:'',health:'',tag:'',"
+          "templateOnly:false}" in html)
+    check("1410 scoped filters separate",
+          "listFilters:{audit:{},tasks:{},alerts:{},reports:{}" in html)
+    check("1410 no scoped S.filters refs",
+          not _re.search(r"S\.filters(\[|\.(audit|tasks|alerts|reports))",
+                         html))
+    check("1410 filteredVms defensive",
+          "String(f.q||'').trim()" in html)
+    check("1410 centre error boundary",
+          "This view failed to render" in html)
+    check("1410 version", app.VERSION == "1.4.10")
 
 
 if __name__ == "__main__":
@@ -2694,7 +2746,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

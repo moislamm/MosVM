@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.10 — VM list / connection display fix
+
+- Fixed a state-key collision introduced with the 1.4.7 list filters:
+  the scoped audit/tasks/alerts filters reused the `filters` key and
+  overwrote the VM-list filters, so rendering the VM list threw
+  (`f.q` undefined). Clicking Virtual Machines left the previous page
+  in the centre pane, and a hard refresh aborted shell startup before
+  the overview loaded, showing "SSH not configured" even though the
+  host connection was healthy. Scoped filters now live in
+  `S.listFilters`; VM filters are untouched.
+- `filteredVms()` tolerates missing filter fields, and the centre
+  pane has a render error boundary: a view fault now shows a plain
+  error instead of leaving a stale/wrong page in the middle.
+
 ## 1.4.9 — Pop-out console window
 
 - "Open console in new window" in the VM Actions menu and Console

@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.9">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.10">
 <style>
 /* MosSuite design tokens — shared across the suite. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -370,7 +370,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.9" alt="MosVM"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -417,7 +417,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',filters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
  networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
@@ -712,7 +712,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.9" alt="MosVM"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -720,7 +720,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.9" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -749,7 +749,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.9" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -855,7 +855,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.9" alt="MosVM">
+  <div class="brand"><img src="/icon.png?v=1.4.10" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -1116,7 +1116,13 @@ function renderCentre(){const el=$('#centre');if(!el)return;
   reports:viewReports,logs:viewLogs,users:viewUsers,
   approvals:viewApprovals,tasks:viewTasks,host:viewHost,telegram:viewTelegram,
   help:viewHelp}[S.page]||viewVms;
- el.innerHTML=maintenanceBanner()+fn();bindCentre();rebindCanvases();
+ try{el.innerHTML=maintenanceBanner()+fn();}
+ catch(err){/* never leave a stale/wrong centre on a render fault */
+  console.error('renderCentre',err);
+  el.innerHTML=`<div class="error"><b>This view failed to render.</b>
+   ${esc(err.message||err)} — try another page, or hard-refresh.
+   Your host connection and VMs are unaffected.</div>`;return;}
+ bindCentre();rebindCanvases();
  if(focusedCanvasId){const c=document.getElementById(focusedCanvasId);
   if(c)c.focus();}}
 function bindCentre(){/* forms use delegated submit; page loaders run here */
@@ -1144,7 +1150,7 @@ function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
 /* ---------- VMs page ---------- */
-function filteredVms(){const f=S.filters,q=f.q.trim().toLowerCase();
+function filteredVms(){const f=S.filters||{},q=String(f.q||'').trim().toLowerCase();
  return vms().filter(v=>{
   if(f.state&&String(v.state||'').toLowerCase()!==f.state)return false;
   if(f.folder&&(v.folder||'Unfiled')!==f.folder)return false;
@@ -1862,7 +1868,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.4.9" alt="MosVM">
+   <img src="/icon.png?v=1.4.10" alt="MosVM">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2173,7 +2179,7 @@ const REPORT_TEMPLATES=[['inventory','VM inventory'],['host_capacity','Host capa
  ['capacity_trend','Capacity trend'],
  ['snapshot_age','Snapshot age'],['user_activity','User activity'],
  ['power_events','Power events'],['chargeback','Ownership, usage & chargeback']];
-function reportFiltersFromForm(form){return {...(S.filters.reports||{})};}
+function reportFiltersFromForm(form){return {...(S.listFilters.reports||{})};}
 function viewReports(){const t=S.reportTemplate;
  const exportQs=f=>`template=${encodeURIComponent(t)}&format=${f}`+(filterQs('reports')?'&'+filterQs('reports'):'');
  const preview=S.reportPreview;
@@ -2244,14 +2250,14 @@ const FILTER_FIELDS={
 const FILTER_LABEL={q:'Search',from:'From',to:'To',vm:'VM name',owner:'Owner',
  user:'User',action:'Action / type',status:'Status',severity:'Severity',
  host_id:'Host',folder:'Folder',tag:'Tag',state:'VM state'};
-function filterQs(scope,extra){const f=S.filters[scope]||{};const qs=new URLSearchParams();
+function filterQs(scope,extra){const f=S.listFilters[scope]||{};const qs=new URLSearchParams();
  for(const k of FILTER_FIELDS[scope]||[])if(f[k])qs.set(k,f[k]);
  if(f.page&&f.page>1)qs.set('page',f.page);
  for(const[k,v]of Object.entries(extra||{}))if(v)qs.set(k,v);
  return qs.toString();}
-function activeFilterCount(scope){const f=S.filters[scope]||{};
+function activeFilterCount(scope){const f=S.listFilters[scope]||{};
  return (FILTER_FIELDS[scope]||[]).filter(k=>f[k]).length;}
-function filterField(scope,k){const f=S.filters[scope]||{};const v=esc(f[k]||'');
+function filterField(scope,k){const f=S.listFilters[scope]||{};const v=esc(f[k]||'');
  const lab=FILTER_LABEL[k]||k;
  if(k==='from'||k==='to')return `<div><label>${lab}</label>
   <input type="datetime-local" name="${k}" value="${v}"></div>`;
@@ -2829,7 +2835,7 @@ function viewPolicies(){
 
 /* ---------- alerts (1.1.0) ---------- */
 async function loadAlerts(){loadFilterViews('alerts');
- if(!S.filters.alerts.status)S.filters.alerts.status=S.alertStatus||'open';
+ if(!S.listFilters.alerts.status)S.listFilters.alerts.status=S.alertStatus||'open';
  try{S.alertsData=await api('/api/alerts?'+filterQs('alerts'));
   S.filterMeta.alerts=S.alertsData;}
  catch(e){S.alertsData={alerts:[],settings:{}};toast(e.message,'err');}
@@ -3110,15 +3116,15 @@ document.addEventListener('click',async e=>{
   else if(act==='tg-rule-del'){try{await api('/api/telegram/rules/'+el.dataset.id,
      {method:'DELETE'});S.telegram=null;loadTelegram();}
     catch(err){toast(err.message,'err');}}
-  else if(act==='filter-clear'){S.filters[el.dataset.scope]={page:1};
+  else if(act==='filter-clear'){S.listFilters[el.dataset.scope]={page:1};
    reloadScope(el.dataset.scope);renderCentre();}
   else if(act==='filter-page'){const sc=el.dataset.scope;
-   S.filters[sc].page=Math.max(1,(S.filters[sc].page||1)+(+el.dataset.dir));
+   S.listFilters[sc].page=Math.max(1,(S.listFilters[sc].page||1)+(+el.dataset.dir));
    reloadScope(sc);}
   else if(act==='filter-save'){const sc=el.dataset.scope;
    const name=prompt('Name for this filter view:');if(!name)return;
    try{await api('/api/filter-views',{method:'POST',
-     body:{scope:sc,name,filters:S.filters[sc]}});
+     body:{scope:sc,name,filters:S.listFilters[sc]}});
     toast('Filter view saved');await loadFilterViews(sc);renderCentre();}
    catch(err){toast(err.message,'err');}}
   else if(act==='browse-path'){const wrap=el.closest('div,form');
@@ -3355,7 +3361,7 @@ document.addEventListener('input',e=>{const el=e.target;
 document.addEventListener('change',e=>{const el=e.target;
  if(el.dataset&&el.dataset.filterView){const sc=el.dataset.filterView;
   const v=(S.filterViews[sc]||[]).find(x=>String(x.id)===el.value);
-  if(v){S.filters[sc]={...v.filters,page:1};reloadScope(sc);renderCentre();}
+  if(v){S.listFilters[sc]={...v.filters,page:1};reloadScope(sc);renderCentre();}
   return;}
  if(el.classList?.contains('vmcheck')){const id=String(el.dataset.id);
   el.checked?S.checked.add(id):S.checked.delete(id);
@@ -3537,7 +3543,7 @@ document.addEventListener('submit',async e=>{const form=e.target;
   catch(err){toast(err.message,'err');}}
  else if(form.classList.contains('filterForm')){e.preventDefault();
   const scope=form.dataset.scope;const d=Object.fromEntries(new FormData(form));
-  S.filters[scope]={...d,page:1};
+  S.listFilters[scope]={...d,page:1};
   if(scope==='reports'){renderCentre();}
   else reloadScope(scope);}
  else if(form.id==='auditForm'){e.preventDefault();
