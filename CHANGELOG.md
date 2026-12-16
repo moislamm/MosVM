@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.2 — 2026-12-16
+
+- **Stale operation locks**: tasks orphaned by an app restart (e.g. a
+  snapshot-create left "running" by the 1.3.1 deploy) no longer block
+  power/clone operations forever. Running tasks are reconciled on
+  startup, expire after a sane per-kind duration, and admins can
+  clear a stuck operation from Tasks → "Clear stale operation"
+  (audited). Guard messages now name the operation kind + action.
+
 ## 1.3.1 — 2026-12-16
 
 - **Start/power-cycle "file is already in use"**: start now retries

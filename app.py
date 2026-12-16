@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -1657,6 +1657,66 @@ def finish_task(c, task_id, ok, message, output=""):
                str(message)[:500], redact_text(output)[:4000], now_iso(), task_id))
     c.commit()
 
+# ------------------------------------------------- 1.3.2 stale task locks
+# Tasks run in-process (request/scheduler threads), so a task still
+# 'running' after a restart, or far beyond its sane duration, is
+# orphaned and must never block the VM forever (11:23 snapshot-create
+# orphaned by the 1.3.1 deploy blocked Mo's power cycle).
+TASK_TIMEOUTS_S = {"power": 1800, "snapshot": 3600, "clone": 14400,
+                   "delete": 1800, "hardware": 3600, "guest": 1800,
+                   "backup": 14400, "restore": 14400, "ovf": 14400,
+                   "provision": 3600, "iso": 14400}
+TASK_TIMEOUT_DEFAULT_S = 3600
+
+def _parse_iso(ts):
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+def task_is_stale(row, now=None):
+    if row["status"] not in ("running", "queued"):
+        return False
+    started = _parse_iso(row["started_at"] or row["created_at"])
+    if started is None:
+        return True
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    limit = TASK_TIMEOUTS_S.get(row["kind"], TASK_TIMEOUT_DEFAULT_S)
+    return (now - started).total_seconds() > limit
+
+def clear_stale_task(c, row, actor="system", ip="", reason=""):
+    msg = (f"Stale operation cleared: {row['kind']} {row['action']} on "
+           f"{row['vm_name'] or '—'} was still marked running since "
+           f"{row['created_at']} with no live process behind it"
+           + (f" ({reason})" if reason else "")
+           + ". Marked failed — safe to retry.")
+    c.execute("UPDATE tasks SET status='failed',progress=0,message=?,"
+              "finished_at=? WHERE id=? AND status IN ('running','queued')",
+              (msg[:500], now_iso(), row["id"]))
+    audit(c, actor, "task.stale_cleared", row["vm_name"] or "",
+          f"task {row['id']} {row['kind']}/{row['action']} since "
+          f"{row['created_at']} marked failed — orphaned", ip)
+    c.commit()
+    return msg
+
+def reconcile_stale_tasks(c, actor="system", ip="", force_all=False,
+                          now=None):
+    """Fail orphaned running tasks. force_all (startup): tasks run
+    in-process, so any 'running' row at boot belongs to a dead
+    process. Otherwise only tasks past their per-kind timeout."""
+    cleared = []
+    rows = c.execute("SELECT * FROM tasks WHERE status IN "
+                     "('running','queued')").fetchall()
+    for row in rows:
+        if force_all or task_is_stale(row, now=now):
+            clear_stale_task(c, row, actor, ip,
+                             "app restarted" if force_all else
+                             "exceeded sane duration")
+            cleared.append(row["id"])
+    return cleared
+
 def create_approval(c, user, kind, vm, action, payload, ip=""):
     existing = c.execute(
         "SELECT id FROM approvals WHERE kind=? AND vm_id=? AND status='pending' "
@@ -2343,15 +2403,23 @@ def start_vm_resilient(c, client, vmrun, vm, user, ip=""):
     return False, "", last
 
 def ensure_no_running_task(c, vm, what="operation"):
+    # Expire orphaned locks first so a dead task never blocks forever.
+    try:
+        reconcile_stale_tasks(c)
+    except Exception:
+        pass
     row = c.execute(
-        "SELECT id,action,requested_by,created_at FROM tasks "
-        "WHERE vm_id=? AND status='running' ORDER BY id DESC LIMIT 1",
+        "SELECT id,kind,action,requested_by,created_at FROM tasks "
+        "WHERE vm_id=? AND status IN ('running','queued') "
+        "ORDER BY id DESC LIMIT 1",
         (vm["id"],)).fetchone()
     if row:
         raise ApiError(409, f"Another {what} is already running on "
-                       f"{vm['name']} ({row['action']} by "
+                       f"{vm['name']} ({row['kind']} {row['action']} by "
                        f"{row['requested_by']} since {row['created_at']}) "
-                       "— wait for it to finish, then retry.")
+                       "— wait for it to finish, then retry. If it is "
+                       "stuck, an admin can clear it in Tasks → "
+                       "Clear stale operation.")
 
 # --------------------------------------------------------- VM power actions
 def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
@@ -6804,7 +6872,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_approval_decide(c, user, int(appr.group(1)),
                                             appr.group(2), body)
 
+        task_clear = re.match(r"^/api/tasks/(\d+)/clear-stale$", path)
+        if task_clear and m == "POST":
+            self.require_perm(c, "host.manage")
+            row = c.execute("SELECT * FROM tasks WHERE id=?",
+                            (int(task_clear.group(1)),)).fetchone()
+            if not row:
+                raise ApiError(404, "Task not found")
+            if row["status"] not in ("running", "queued"):
+                raise ApiError(409, "Task is not running — nothing to clear")
+            msg = clear_stale_task(c, row, user["username"],
+                                   self.client_ip(), "cleared by admin")
+            fresh = c.execute("SELECT * FROM tasks WHERE id=?",
+                              (row["id"],)).fetchone()
+            return self.send_json(200, {"ok": True, "message": msg,
+                                        "task": task_public(fresh)})
         if path == "/api/tasks" and m == "GET":
+            try:
+                reconcile_stale_tasks(c)
+            except Exception:
+                pass
             q = f"%{params.get('q', '')}%"
             if params.get("status"):
                 rows = c.execute(
@@ -9574,6 +9661,11 @@ def ensure_certificate():
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
+    try:
+        with connect() as _c:
+            reconcile_stale_tasks(_c, force_all=True)
+    except Exception:
+        pass
     threading.Thread(target=report_scheduler, daemon=True).start()
     threading.Thread(target=automation_scheduler, daemon=True).start()
     try:

@@ -1660,14 +1660,14 @@ function viewTasks(){const q=S.tasksQ.trim().toLowerCase();
     ${thSort('tasks','created_at','Created')}${thSort('tasks','kind','Kind')}
     ${thSort('tasks','vm_name','VM')}${thSort('tasks','action','Action')}
     ${thSort('tasks','status','Status')}<th>Progress</th>
-    ${thSort('tasks','requested_by','Requested by')}<th>Message</th></tr></thead><tbody>
+    ${thSort('tasks','requested_by','Requested by')}<th>Message</th><th></th></tr></thead><tbody>
     ${sortedRows(rows,'tasks',{created_at:t=>t.created_at||'',
       kind:t=>t.kind||'',vm_name:t=>t.vm_name||'',action:t=>t.action||'',
       status:t=>t.status||'',requested_by:t=>t.requested_by||''}).map(t=>`<tr><td>${esc(t.id)}</td><td>${esc(fmtDate(t.created_at))}</td>
      <td>${esc(t.kind||'—')}</td><td><b>${esc(t.vm_name||'—')}</b></td>
      <td>${esc(t.action||'—')}</td><td>${healthPill(t.status||'—')}</td>
      <td>${t.progress!=null?`<div class="bar" style="width:80px"><i style="width:${Math.min(100,Math.max(0,+t.progress))}%"></i></div> ${esc(t.progress)}%`:'—'}</td>
-     <td>${esc(t.requested_by||'—')}</td><td>${esc(t.message||'—')}</td></tr>`).join('')}
+     <td>${esc(t.requested_by||'—')}</td><td>${esc(t.message||'—')}</td><td>${(t.status==='running'||t.status==='queued')?`<button class="btn sm" data-act="task-clear-stale" data-id="${esc(t.id)}">Clear stale operation</button>`:''}</td></tr>`).join('')}
     </tbody></table></div>`
    :'<div class="empty"><b>No tasks match</b>Tasks appear here when VMs are provisioned, cloned or powered.</div>'}`);}
 
@@ -3704,14 +3704,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <input name="dest_path" required placeholder="/srv/exports/vm.ova"></div>
+      <input name="dest_path" required placeholder="/home/you/exports/vm.ova"></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <input name="source_path" required placeholder="/srv/exports/vm.ova"></div>
+      <input name="source_path" required placeholder="/home/you/exports/vm.ova"></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)
@@ -3990,5 +3990,16 @@ document.addEventListener('submit',async e=>{
 });
 
 boot();
+
+document.addEventListener('click',async e=>{
+ const el=e.target.closest('[data-act="task-clear-stale"]');if(!el)return;
+ const ok=await confirmModal({title:'Clear stale operation?',
+  body:'Marks this stuck task failed so the VM is unblocked. Only do this if no real operation is running on the host.',
+  confirmLabel:'Clear stale operation',danger:true});if(!ok)return;
+ await busy(el,async()=>{try{
+   const r=await post('/api/tasks/'+encodeURIComponent(el.dataset.id)+'/clear-stale',{});
+   toast(r.message||'Stale operation cleared.');S.tasksRows=null;loadTasks();
+   await refreshOverview(false).catch(()=>{});
+  }catch(err){toast(err.message,'err');}});});
 </script>
 </body></html>

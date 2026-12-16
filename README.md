@@ -12,7 +12,7 @@ MosVM fills that gap. It runs in Docker anywhere on your network and drives
 your Workstation host **agentlessly over SSH** using the already-installed
 `vmrun` — **nothing is installed on the Workstation host itself.**
 
-> Current version: **1.3.1**. See [CHANGELOG.md](CHANGELOG.md).
+> Current version: **1.3.2**. See [CHANGELOG.md](CHANGELOG.md).
 
 ![MosVM Enterprise Ops console in dark mode with demo data](docs/screenshots/console-dark.png)
 
@@ -133,7 +133,7 @@ overview of which VMs sit on which network.
 
 ![MosVM networks overview in dark mode](docs/screenshots/networks-dark.png)
 
-**Backups (1.3.1)** — scheduled VM-folder backup jobs to a host/NAS
+**Backups (1.3.2)** — scheduled VM-folder backup jobs to a host/NAS
 target via rsync over SSH (tar fallback, second-host SFTP relay),
 keep-N retention over catalogued sets only, dry-run preview that
 copies nothing, and a restore wizard that lands in a new folder/name
@@ -141,33 +141,33 @@ copies nothing, and a restore wizard that lands in a new folder/name
 
 ![MosVM backups page in dark mode with demo data](docs/screenshots/backups-dark.png)
 
-**Maintenance & change windows (1.3.1)** — global/per-host/per-VM
+**Maintenance & change windows (1.3.2)** — global/per-host/per-VM
 maintenance flags and change windows with block/warn/off power-action
 gating (off by default), reasoned overrides and a UI banner.
 
 ![MosVM maintenance page in dark mode](docs/screenshots/maintenance-dark.png)
 
-**Chargeback (1.3.1)** — ownership/usage report by owner, folder or
+**Chargeback (1.3.2)** — ownership/usage report by owner, folder or
 host with cost rates and powered-on-hour estimates from history
 samples, CSV/PDF export.
 
 ![MosVM chargeback page in dark mode with demo data](docs/screenshots/chargeback-dark.png)
 
-**REST API, tokens & webhooks (1.3.1)** — scoped API tokens
+**REST API, tokens & webhooks (1.3.2)** — scoped API tokens
 (read/operate/admin, shown once, hashed, expiring, revocable,
 rate-limited), an API docs page, and signed outbound webhooks for
 power/snapshot/alert/backup events (disabled by default).
 
 ![MosVM API and webhooks page in dark mode](docs/screenshots/api-dark.png)
 
-**Identity — LDAP SSO & TOTP (1.3.1)** — optional LDAP login with
+**Identity — LDAP SSO & TOTP (1.3.2)** — optional LDAP login with
 group→role mapping, test bind and just-in-time users (local admin
 fallback always; not yet proven against a live directory), plus
 per-user TOTP enrolment with recovery codes.
 
 ![MosVM identity page in dark mode](docs/screenshots/identity-dark.png)
 
-**OVF/OVA & cross-host clone (1.3.1)** — export/import via host
+**OVF/OVA & cross-host clone (1.3.2)** — export/import via host
 `ovftool` when present (honest detection + install guidance when
 missing) and clone-to-another-host through the MosVM SFTP relay
 with dry-run estimate, collision guard and verification.
@@ -243,7 +243,7 @@ credentials.
   vmnet overview; disk add/grow via `vmware-vdiskmanager`.
   Structural edits need the VM stopped, back up the .vmx first, and
   removing a NIC or disk needs approval.
-- **Enterprise (1.3.1)**: backup jobs + restore wizard, maintenance
+- **Enterprise (1.3.2)**: backup jobs + restore wizard, maintenance
   mode + change windows, ownership/chargeback reporting, REST API
   with scoped tokens, signed outbound webhooks, LDAP SSO + TOTP,
   OVF/OVA import/export and clone-to-another-host. Safe defaults:

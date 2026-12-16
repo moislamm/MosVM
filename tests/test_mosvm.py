@@ -153,7 +153,7 @@ def test_api_smoke():
 
 def test_folders():
     folder = "/home/you/vmware"
-    check("root VM folder is vmware not Unfiled",
+    check("root VM folder is VMWare not Unfiled",
           app.derive_vm_folder(f"{folder}/Ubuntu/Ubuntu.vmx", folder) == "vmware")
     check("group folder derived",
           app.derive_vm_folder(f"{folder}/Production/Web/Web.vmx", folder)
@@ -1617,6 +1617,54 @@ def test_api_130():
         server.shutdown()
         app.DB_PATH = old_db
 
+def test_132_stale_tasks():
+    from datetime import datetime, timedelta, timezone
+    app.init_db()
+    c = app.connect()
+    now = datetime.now(timezone.utc)
+    def ins(kind, action, vm_id, age_s, status="running"):
+        ts = (now - timedelta(seconds=age_s)).isoformat()
+        cur = c.execute(
+            "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
+            "message,requested_by,created_at,started_at) "
+            "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
+            (kind, vm_id, "example-vm", action, status, ts, ts))
+        c.commit(); return cur.lastrowid
+    vm = {"id": 999001, "name": "example-vm"}
+    # fresh snapshot task blocks, message names kind+action
+    t1 = ins("snapshot", "create", 999001, 60)
+    try:
+        app.ensure_no_running_task(c, vm, "power/clone operation")
+        check("132 fresh task blocks", False)
+    except app.ApiError as e:
+        check("132 fresh task blocks", e.status == 409
+              and "snapshot create" in e.message
+              and "Clear stale" in e.message, e.message)
+    # aged past snapshot timeout -> guard auto-expires it
+    c.execute("UPDATE tasks SET created_at=?,started_at=? WHERE id=?",
+              ((now - timedelta(seconds=7200)).isoformat(),) * 2 + (t1,))
+    c.commit()
+    app.ensure_no_running_task(c, vm, "power/clone operation")
+    row = c.execute("SELECT status,message FROM tasks WHERE id=?",
+                    (t1,)).fetchone()
+    check("132 stale auto-expired by guard", row["status"] == "failed"
+          and "Stale operation cleared" in row["message"], dict(row))
+    # provision create (vm_id NULL) never blocks a VM power op
+    ins("provision", "create", None, 60)
+    app.ensure_no_running_task(c, vm, "power/clone operation")
+    check("132 provision does not block vm", True)
+    # startup reconcile force-clears all running
+    t2 = ins("clone", "clone", 999001, 60)
+    cleared = app.reconcile_stale_tasks(c, force_all=True)
+    check("132 startup reconcile", t2 in cleared and c.execute(
+        "SELECT status FROM tasks WHERE id=?", (t2,)).fetchone()[0]
+        == "failed")
+    # timeout table sanity
+    check("132 timeouts", app.TASK_TIMEOUTS_S["power"] < app.TASK_TIMEOUTS_S["clone"])
+    c.execute("DELETE FROM tasks WHERE vm_id=999001 OR vm_id IS NULL")
+    c.commit(); c.close()
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -1627,7 +1675,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
