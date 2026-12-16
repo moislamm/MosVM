@@ -137,6 +137,39 @@ persists in the `mosvm_mosvm-data` volume.
 - **Health alerts (1.1.0)**: thresholds (disk 90/95), unreachable,
   refresh failures, missing/unexpectedly-stopped VMs; alerts centre
   with ack/snooze; SMTP + webhook only once configured and enabled.
+- **Syslog streaming out (1.5.0)**: stream audit, task, alert and
+  host/VM events to multiple syslog destinations — UDP, TCP or TLS,
+  RFC 5424 with structured data (source, action, user, VM, host,
+  folder, owner, severity) or CEF, facility and severity mapping
+  (info/warning/critical → syslog 6/4/2), per-destination source and
+  action/VM/owner filters, persistent retry queue with backoff,
+  backpressure cap (oldest dropped and counted), delivery
+  stats/history, format preview and test messages. Admin-only
+  (`settings.manage`), off until a destination is added and enabled;
+  point it at MosLog, rsyslog, syslog-ng, Splunk or Wazuh. Secrets
+  are redacted before formatting and never streamed.
+- **Telegram notifications, per user (1.4.8)**: each user has their
+  own bot token (encrypted, write-only), chat ID, rules and quiet
+  hours. Triggers cover alerts by severity, VM power/down, host
+  events, task success/failure, audit/log regex matches and
+  snapshot/backup/policy events, with VM/folder/host/owner filters,
+  cooldown dedupe, message templates and sent history. Delivery is
+  RBAC-scoped; admins can disable Telegram globally. Off until a
+  user configures and enables it.
+- **MosNIC-style filters & saved views (1.4.7)**: audit, tasks,
+  alerts, reports and run histories filter by date/time range, VM,
+  owner, user, action/type, severity/status, host, folder, tag and
+  free text — server-side with pagination, saved filter views per
+  user, and filtered CSV/PDF exports that honour the filters.
+- **Remote path browser (1.4.6)**: Browse buttons beside VM/ISO
+  folder, ISO attach, backup target and OVF paths open an SFTP
+  folder/file picker (per-context `.iso`/`.vmx`/`.ova` filters,
+  sizes/dates, parent navigation, create folder) instead of typing
+  host paths from memory.
+- **Collapsible inspector (1.4.5)**: the right inspector collapses
+  to a slim rail (centre expands, live console survives, persisted),
+  matching the collapsible left sidebar, its per-section chevrons
+  and the pinned, resizable bottom logs panel.
 - **Collapsible sidebar sections (1.4.4)**: Inventory, Folders, Tags,
   Manage and Hosts each collapse/expand independently via chevron
   headers, persisted per section; the icon rail keeps every
@@ -239,3 +272,4 @@ python3 -m pytest tests/ -q   # or: python3 tests/test_mosvm.py
 #selfhosted #docker #vspherealternative #vcenteralternative #hypervisor
 #virtualmachines #rbac #auditlog #vnc #ssh #python #sqlite #enterprise
 #sysadmin #devops #lab #networklab #proxmoxalternative #webconsole
+#syslog #siem #cef #rfc5424 #telegram #notifications #logstreaming
