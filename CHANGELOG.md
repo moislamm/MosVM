@@ -1,7 +1,20 @@
 # Changelog
 
+## 1.4.0 — 2026-12-16
+- **Screen wall**: dedicated live thumbnail wall for running VMs —
+  VNC framebuffer captured server-side over the SSH tunnel, cached,
+  shared between viewers (per-VM lock, max 3 concurrent captures,
+  30s failure backoff), 5/10/30s refresh, pause when tab hidden,
+  folder/host/state filters, S/M/L tiles, click tile to open console,
+  honest placeholder + enable-VNC shortcut. Operate permission.
+- **Multi-console**: up to 4 independent consoles in 1/2/4-pane
+  layouts with tab strip, per-pane focus indicator, Ctrl+Alt+Del,
+  fullscreen and disconnect. Server enforces max 4 sessions per user
+  (8 total); every connect/disconnect audited. Single console kept.
+- Thumbnail capture is operate-gated; read-only users get cache only.
+
 ## 1.3.11 — 2026-12-16
-- Fix truncated icon asset in deployed image; icon optimised, cache-busted URL, deploy checksum verification.
+- Fix truncated icon asset in deployed image (login/header showed only top strip); icon optimised to 256px, cache-busted URL, deploy script verifies file checksums after transfer.
 
 ## 1.3.10 — 2026-12-16
 
@@ -11,7 +24,6 @@
   now sits in a padded light tile (52px header / 42px narrow / 96px
   login, `object-fit:contain`) so the whole portrait is inside the
   corners with margin to spare.
-
 
 ## 1.3.9 — 2026-12-16
 
@@ -329,7 +341,7 @@ opt-in or read-only until used.
 - Agentless SSH/`vmrun -T ws` engine for VMware Workstation 16.2.5 on Linux
   Mint; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
-  `/home/you/vmware`.
+  `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
   provisioning (clone full/linked, blank + ISO), snapshots, hardware edits
   with `.vmx` backups, per-VM VNC console management (streaming pending
@@ -339,4 +351,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.20: HTTP 8092, HTTPS 8446.

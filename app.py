@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.11"
+VERSION = "1.4.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -79,7 +79,7 @@ HELP = {
     "Autostart & schedules": "Per-VM autostart flag, boot order and delay (VM inspector), a Start autostart VMs action per host, and optional host-boot detection (uptime reset or offline-to-online) that starts autostart VMs — OFF by default per host. Schedules run power on/off/restart/hard-off or snapshot actions per VM, folder or tag on a cron expression or preset; destructive scheduled actions can be set to need approval first. Nothing is scheduled or autostarted until you create and enable it.",
     "Snapshot policies": "Daily/weekly snapshot policies per VM, folder or tag with keep-N retention. MosVM only ever prunes snapshots that the same policy created and recorded in its own database — manual snapshots are never pruned, whatever their name. Use Dry run to preview creates/prunes. No policies exist by default.",
     "Alerts": "Health alerts for host CPU/RAM/disk thresholds (disk warn 90% / crit 95% by default), host unreachable, refresh failures, missing VMs and VMs that stop unexpectedly. Alerts are deduplicated with a cooldown, can be acknowledged or snoozed, and are kept in history. Email (SMTP) and webhook delivery only happen after you configure and enable a channel in Alerts settings — nothing is sent externally by default.",
-    "Thumbnails": "Grid view shows a live screen thumbnail per running VM, captured read-only with vmrun captureScreen over SSH and cached in MosVM's data volume with a TTL (Settings: thumbnail TTL / refresh interval). Capture can fail when the guest has no display yet or Tools is not running — MosVM then shows an honest placeholder with the reason, never a stale image presented as live.",
+    "Screen wall & multi-console": "Screen wall shows live-ish thumbnails of running VMs (VNC framebuffer captured server-side over the SSH tunnel, cached, shared between viewers, with failure backoff; refresh 5/10/30s, paused when the tab is hidden). Click a tile to open it in Multi-console: up to 4 independent consoles in 1/2/4-pane layouts, each with its own keyboard/pointer focus, Ctrl+Alt+Del, fullscreen and disconnect. Both need operate permission; every connect/disconnect is audited. VMs without VNC listening show an honest placeholder with an enable-VNC shortcut — never a fake screen.",
     "Resource history": "Host and per-VM CPU/RAM/disk samples are recorded on every inventory refresh and by a background sampler (configurable interval and retention in Host & SSH settings). Per-VM usage is best-effort from the host's vmware-vmx process stats; gaps are shown honestly. The capacity trend fits disk-free history and estimates 'disk full in ~X days' only when there are enough samples over enough time and free space is actually shrinking.",
     "Templates": "Mark any VM as a template (metadata or Templates page), then Deploy from template: full or linked clone with name, folder, tags, guest-customisation notes (stored and shown on the new VM) and optional start-after-deploy (off by default).",
     "ISO library": "Browse, upload (streamed over SFTP with a size guard and progress), attach/detach as a VM's CD/DVD and delete ISOs in the host ISO folder. Attach/detach edits the .vmx with a backup; on a running VM the change takes effect at next power-on. Deleting an ISO is admin-only (iso.manage), needs confirmation and is audited.",
@@ -1523,8 +1523,8 @@ def init_db():
             "INSERT OR IGNORE INTO host_config(id,address,port,ssh_user,"
             "auth_method,vm_folder,iso_folder,vmrun_path,workstation_version,"
             "configured) VALUES(1,'192.168.1.10',22,'youruser','password',"
-            "'/home/you/vmware',"
-            "'/home/you/vmware','','16.2.5',0)")
+            "'/home/you/VMWare',"
+            "'/home/you/VMWare','','16.2.5',0)")
         migrate_db(c)
         c.commit()
 
@@ -3171,7 +3171,7 @@ def app_settings(c):
         except (TypeError, ValueError):
             return default
     return {"thumb_ttl_s": _i("thumb_ttl_s", 120, 10, 3600),
-            "thumb_refresh_s": _i("thumb_refresh_s", 60, 10, 3600),
+            "thumb_refresh_s": _i("thumb_refresh_s", 10, 5, 3600),
             "history_interval_s": _i("history_interval_s", 300, 30, 86400),
             "history_retention_days": _i("history_retention_days", 30, 1, 365),
             "iso_max_gb": _i("iso_max_gb", 20, 1, 200)}
@@ -3308,9 +3308,24 @@ def sample_all_hosts():
     finally:
         _history_lock.release()
 
-def capture_thumbnail(c, user, vm, force=False):
+_thumb_locks = {}
+_thumb_locks_guard = threading.Lock()
+_thumb_semaphore = threading.BoundedSemaphore(3)
+_thumb_fail_at = {}
+THUMB_FAIL_BACKOFF_S = 30
+
+def _thumb_lock(vm_id):
+    with _thumb_locks_guard:
+        return _thumb_locks.setdefault(int(vm_id), threading.Lock())
+
+def capture_thumbnail(c, user, vm, force=False, allow_capture=True):
     """Capture/cache a VM screen thumbnail. Never raises for capture
-    failure — returns honest placeholder info instead."""
+    failure — returns honest placeholder info instead.
+
+    Shared capture: concurrent viewers of the same VM share one capture
+    (per-VM lock; waiters get the fresh cache), at most 3 captures run
+    at once, and failures back off for THUMB_FAIL_BACKOFF_S instead of
+    hammering SSH/VNC on every wall refresh."""
     settings = app_settings(c)
     cache = thumb_cache_path(vm["id"])
     info = {"vm_id": vm["id"], "state": vm["state"],
@@ -3325,33 +3340,76 @@ def capture_thumbnail(c, user, vm, force=False):
             and thumbnail_fresh(vm["thumb_at"], settings["thumb_ttl_s"])):
         info.update(cached=True, placeholder=False, thumb_error="")
         return info
-    # VNC framebuffer first (read-only, no guest login). Never use
-    # vmrun captureScreen anonymously: it fails with raw VIX
-    # "Anonymous guest operations are not allowed" on most VMs.
-    if vm["vnc_enabled"] and vm["vnc_port"]:
-        try:
-            data = vnc_thumbnail_png(c, vm)
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_bytes(data)
-            stamp = now_ts()
-            c.execute("UPDATE vms SET thumb_at=?,thumb_error='' WHERE id=?",
-                      (stamp, vm["id"]))
-            c.commit()
-            info.update(thumb_at=stamp, thumb_error="", placeholder=False,
-                        bytes=len(data), source="vnc")
+    if not allow_capture:
+        info["placeholder"] = not cache.is_file()
+        info["stale"] = cache.is_file()
+        info["thumb_error"] = info["thumb_error"] or (
+            "Live screen capture needs operate permission")
+        return info
+    lock = _thumb_lock(vm["id"])
+    if not lock.acquire(blocking=False):
+        # Another viewer is capturing this VM right now: serve cache.
+        info["placeholder"] = not cache.is_file()
+        info["stale"] = cache.is_file()
+        info["shared"] = True
+        return info
+    try:
+        # Re-check freshness: the capture we waited behind may be done.
+        row = c.execute("SELECT thumb_at FROM vms WHERE id=?",
+                        (vm["id"],)).fetchone()
+        if (not force and cache.is_file() and row
+                and thumbnail_fresh(row[0], settings["thumb_ttl_s"])):
+            info.update(cached=True, placeholder=False, thumb_error="",
+                        thumb_at=row[0], shared=True)
             return info
-        except Exception:
-            pass  # fall through to honest placeholder below
-    msg = ("No live screen — enable VNC in the Console tab and power "
-           "cycle the VM, then the thumbnail and console will work. "
-           "(Guest-login screen capture is not used.)")
-    c.execute("UPDATE vms SET thumb_error=? WHERE id=?", (msg, vm["id"]))
-    c.commit()
-    info["thumb_error"] = msg
-    info["placeholder"] = not cache.is_file()
-    info["stale"] = cache.is_file()
-    info["console_hint"] = True
-    return info
+        if not force and time.time() - _thumb_fail_at.get(
+                int(vm["id"]), 0) < THUMB_FAIL_BACKOFF_S:
+            info["placeholder"] = not cache.is_file()
+            info["stale"] = cache.is_file()
+            info["backoff"] = True
+            info["console_hint"] = True
+            return info
+        # VNC framebuffer first (read-only, no guest login). Never use
+        # vmrun captureScreen anonymously: it fails with raw VIX
+        # "Anonymous guest operations are not allowed" on most VMs.
+        if vm["vnc_enabled"] and vm["vnc_port"]:
+            if not _thumb_semaphore.acquire(blocking=False):
+                info["placeholder"] = not cache.is_file()
+                info["stale"] = cache.is_file()
+                info["shared"] = True
+                return info
+            try:
+                data = vnc_thumbnail_png(c, vm)
+            except Exception:
+                data = None
+            finally:
+                _thumb_semaphore.release()
+            if data:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_bytes(data)
+                stamp = now_ts()
+                c.execute("UPDATE vms SET thumb_at=?,thumb_error='' "
+                          "WHERE id=?", (stamp, vm["id"]))
+                c.commit()
+                _thumb_fail_at.pop(int(vm["id"]), None)
+                info.update(thumb_at=stamp, thumb_error="",
+                            placeholder=False, bytes=len(data),
+                            source="vnc")
+                return info
+        _thumb_fail_at[int(vm["id"])] = time.time()
+        msg = ("No live screen — enable VNC in the Console tab and power "
+               "cycle the VM, then the thumbnail and console will work. "
+               "(Guest-login screen capture is not used.)")
+        c.execute("UPDATE vms SET thumb_error=? WHERE id=?",
+                  (msg, vm["id"]))
+        c.commit()
+        info["thumb_error"] = msg
+        info["placeholder"] = not cache.is_file()
+        info["stale"] = cache.is_file()
+        info["console_hint"] = True
+        return info
+    finally:
+        lock.release()
 
 def _refresh_device_json(c, vm_id, kv):
     nics = parse_nics(kv)
@@ -3835,6 +3893,33 @@ def issue_console_token(user_id, vm_id):
             del _console_tokens[k]
         _console_tokens[token] = (user_id, vm_id, now + 60)
     return token
+
+CONSOLE_MAX_PER_USER = 4
+CONSOLE_MAX_TOTAL = 8
+_console_sessions = {}
+_console_sessions_lock = threading.Lock()
+
+def console_session_acquire(user_id, vm_id):
+    """Register a live console session; False when a limit is hit.
+    Multi-console allows up to 4 panes per user (8 total)."""
+    with _console_sessions_lock:
+        mine = sum(1 for (u, _v) in _console_sessions.values()
+                   if u == user_id)
+        if mine >= CONSOLE_MAX_PER_USER or \
+                len(_console_sessions) >= CONSOLE_MAX_TOTAL:
+            return None
+        sid = secrets.token_hex(8)
+        _console_sessions[sid] = (user_id, vm_id)
+        return sid
+
+def console_session_release(sid):
+    if sid:
+        with _console_sessions_lock:
+            _console_sessions.pop(sid, None)
+
+def console_session_counts():
+    with _console_sessions_lock:
+        return len(_console_sessions)
 
 def consume_console_token(token, user_id, vm_id):
     with _console_tokens_lock:
@@ -6779,6 +6864,12 @@ class Handler(BaseHTTPRequestHandler):
             password = decrypt_secret(vm["vnc_password_enc"]) \
                 if vm["vnc_password_enc"] else ""
             username = user["username"]
+            user_id = user["id"]
+        session_id = console_session_acquire(user_id, vm_id)
+        if session_id is None:
+            return self.error(429, "Console session limit reached "
+                                   "(max 4 per user) — disconnect a "
+                                   "pane first")
         client = channel = None
         try:
             client, _fp = ssh_connect(cfg)
@@ -6806,6 +6897,7 @@ class Handler(BaseHTTPRequestHandler):
                     c.commit()
             except Exception:
                 pass
+            console_session_release(session_id)
             return self.error(502, msg)
         # Upgrade only after tunnel + RFB auth succeeded. The 101
         # response MUST be HTTP/1.1: BaseHTTPRequestHandler defaults to
@@ -6898,6 +6990,7 @@ class Handler(BaseHTTPRequestHandler):
                       f"{to_vnc} bytes to VNC")
             print(f"MosVM console disconnect {vm_name}: {detail}",
                   flush=True)
+            console_session_release(session_id)
             if not client_closed:
                 try:
                     close_payload = struct.pack(">H", 1011) + \
@@ -7864,11 +7957,11 @@ class Handler(BaseHTTPRequestHandler):
                      "scope": "admin"}],
                 "examples": [
                     "curl -H 'Authorization: Bearer mosvm_…' "
-                    "http://192.168.1.100:8092/api/v1/vms",
+                    "http://192.168.1.20:8092/api/v1/vms",
                     "curl -X POST -H 'Authorization: Bearer mosvm_…' "
                     "-H 'Content-Type: application/json' "
                     "-d '{\"action\":\"start\"}' "
-                    "http://192.168.1.100:8092/api/v1/vms/1/action"]}) or True
+                    "http://192.168.1.20:8092/api/v1/vms/1/action"]}) or True
         # ---- webhooks
         if path == "/api/webhooks" and m == "GET":
             self.require_perm(c, "api.manage")
@@ -8929,6 +9022,9 @@ class Handler(BaseHTTPRequestHandler):
             if vm["state"] not in ("running", "paused"):
                 raise ApiError(409, "VM is not running — start it first; "
                                     "VNC takes effect at power-on")
+            if console_session_counts() >= CONSOLE_MAX_TOTAL:
+                raise ApiError(429, "Too many console sessions open "
+                                    "(max 8) — disconnect one first")
             ok, detail = console_preflight(c, vm)
             if not ok:
                 audit(c, user["username"], "vm.console.connect_failed",
@@ -8946,7 +9042,11 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "/thumbnail" and m == "GET":
             self.require_perm(c, "vms.view")
             vm = self.get_vm(c, vm_id)
-            info = capture_thumbnail(c, user, vm)
+            info = capture_thumbnail(
+                c, user, vm,
+                allow_capture=("vms.operate" in
+                               role_permissions(user["role"]) and
+                               vm_perms(c, user, vm_id)["operate"]))
             cache = thumb_cache_path(vm_id)
             if not info["placeholder"] and cache.is_file():
                 return self.send_bytes(200, cache.read_bytes(), "image/png",
@@ -8962,9 +9062,13 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "/thumbnail/info" and m == "GET":
             self.require_perm(c, "vms.view")
             vm = self.get_vm(c, vm_id)
-            return self.send_json(200, capture_thumbnail(c, user, vm))
+            return self.send_json(200, capture_thumbnail(
+                c, user, vm,
+                allow_capture=("vms.operate" in
+                               role_permissions(user["role"]) and
+                               vm_perms(c, user, vm_id)["operate"])))
         if rest == "/thumbnail/refresh" and m == "POST":
-            self.require_perm(c, "vms.view")
+            self.require_perm(c, "vms.operate")
             vm = self.get_vm(c, vm_id)
             info = capture_thumbnail(c, user, vm, force=True)
             audit(c, user["username"], "vm.thumbnail", vm["name"],
@@ -10151,7 +10255,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.20"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())

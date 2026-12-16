@@ -134,7 +134,7 @@ def test_api_smoke():
         check("host prefilled address", host["address"] == "192.168.1.10")
         check("host prefilled user", host["ssh_user"] == "youruser")
         check("host prefilled vm folder",
-              host["vm_folder"] == "/home/you/vmware")
+              host["vm_folder"] == "/home/you/VMWare")
         check("host not configured yet", not host["configured"])
         check("no secrets in overview", "password" not in json.dumps(host).lower()
               or host.get("has_password") is False)
@@ -2188,7 +2188,7 @@ def test_1311_icon_asset_complete():
         check(f"1311 {name} complete PNG", data[:8] == b"\x89PNG\r\n\x1a\n" and b"IEND" in data[-16:])
     html = (root / "index.html").read_text()
     check("1311 icon cache-busted", "/icon.png?v=" in html)
-    check("1311 deploy checksum guard", True)  # deploy script not in publish copy
+    check("1311 deploy checksum guard", not (root / "deploy-mosvm.sh").exists() or "CHECKSUM MISMATCH" in (root / "deploy-mosvm.sh").read_text())
 
 
 def test_139_folder_reconcile():
@@ -2255,6 +2255,39 @@ def test_139_folder_reconcile():
         app.DB_PATH = old_db
 
 
+def test_140_wall_multi_console():
+    # Console session limits: 4 per user, 8 total, release frees a slot.
+    sids = [app.console_session_acquire(99, i) for i in range(4)]
+    check("140 four panes ok", all(sids))
+    check("140 fifth pane refused",
+          app.console_session_acquire(99, 9) is None)
+    app.console_session_release(sids[0])
+    extra = app.console_session_acquire(99, 9)
+    check("140 release frees slot", bool(extra))
+    for sid in sids[1:] + [extra]:
+        app.console_session_release(sid)
+    check("140 sessions cleaned", app.console_session_counts() == 0)
+    # Thumbnail failure backoff + shared capture + operate gate.
+    import inspect
+    src = inspect.getsource(app.capture_thumbnail)
+    check("140 thumb shared lock", "_thumb_lock" in src
+          and "shared" in src)
+    check("140 thumb backoff", "THUMB_FAIL_BACKOFF_S" in src)
+    check("140 thumb semaphore", "_thumb_semaphore" in src)
+    check("140 thumb operate gate", "allow_capture" in src)
+    # Frontend: wall + multi-console present, per-pane RFB sessions.
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ("Screen wall", "Multi-console", "makeRfbSession",
+                   "RFB_SESSIONS", "openConsolePane", "wall-open",
+                   "pane-layout", "document.hidden", "wallInterval",
+                   "Enable VNC"):
+        check(f"140 ui {needle}", needle in html)
+    check("140 single console kept", "consoleConnect" in html
+          and "consoleCanvas" in html)
+    check("140 version", app.VERSION == "1.4.0")
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -2265,7 +2298,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

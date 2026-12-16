@@ -211,6 +211,21 @@ pre.output{background:#020617;color:#a7f3d0;border:1px solid var(--line);border-
 padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.55;
 white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
 .vmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.wallgrid{display:grid;gap:12px}
+.wallgrid.size-s{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
+.wallgrid.size-m{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.wallgrid.size-l{grid-template-columns:repeat(auto-fill,minmax(420px,1fr))}
+.walltile{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--mosnic-surface-muted);cursor:pointer}
+.walltile:hover{border-color:var(--accent)}
+.wallmeta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.congrid{display:grid;gap:12px}
+.congrid.layout-1{grid-template-columns:minmax(0,1fr)}
+.congrid.layout-2{grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr))}
+.congrid.layout-4{grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr))}
+.conpane{border:2px solid var(--line);border-radius:12px;padding:10px;background:var(--mosnic-surface-muted)}
+.conpane.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.conpane-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.conpane-wrap{background:#000;border-radius:8px;overflow:auto;max-height:70vh}
 .vmtile{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--mosnic-surface-muted);cursor:pointer}
 .vmtile:hover{border-color:var(--accent)}.vmtile.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .thumbwrap{position:relative;border-radius:8px;overflow:hidden;background:#1e293b;aspect-ratio:16/9}
@@ -232,7 +247,7 @@ font-size:11px;padding:4px 8px;line-height:1.4}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -274,7 +289,9 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  editingBackupJob:null,maintenance:null,chargeback:null,chargeGroup:'owner',
  chargeDays:30,apiTokens:null,webhooks:null,apiDocs:null,tokenOnce:null,
  webhookSecret:null,identity:null,totpEnrol:null,recoveryCodes:null,
- ovfJobs:null,ovfTools:null,ovfHost:null,loginTotp:false};
+ ovfJobs:null,ovfTools:null,ovfHost:null,loginTotp:false,
+ wall:{interval:10,size:'m',state:'running',folder:'',host:'all',paused:false,lastTick:0},
+ consoles:{panes:[],layout:2,active:null,seq:0}};
 
 function can(p){const perms=S.user?.permissions||[];
  return perms.includes(p)||perms.includes('*');}
@@ -492,7 +509,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -500,7 +517,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -529,7 +546,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.3.11" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -559,14 +576,24 @@ async function enterApp(){renderShell();
  S.refreshTimer=setInterval(()=>{if(!S.modalOpen&&S.user)
   refreshOverview(false).catch(()=>{});},30000);
  clearInterval(S.thumbTimer);
- S.thumbTimer=setInterval(()=>{if(!S.user||S.page!=='vms'||
-   S.vmViewMode!=='grid'||S.modalOpen||portalOpen())return;
-  S.thumbBust=Date.now();
-  $$('.vmthumb').forEach(img=>{const v=vmById(img.dataset.thumbId);
+ S.thumbTimer=setInterval(()=>{
+  if(!S.user||document.hidden||S.modalOpen||portalOpen())return;
+  const onWall=S.page==='wall';
+  const onGrid=S.page==='vms'&&S.vmViewMode==='grid';
+  if(!onWall&&!onGrid)return;
+  if(onWall&&S.wall.paused)return;
+  const intervalS=onWall?S.wall.interval
+   :Math.max(5,S.overview?.settings?.thumb_refresh_s||10);
+  if(!intervalS)return;
+  const now=Date.now();
+  if(now-(S.wall.lastTick||0)<intervalS*1000)return;
+  S.wall.lastTick=now;
+  S.thumbBust=now;
+  $$('.vmthumb').forEach(img=>{const v=allVms().find(
+    x=>String(x.id)===String(img.dataset.thumbId));
    if(v&&['running','paused'].includes(String(v.state).toLowerCase()))
     img.src=thumbUrl(v);});
- },Math.max(10,S.overview?.settings?.thumb_refresh_s||60)*1000);}
-
+ },1000);}
 async function refreshOverview(force){const d=await api('/api/overview');
  S.overview=d;
  if(S.selectedId&&!vmById(S.selectedId)){S.selectedId=null;S.detail=null;}
@@ -575,15 +602,19 @@ async function refreshOverview(force){const d=await api('/api/overview');
  const active=document.activeElement;
  const typing=active&&['INPUT','TEXTAREA','SELECT'].includes(active.tagName)
   &&active.closest('#centre,#inspector');
- if(force||(!typing&&!portalOpen()))
-  preserveScroll(()=>{renderCentre();renderInspector();});
+ if(force||(!typing&&!portalOpen())){
+  if(!force&&['wall','consoles'].includes(S.page)){
+   /* keep live canvases/tiles; badges+strip+tree already updated */
+  }else preserveScroll(()=>{renderCentre();renderInspector();});
+ }
  renderBottom();}
 async function loadViews(){try{S.views=asList(await api('/api/views'),'views');
  if(S.page==='vms')renderCentre();}catch(e){S.views=[];}}
 
 
 /* ---------- shell ---------- */
-const PAGES=[['vms','Virtual Machines'],['hosts','Hosts'],['provision','Provision'],
+const PAGES=[['vms','Virtual Machines'],['wall','Screen wall'],
+ ['consoles','Multi-console'],['hosts','Hosts'],['provision','Provision'],
  ['templates','Templates'],['isos','ISO library'],['networks','Networks'],
  ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
  ['policies','Snapshot policies'],['alerts','Alerts'],
@@ -597,6 +628,7 @@ function pageVisible(p){if(p==='users')return can('users.manage');
  if(p==='logs')return can('audit.view');
  if(p==='provision')return can('vms.provision');
  if(p==='approvals')return can('approvals.approve')||can('vms.operate')||can('vms.delete');
+ if(p==='wall'||p==='consoles')return can('vms.operate');
  if(p==='alerts')return can('alerts.view');
  if(p==='api')return can('api.manage')||can('vms.view');
  return true;}
@@ -604,7 +636,7 @@ function renderShell(){const u=S.user||{};
  $('#app').innerHTML=`
  <div class="appheader" id="appHeader">
  <header class="topbar">
-  <div class="brand"><img src="/icon.png?v=1.3.11" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.4.0" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -746,10 +778,10 @@ function hostForm(prefix){const h={...host(),...(S.hostDraft[prefix]||{})};
     placeholder="Leave blank if none / to keep saved" ${ro?'disabled':''}>`}
   <div class="formgrid">
    <div><label>VM folder</label>
-    <input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/vmware')}" ${ro?'disabled':''}></div>
+    <input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/VMWare')}" ${ro?'disabled':''}></div>
    <div><label>ISO folder</label>
-    <input name="iso_folder" value="${esc(h.iso_folder||'/home/you/vmware')}"
-     placeholder="/home/you/vmware" ${ro?'disabled':''}></div>
+    <input name="iso_folder" value="${esc(h.iso_folder||'/home/you/VMWare')}"
+     placeholder="/home/you/VMWare" ${ro?'disabled':''}></div>
    <div><label>vmrun path</label>
     <input name="vmrun_path" value="${esc(h.vmrun_path||'')}" placeholder="Auto-detect" ${ro?'disabled':''}></div>
    <div><label>Saved host key fingerprint</label>
@@ -790,7 +822,7 @@ function readHostForm(prefix){const form=$(`.hostForm[data-prefix="${prefix}"]`)
 function renderCentre(){const el=$('#centre');if(!el)return;
  const layout=$('#layout');
  if(layout)layout.classList.toggle('noinsp',S.page!=='vms');
- const fn={vms:viewVms,hosts:viewHosts,provision:viewProvision,
+ const fn={vms:viewVms,wall:viewWall,consoles:viewConsoles,hosts:viewHosts,provision:viewProvision,
   templates:viewTemplates,isos:viewIsos,networks:viewNetworks,
   snapshots:viewSnapshots,schedules:viewSchedules,policies:viewPolicies,
   alerts:viewAlerts,backups:viewBackups,maintenance:viewMaintenance,
@@ -1100,7 +1132,184 @@ function monitorTab(v){const h=host();
   <div class="notice">Per-VM CPU/memory usage is best-effort from the host
    vmware-vmx process; guest IP needs VMware Tools. Where MosVM cannot prove
    a number it shows a gap rather than guessing.</div>`;}
-let CONSOLE={ws:null,vmId:null,buf:new Uint8Array(0),stage:'init',w:0,h:0,buttons:0};
+/* ---------- console sessions (single + multi-console panes) ---------- */
+const RFB_SESSIONS={};
+function rfbU16(n){return [(n>>8)&255,n&255];}
+function rfbU32(n){return [(n>>>24)&255,(n>>16)&255,(n>>8)&255,n&255];}
+function makeRfbSession(key,vmId,canvasId,statusId){
+ const sess={key,vmId,canvasId,statusId,ws:null,buf:new Uint8Array(0),
+  stage:'init',w:0,h:0,buttons:0,gotReady:false,gotInit:false,bytes:0,
+  startedAt:0,
+  status(msg){const el=document.getElementById(this.statusId);
+   if(el)el.textContent=msg;},
+  canvas(){return document.getElementById(this.canvasId);},
+  send(bytes){if(this.ws&&this.ws.readyState===1)
+   this.ws.send(new Uint8Array(bytes));},
+  updateRequest(inc){this.send([3,inc?1:0,0,0,0,0,
+   ...rfbU16(this.w),...rfbU16(this.h)]);},
+  keySend(keysym,down){this.send([4,down?1:0,0,0,...rfbU32(keysym)]);},
+  pointer(x,y,buttons){this.send([5,buttons,...rfbU16(x),...rfbU16(y)]);},
+  cad(){[0xffe3,0xffe9,0xffff].forEach(k=>this.keySend(k,true));
+   [0xffff,0xffe9,0xffe3].forEach(k=>this.keySend(k,false));},
+  disconnect(silent){if(this.ws){try{this.ws.close();}catch(e){}
+    this.ws=null;}
+   if(!silent)this.status('Disconnected.');},
+  process(){
+   const buf=this.buf;let off=0;
+   const need=n=>buf.length-off>=n;
+   try{
+    while(true){
+     if(this.stage==='init'){
+      if(!need(24))break;
+      const w=(buf[0]<<8)|buf[1],h=(buf[2]<<8)|buf[3];
+      const nameLen=((buf[20]<<24)|(buf[21]<<16)|(buf[22]<<8)|buf[23])>>>0;
+      if(!need(24+nameLen))break;
+      off=24+nameLen;this.w=w;this.h=h;this.stage='msgs';
+      this.gotInit=true;
+      const canvas=this.canvas();
+      if(canvas){canvas.width=w;canvas.height=h;}
+      this.status('Connected ('+w+'×'+h+') — click the screen for keyboard/mouse.');
+      this.send([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]);
+      this.send([2,0,0,3,...rfbU32(0),...rfbU32(1),...rfbU32(-223>>>0)]);
+      this.updateRequest(false);
+      continue;
+     }
+     if(!need(1))break;
+     const type=buf[off];
+     if(type===0){
+      if(!need(4))break;
+      const rects=(buf[off+2]<<8)|buf[off+3];
+      let p=off+4,ok=true;
+      const canvas=this.canvas();
+      const ctx=canvas?canvas.getContext('2d'):null;
+      for(let i=0;i<rects;i++){
+       if(buf.length-p<12){ok=false;break;}
+       const x=(buf[p]<<8)|buf[p+1],y=(buf[p+2]<<8)|buf[p+3];
+       const w=(buf[p+4]<<8)|buf[p+5],h=(buf[p+6]<<8)|buf[p+7];
+       const enc=((buf[p+8]<<24)|(buf[p+9]<<16)|(buf[p+10]<<8)|buf[p+11])>>>0;
+       const encSigned=enc>0x7fffffff?enc-0x100000000:enc;
+       p+=12;
+       if(encSigned===0){
+        const bytes=w*h*4;
+        if(buf.length-p<bytes){ok=false;break;}
+        if(ctx&&w&&h){const img=ctx.createImageData(w,h);
+         for(let px=0;px<w*h;px++){const s=p+px*4,d=px*4;
+          img.data[d]=buf[s+2];img.data[d+1]=buf[s+1];
+          img.data[d+2]=buf[s];img.data[d+3]=255;}
+         ctx.putImageData(img,x,y);}
+        p+=bytes;
+       }else if(encSigned===1){
+        if(buf.length-p<4){ok=false;break;}
+        const sx=(buf[p]<<8)|buf[p+1],sy=(buf[p+2]<<8)|buf[p+3];p+=4;
+        if(ctx&&canvas)ctx.drawImage(canvas,sx,sy,w,h,x,y,w,h);
+       }else if(encSigned===-223){
+        this.w=w;this.h=h;
+        if(canvas){canvas.width=w;canvas.height=h;}
+        this.updateRequest(false);
+       }else{throw new Error('Unsupported RFB encoding '+encSigned);}
+      }
+      if(!ok)break;
+      off=p;this.updateRequest(true);continue;
+     }
+     if(type===1){if(!need(6))break;const n=(buf[off+4]<<8)|buf[off+5];
+      if(!need(6+n*6))break;off+=6+n*6;continue;}
+     if(type===2){off+=1;continue;}
+     if(type===3){if(!need(8))break;
+      const n=((buf[off+4]<<24)|(buf[off+5]<<16)|(buf[off+6]<<8)|buf[off+7])>>>0;
+      if(!need(8+n))break;off+=8+n;continue;}
+     throw new Error('Unknown RFB message type '+type);
+    }
+   }catch(err){this.status('Console error: '+err.message);}
+   this.buf=buf.slice(off);
+  },
+  bindCanvas(){
+   const canvas=this.canvas();
+   if(!canvas||canvas.dataset.bound===this.key)return;
+   canvas.dataset.bound=this.key;
+   const pos=e=>{const r=canvas.getBoundingClientRect();
+    return [Math.max(0,Math.min(this.w-1,Math.round((e.clientX-r.left)*this.w/r.width))),
+            Math.max(0,Math.min(this.h-1,Math.round((e.clientY-r.top)*this.h/r.height)))];};
+   canvas.addEventListener('mousemove',e=>{const[x,y]=pos(e);
+    this.pointer(x,y,this.buttons);});
+   canvas.addEventListener('mousedown',e=>{canvas.focus();
+    if(this.key!=='single')setActivePane(this.key);
+    this.buttons|=[1,2,4][e.button]||1;const[x,y]=pos(e);
+    this.pointer(x,y,this.buttons);e.preventDefault();});
+   canvas.addEventListener('mouseup',e=>{
+    this.buttons&=~([1,2,4][e.button]||1);const[x,y]=pos(e);
+    this.pointer(x,y,this.buttons);e.preventDefault();});
+   canvas.addEventListener('contextmenu',e=>e.preventDefault());
+   canvas.addEventListener('wheel',e=>{const[x,y]=pos(e);
+    const bit=e.deltaY<0?8:16;this.pointer(x,y,this.buttons|bit);
+    this.pointer(x,y,this.buttons);e.preventDefault();},{passive:false});
+   const keys={Enter:0xff0d,Backspace:0xff08,Tab:0xff09,Escape:0xff1b,
+    Delete:0xffff,Insert:0xff63,Home:0xff50,End:0xff57,PageUp:0xff55,
+    PageDown:0xff56,ArrowLeft:0xff51,ArrowUp:0xff52,ArrowRight:0xff53,
+    ArrowDown:0xff54,Shift:0xffe1,Control:0xffe3,Alt:0xffe9,Meta:0xffeb,
+    CapsLock:0xffe5};
+   const keysym=e=>{if(keys[e.key])return keys[e.key];
+    if(/^F\d+$/.test(e.key))return 0xffbd+parseInt(e.key.slice(1),10);
+    if(e.key.length===1)return e.key.charCodeAt(0);return 0;};
+   canvas.addEventListener('keydown',e=>{const k=keysym(e);
+    if(k){this.keySend(k,true);e.preventDefault();}});
+   canvas.addEventListener('keyup',e=>{const k=keysym(e);
+    if(k){this.keySend(k,false);e.preventDefault();}});
+   canvas.addEventListener('focus',()=>{
+    if(this.key!=='single')setActivePane(this.key);});
+  },
+  async connect(){
+   this.disconnect(true);
+   this.status('Connecting…');
+   let tok;
+   try{tok=await post('/api/vms/'+encodeURIComponent(this.vmId)+
+    '/console/token',{});}
+   catch(err){this.status('Cannot connect: '+err.message);return;}
+   const proto=location.protocol==='https:'?'wss:':'ws:';
+   const ws=new WebSocket(proto+'//'+location.host+tok.ws_path+
+    '?token='+encodeURIComponent(tok.token));
+   ws.binaryType='arraybuffer';
+   this.ws=ws;this.buf=new Uint8Array(0);this.stage='init';
+   this.w=0;this.h=0;this.buttons=0;this.gotReady=false;
+   this.gotInit=false;this.bytes=0;this.startedAt=Date.now();
+   ws.onmessage=ev=>{
+    if(typeof ev.data==='string'){
+     try{const m=JSON.parse(ev.data);
+      if(m.type==='ready'){this.gotReady=true;
+       this.status('Tunnel open ('+m.banner+'), starting display…');
+       this.send([1]);}
+     }catch(e){}
+     return;
+    }
+    this.bytes+=ev.data.byteLength||0;
+    const chunk=new Uint8Array(ev.data);
+    const merged=new Uint8Array(this.buf.length+chunk.length);
+    merged.set(this.buf);merged.set(chunk,this.buf.length);
+    this.buf=merged;this.process();
+   };
+   ws.onclose=ev=>{if(this.ws===ws){this.ws=null;
+    const secs=((Date.now()-this.startedAt)/1000).toFixed(1);
+    const why=(ev&&ev.reason)?ev.reason:
+     ('close code '+((ev&&ev.code)||'unknown'));
+    if(this.gotInit)this.status('Console disconnected after '+secs+'s ('+
+     why+', '+this.bytes+' bytes received). VNC was listening and the '+
+     'display had started — click Connect to reconnect; no power cycle needed.');
+    else if(this.gotReady)this.status('Console dropped before the display '+
+     'started ('+why+', '+secs+'s, '+this.bytes+' bytes). VNC tunnel opened '+
+     'but no framebuffer arrived — click Connect to retry.');
+    else this.status('Console connection failed before the tunnel opened ('+
+     why+'). If VNC was just enabled, power cycle the VM (full power '+
+     'off/on) and reconnect.');}};
+   ws.onerror=()=>{if(!this.gotReady)
+    this.status('Console connection error — waiting for close reason…');};
+   this.bindCanvas();
+  }};
+ RFB_SESSIONS[key]=sess;
+ return sess;
+}
+function singleConsole(){return RFB_SESSIONS.single||
+ makeRfbSession('single',S.selectedId,'consoleCanvas','consoleStatus');}
+let CONSOLE={get ws(){return RFB_SESSIONS.single?.ws||null;},
+ get vmId(){return RFB_SESSIONS.single?.vmId||null;}};
 function consoleStatus(msg){const el=document.getElementById('consoleStatus');
  if(el)el.textContent=msg;}
 function consoleTab(v){const info=S.consoleInfo;
@@ -1124,6 +1333,8 @@ function consoleTab(v){const info=S.consoleInfo;
   <div class="actions">
    <button class="btn primary sm" data-act="console-connect" data-id="${esc(v.id)}"
     ${enabled&&running&&vmCan(v,'operate')?'':'disabled'}>Connect console</button>
+   <button class="btn sm" data-act="multi-add" data-id="${esc(v.id)}"
+    ${enabled&&running&&vmCan(v,'operate')?'':'disabled'}>Open in multi-console</button>
    <button class="btn sm" data-act="console-disconnect">Disconnect</button>
    <button class="btn sm" data-act="console-cad">Ctrl+Alt+Del</button>
    <button class="btn sm" data-act="console-fullscreen">Fullscreen</button>
@@ -1142,167 +1353,147 @@ function consoleTab(v){const info=S.consoleInfo;
     placeholder="Leave blank to keep / none">
    <div class="actions"><button class="btn primary sm" type="submit">Save console settings</button></div>
   </form>`:'<p class="small muted">Console settings need operate permission.</p>'}`;}
-function rfbSend(bytes){if(CONSOLE.ws&&CONSOLE.ws.readyState===1)
- CONSOLE.ws.send(new Uint8Array(bytes));}
-function rfbU16(n){return [(n>>8)&255,n&255];}
-function rfbU32(n){return [(n>>>24)&255,(n>>16)&255,(n>>8)&255,n&255];}
-function rfbUpdateRequest(incremental){rfbSend([3,incremental?1:0,0,0,0,0,
- ...rfbU16(CONSOLE.w),...rfbU16(CONSOLE.h)]);}
-function rfbKey(keysym,down){rfbSend([4,down?1:0,0,0,...rfbU32(keysym)]);}
-function rfbPointer(x,y,buttons){rfbSend([5,buttons,...rfbU16(x),...rfbU16(y)]);}
-function rfbProcess(){
- const buf=CONSOLE.buf;let off=0;
- const need=n=>buf.length-off>=n;
- const u8=()=>buf[off++];const u16=()=>{const v=(buf[off]<<8)|buf[off+1];off+=2;return v;};
- const u32=()=>{const v=((buf[off]<<24)|(buf[off+1]<<16)|(buf[off+2]<<8)|buf[off+3])>>>0;off+=4;return v;};
- const i32=()=>{const v=u32();return v>0x7fffffff?v-0x100000000:v;};
- try{
-  while(true){
-   if(CONSOLE.stage==='init'){
-    if(!need(24))break;
-    const w=(buf[0]<<8)|buf[1],h=(buf[2]<<8)|buf[3];
-    const nameLen=((buf[20]<<24)|(buf[21]<<16)|(buf[22]<<8)|buf[23])>>>0;
-    if(!need(24+nameLen))break;
-    off=24+nameLen;CONSOLE.w=w;CONSOLE.h=h;CONSOLE.stage='msgs';
-    CONSOLE.gotInit=true;
-    const canvas=document.getElementById('consoleCanvas');
-    if(canvas){canvas.width=w;canvas.height=h;}
-    consoleStatus('Connected ('+w+'×'+h+') — click the screen for keyboard/mouse.');
-    rfbSend([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]);
-    rfbSend([2,0,0,3,...rfbU32(0),...rfbU32(1),...rfbU32(-223>>>0)]);
-    rfbUpdateRequest(false);
-    continue;
-   }
-   if(!need(1))break;
-   const type=buf[off];
-   if(type===0){
-    if(!need(4))break;
-    const rects=(buf[off+2]<<8)|buf[off+3];
-    let p=off+4,ok=true;
-    const canvas=document.getElementById('consoleCanvas');
-    const ctx=canvas?canvas.getContext('2d'):null;
-    for(let i=0;i<rects;i++){
-     if(buf.length-p<12){ok=false;break;}
-     const x=(buf[p]<<8)|buf[p+1],y=(buf[p+2]<<8)|buf[p+3];
-     const w=(buf[p+4]<<8)|buf[p+5],h=(buf[p+6]<<8)|buf[p+7];
-     const enc=((buf[p+8]<<24)|(buf[p+9]<<16)|(buf[p+10]<<8)|buf[p+11])>>>0;
-     const encSigned=enc>0x7fffffff?enc-0x100000000:enc;
-     p+=12;
-     if(encSigned===0){
-      const bytes=w*h*4;
-      if(buf.length-p<bytes){ok=false;break;}
-      if(ctx&&w&&h){const img=ctx.createImageData(w,h);
-       for(let px=0;px<w*h;px++){const s=p+px*4,d=px*4;
-        img.data[d]=buf[s+2];img.data[d+1]=buf[s+1];
-        img.data[d+2]=buf[s];img.data[d+3]=255;}
-       ctx.putImageData(img,x,y);}
-      p+=bytes;
-     }else if(encSigned===1){
-      if(buf.length-p<4){ok=false;break;}
-      const sx=(buf[p]<<8)|buf[p+1],sy=(buf[p+2]<<8)|buf[p+3];p+=4;
-      if(ctx&&canvas)ctx.drawImage(canvas,sx,sy,w,h,x,y,w,h);
-     }else if(encSigned===-223){
-      CONSOLE.w=w;CONSOLE.h=h;
-      if(canvas){canvas.width=w;canvas.height=h;}
-      rfbUpdateRequest(false);
-     }else{throw new Error('Unsupported RFB encoding '+encSigned);}
-    }
-    if(!ok)break;
-    off=p;rfbUpdateRequest(true);continue;
-   }
-   if(type===1){if(!need(6))break;const n=(buf[off+4]<<8)|buf[off+5];
-    if(!need(6+n*6))break;off+=6+n*6;continue;}
-   if(type===2){off+=1;continue;}
-   if(type===3){if(!need(8))break;
-    const n=((buf[off+4]<<24)|(buf[off+5]<<16)|(buf[off+6]<<8)|buf[off+7])>>>0;
-    if(!need(8+n))break;off+=8+n;continue;}
-   throw new Error('Unknown RFB message type '+type);
-  }
- }catch(err){consoleStatus('Console error: '+err.message);}
- CONSOLE.buf=buf.slice(off);
-}
-function consoleDisconnect(silent){
- if(CONSOLE.ws){try{CONSOLE.ws.close();}catch(e){}CONSOLE.ws=null;}
- if(!silent)consoleStatus('Disconnected.');
-}
+function consoleDisconnect(silent){singleConsole().disconnect(silent);}
 async function consoleConnect(id){
- consoleDisconnect(true);
- consoleStatus('Connecting…');
- let tok;
- try{tok=await post('/api/vms/'+encodeURIComponent(id)+'/console/token',{});}
- catch(err){consoleStatus('Cannot connect: '+err.message);return;}
- const proto=location.protocol==='https:'?'wss:':'ws:';
- const ws=new WebSocket(proto+'//'+location.host+tok.ws_path+
-  '?token='+encodeURIComponent(tok.token));
- ws.binaryType='arraybuffer';
- CONSOLE={ws:ws,vmId:id,buf:new Uint8Array(0),stage:'init',w:0,h:0,buttons:0,
-  gotReady:false,gotInit:false,bytes:0,startedAt:Date.now()};
- ws.onmessage=ev=>{
-  if(typeof ev.data==='string'){
-   try{const m=JSON.parse(ev.data);
-    if(m.type==='ready'){CONSOLE.gotReady=true;
-     consoleStatus('Tunnel open ('+m.banner+'), starting display…');
-     rfbSend([1]);}
-   }catch(e){}
-   return;
-  }
-  CONSOLE.bytes+=ev.data.byteLength||0;
-  const chunk=new Uint8Array(ev.data);
-  const merged=new Uint8Array(CONSOLE.buf.length+chunk.length);
-  merged.set(CONSOLE.buf);merged.set(chunk,CONSOLE.buf.length);
-  CONSOLE.buf=merged;rfbProcess();
- };
- ws.onclose=ev=>{if(CONSOLE.ws===ws){const c=CONSOLE;CONSOLE.ws=null;
-  const secs=((Date.now()-c.startedAt)/1000).toFixed(1);
-  const why=(ev&&ev.reason)?ev.reason:
-   ('close code '+((ev&&ev.code)||'unknown'));
-  if(c.gotInit)consoleStatus('Console disconnected after '+secs+'s ('+
-   why+', '+c.bytes+' bytes received). VNC was listening and the '+
-   'display had started — click Connect console to reconnect; no '+
-   'power cycle needed.');
-  else if(c.gotReady)consoleStatus('Console dropped before the display '+
-   'started ('+why+', '+secs+'s, '+c.bytes+' bytes). VNC tunnel opened '+
-   'but no framebuffer arrived — click Connect console to retry.');
-  else consoleStatus('Console connection failed before the tunnel opened ('+
-   why+'). If VNC was just enabled, power cycle the VM (full power '+
-   'off/on) and reconnect.');}};
- ws.onerror=()=>{if(!CONSOLE.gotReady)
-  consoleStatus('Console connection error — waiting for close reason…');};
- const canvas=document.getElementById('consoleCanvas');
- if(canvas&&!canvas.dataset.bound){canvas.dataset.bound='1';
-  const pos=e=>{const r=canvas.getBoundingClientRect();
-   return [Math.max(0,Math.min(CONSOLE.w-1,Math.round((e.clientX-r.left)*CONSOLE.w/r.width))),
-           Math.max(0,Math.min(CONSOLE.h-1,Math.round((e.clientY-r.top)*CONSOLE.h/r.height)))];};
-  canvas.addEventListener('mousemove',e=>{const[x,y]=pos(e);
-   rfbPointer(x,y,CONSOLE.buttons);});
-  canvas.addEventListener('mousedown',e=>{canvas.focus();
-   CONSOLE.buttons|=[1,2,4][e.button]||1;const[x,y]=pos(e);
-   rfbPointer(x,y,CONSOLE.buttons);e.preventDefault();});
-  canvas.addEventListener('mouseup',e=>{
-   CONSOLE.buttons&=~([1,2,4][e.button]||1);const[x,y]=pos(e);
-   rfbPointer(x,y,CONSOLE.buttons);e.preventDefault();});
-  canvas.addEventListener('contextmenu',e=>e.preventDefault());
-  canvas.addEventListener('wheel',e=>{const[x,y]=pos(e);
-   const bit=e.deltaY<0?8:16;rfbPointer(x,y,CONSOLE.buttons|bit);
-   rfbPointer(x,y,CONSOLE.buttons);e.preventDefault();},{passive:false});
-  const keys={Enter:0xff0d,Backspace:0xff08,Tab:0xff09,Escape:0xff1b,
-   Delete:0xffff,Insert:0xff63,Home:0xff50,End:0xff57,PageUp:0xff55,
-   PageDown:0xff56,ArrowLeft:0xff51,ArrowUp:0xff52,ArrowRight:0xff53,
-   ArrowDown:0xff54,Shift:0xffe1,Control:0xffe3,Alt:0xffe9,Meta:0xffeb,
-   CapsLock:0xffe5};
-  const keysym=e=>{if(keys[e.key])return keys[e.key];
-   if(/^F\d+$/.test(e.key))return 0xffbd+parseInt(e.key.slice(1),10);
-   if(e.key.length===1)return e.key.charCodeAt(0);return 0;};
-  canvas.addEventListener('keydown',e=>{const k=keysym(e);
-   if(k){rfbKey(k,true);e.preventDefault();}});
-  canvas.addEventListener('keyup',e=>{const k=keysym(e);
-   if(k){rfbKey(k,false);e.preventDefault();}});
- }
-}
+ const sess=makeRfbSession('single',id,'consoleCanvas','consoleStatus');
+ await sess.connect();}
 async function loadConsole(id){try{S.consoleInfo=await api(
   '/api/vms/'+encodeURIComponent(id)+'/console');}
  catch(e){S.consoleInfo={error:e.message};}
  if(S.tab==='console'&&String(S.selectedId)===String(id))renderInspector();}
+
+/* ---------- 1.4.0 screen wall + multi-console ---------- */
+function wallVms(){const w=S.wall;
+ return allVms().filter(v=>{
+  if(w.state&&String(v.state||'').toLowerCase()!==w.state)return false;
+  if(w.folder&&(v.folder||'Unfiled')!==w.folder)return false;
+  if(w.host!=='all'&&String(v.host_id||1)!==String(w.host))return false;
+  return true;});}
+function viewWall(){
+ if(!can('vms.operate'))return card('wall','Screen wall','',
+  '<div class="empty"><b>Operate permission required</b>Live screens '+
+  'need the vms.operate permission.</div>');
+ const w=S.wall,list=wallVms();
+ const foldersW=[...new Set(allVms().map(v=>v.folder||'Unfiled'))].sort();
+ const controls=`<div class="filters">
+  <select id="wallState" aria-label="State filter">
+   ${['running','paused','stopped',''].map(s=>`<option value="${s}"
+    ${w.state===s?'selected':''}>${s||'State: all'}</option>`).join('')}
+  </select>
+  <select id="wallFolder" aria-label="Folder filter">
+   <option value="">Folder: all</option>
+   ${foldersW.map(f=>`<option value="${esc(f)}"
+    ${w.folder===f?'selected':''}>${esc(f)}</option>`).join('')}
+  </select>
+  <select id="wallHost" aria-label="Host filter">
+   <option value="all" ${w.host==='all'?'selected':''}>Host: all</option>
+   ${hosts().map(h=>`<option value="${esc(h.id)}"
+    ${String(w.host)===String(h.id)?'selected':''}>${esc(h.name||h.address)}</option>`).join('')}
+  </select>
+  <select id="wallInterval" aria-label="Refresh interval">
+   ${[5,10,30,0].map(n=>`<option value="${n}"
+    ${w.interval===n?'selected':''}>${n?n+'s refresh':'Refresh off'}</option>`).join('')}
+  </select>
+  <span class="seg" role="group" aria-label="Tile size">
+   ${[['s','S'],['m','M'],['l','L']].map(([v,l])=>
+    `<button type="button" data-act="wall-size" data-size="${v}"
+     class="${w.size===v?'active':''}">${l}</button>`).join('')}
+  </span>
+  <button class="btn sm" data-act="wall-pause">${w.paused?'Resume':'Pause'}</button>
+ </div>`;
+ const tiles=list.map(v=>{
+  const running=['running','paused'].includes(String(v.state).toLowerCase());
+  const noVnc=!v.vnc_enabled;
+  return `<div class="walltile" data-act="wall-open" data-id="${esc(v.id)}"
+    title="Open ${esc(v.name)} in multi-console">
+   <div class="thumbwrap"><img class="vmthumb" data-thumb-id="${esc(v.id)}"
+     src="${thumbUrl(v)}" alt="Screen thumbnail for ${esc(v.name)}" loading="lazy">
+    ${running&&!noVnc&&v.thumb_error?`<span class="thumbnote">${esc(v.thumb_error)}</span>`:''}
+    ${running&&noVnc?`<span class="thumbnote">No live screen — VNC not enabled.
+     <button class="btn sm" data-act="wall-enable-vnc" data-id="${esc(v.id)}">Enable VNC…</button></span>`:''}
+    ${!running?`<span class="thumbnote">${esc(v.state)} — no live screen</span>`:''}
+   </div>
+   <div class="wallmeta"><b>${esc(v.name)}</b>${statePill(v)}
+    <span class="small muted">${esc(v.folder||'Unfiled')} · ${esc(hostName(v.host_id||1))}</span>
+   </div></div>`;}).join('');
+ return card('wall','Screen wall',
+  `${list.length} VM(s) · thumbnails captured server-side over SSH-tunnelled VNC, cached and shared; click a tile to open its console`,
+  controls+(list.length?`<div class="wallgrid size-${w.size}">${tiles}</div>`
+   :'<div class="empty"><b>No VMs match</b>Adjust the wall filters.</div>')+
+  `<p class="small muted" style="margin:9px 0 0">Refresh pauses while this tab is hidden${w.paused?' · <b>paused</b>':''}. A placeholder means VNC is not listening — never a fake screen.</p>`);}
+function paneVm(p){return allVms().find(v=>String(v.id)===String(p.vmId))||null;}
+function viewConsoles(){
+ if(!can('vms.operate'))return card('consoles','Multi-console','',
+  '<div class="empty"><b>Operate permission required</b>Consoles need '+
+  'the vms.operate permission.</div>');
+ const c=S.consoles;
+ const running=allVms().filter(v=>['running','paused'].includes(
+  String(v.state).toLowerCase())&&v.vnc_enabled&&vmCan(v,'operate'));
+ const tabs=c.panes.map(p=>{const v=paneVm(p);
+  return `<button type="button" class="chip ${c.active===p.key?'active':''}"
+   data-act="pane-focus" data-key="${esc(p.key)}">${esc(v?v.name:'VM '+p.vmId)}
+   <span data-act="pane-close" data-key="${esc(p.key)}" title="Close pane">×</span></button>`;}).join('');
+ const controls=`<div class="filters">
+  <select id="paneAddSelect" aria-label="VM to add">
+   <option value="">Add a running VNC VM…</option>
+   ${running.map(v=>`<option value="${esc(v.id)}">${esc(v.name)} (${esc(v.folder||'Unfiled')})</option>`).join('')}
+  </select>
+  <button class="btn sm primary" data-act="pane-add" ${c.panes.length>=4?'disabled':''}>Add pane</button>
+  <span class="seg" role="group" aria-label="Layout">
+   ${[1,2,4].map(n=>`<button type="button" data-act="pane-layout"
+     data-layout="${n}" class="${c.layout===n?'active':''}">${n}</button>`).join('')}
+  </span>
+  <span class="small muted">${c.panes.length}/4 panes · click a screen for keyboard/mouse focus</span>
+ </div><div class="row" style="margin-bottom:11px">${tabs}</div>`;
+ const panes=c.panes.map(p=>{const v=paneVm(p);
+  return `<div class="conpane ${c.active===p.key?'active':''}" id="pane-${esc(p.key)}">
+   <div class="conpane-head"><b>${esc(v?v.name:'VM '+p.vmId)}</b>
+    <span class="small muted">${esc(v?(v.folder||'Unfiled'):'')} · ${esc(v?hostName(v.host_id||1):'')}</span>
+    <span style="margin-left:auto" class="row">
+     <button class="btn sm" data-act="pane-connect" data-key="${esc(p.key)}">Connect</button>
+     <button class="btn sm" data-act="pane-disconnect" data-key="${esc(p.key)}">Disconnect</button>
+     <button class="btn sm" data-act="pane-cad" data-key="${esc(p.key)}">Ctrl+Alt+Del</button>
+     <button class="btn sm" data-act="pane-fullscreen" data-key="${esc(p.key)}">Fullscreen</button>
+     <button class="btn sm danger" data-act="pane-close" data-key="${esc(p.key)}">Close</button>
+    </span></div>
+   <p class="small muted" id="status-${esc(p.key)}">Not connected — click Connect.</p>
+   <div class="conpane-wrap" id="wrap-${esc(p.key)}">
+    <canvas id="canvas-${esc(p.key)}" tabindex="0" width="640" height="400"
+     style="display:block;width:100%;height:auto;outline:none;cursor:crosshair"></canvas>
+   </div></div>`;}).join('');
+ return card('consoles','Multi-console',
+  'Up to 4 independent consoles; each session is audited',
+  controls+(c.panes.length?`<div class="congrid layout-${c.layout}">${panes}</div>`
+   :'<div class="empty"><b>No consoles open</b>Add a running VNC VM above, or click a tile on the Screen wall.</div>'));}
+function setActivePane(key){S.consoles.active=key;
+ $$('.conpane').forEach(el=>el.classList.toggle('active',
+  el.id==='pane-'+key));
+ $$('[data-act="pane-focus"]').forEach(el=>el.classList.toggle('active',
+  el.dataset.key===key));}
+function openConsolePane(vmId,connect=true){
+ const c=S.consoles;
+ let pane=c.panes.find(p=>String(p.vmId)===String(vmId));
+ if(!pane){
+  if(c.panes.length>=4){toast('Multi-console is full (4 panes) — close one first.','warn');return null;}
+  const key='p'+(++c.seq);
+  pane={key,vmId};c.panes.push(pane);
+  makeRfbSession(key,vmId,'canvas-'+key,'status-'+key);
+ }
+ c.active=pane.key;
+ if(S.page!=='consoles')gotoPage('consoles');else renderCentre();
+ const sess=RFB_SESSIONS[pane.key];
+ if(sess)sess.bindCanvas();
+ if(connect&&sess&&!sess.ws)sess.connect();
+ return pane;}
+function closeConsolePane(key){
+ const sess=RFB_SESSIONS[key];
+ if(sess)sess.disconnect(true);
+ delete RFB_SESSIONS[key];
+ S.consoles.panes=S.consoles.panes.filter(p=>p.key!==key);
+ if(S.consoles.active===key)
+  S.consoles.active=S.consoles.panes[0]?.key||null;
+ renderCentre();}
+
 function snapshotRows(v,compact=false){const snaps=v.snapshots||[];
  if(!snaps.length)return '<p class="small muted">No snapshots recorded for this VM.</p>';
  return `<div style="overflow-x:auto"><table><thead><tr><th>Snapshot</th>
@@ -1434,7 +1625,7 @@ function viewProvision(){if(!can('vms.provision'))
       </select></div>
     </div>`
    :`<label>ISO path on the host</label>
-     <input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/vmware')+'/ubuntu-24.04.iso')}">
+     <input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/VMWare')+'/ubuntu-24.04.iso')}">
      <datalist id="isoList">${(S.isos||[]).map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
      <p class="small muted">Path as seen on the Mint host${host().iso_folder?' (ISO folder: <span class="mono">'+esc(host().iso_folder)+'</span>)':''}. Leave blank for a truly blank VM.</p>
      <label>Guest OS hint</label><input name="guest_os" placeholder="e.g. Ubuntu 64-bit">`}
@@ -1828,7 +2019,7 @@ function hostAdminForm(h){
   <input name="passphrase" type="password" autocomplete="new-password" ${ro?'disabled':''}>
   <div class="formgrid">
    <div><label>VM folder</label><input name="vm_folder" required
-     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}></div>
+     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/VMWare" ${ro?'disabled':''}></div>
    <div><label>ISO folder</label><input name="iso_folder"
      value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}></div>
    <div><label>vmrun path</label><input name="vmrun_path"
@@ -2339,9 +2530,35 @@ document.addEventListener('click',async e=>{
  else if(act==='console-connect')await consoleConnect(el.dataset.id);
  else if(act==='console-power-cycle'){await vmAction(el.dataset.id,'power_cycle',el);S.consoleInfo=null;renderInspector();}
  else if(act==='console-disconnect')consoleDisconnect(false);
- else if(act==='console-cad'){[0xffe3,0xffe9,0xffff].forEach(k=>rfbKey(k,true));
-  [0xffff,0xffe9,0xffe3].forEach(k=>rfbKey(k,false));}
+ else if(act==='console-cad')singleConsole().cad();
  else if(act==='console-fullscreen'){const w=document.getElementById('consoleWrap');
+  if(w&&w.requestFullscreen)w.requestFullscreen();}
+ else if(act==='wall-size'){S.wall.size=el.dataset.size;renderCentre();}
+ else if(act==='wall-pause'){S.wall.paused=!S.wall.paused;renderCentre();}
+ else if(act==='wall-enable-vnc'){e.stopPropagation();
+  S.selectedId=el.dataset.id;S.tab='console';S.detailFor=null;S.detail=null;
+  S.consoleInfo=null;gotoPage('vms');}
+ else if(act==='wall-open'){if(e.target.closest('button'))return;
+  openConsolePane(el.dataset.id);}
+ else if(act==='multi-add')openConsolePane(el.dataset.id);
+ else if(act==='pane-add'){const sel=document.getElementById('paneAddSelect');
+  if(sel&&sel.value)openConsolePane(sel.value);
+  else toast('Choose a running VNC VM first.','warn');}
+ else if(act==='pane-layout'){S.consoles.layout=+el.dataset.layout;
+  renderCentre();
+  S.consoles.panes.forEach(p=>RFB_SESSIONS[p.key]?.bindCanvas());}
+ else if(act==='pane-focus'){if(e.target.closest('[data-act="pane-close"]'))return;
+  setActivePane(el.dataset.key);
+  document.getElementById('canvas-'+el.dataset.key)?.focus();}
+ else if(act==='pane-close'){e.stopPropagation();closeConsolePane(el.dataset.key);}
+ else if(act==='pane-connect'){setActivePane(el.dataset.key);
+  const sess=RFB_SESSIONS[el.dataset.key];if(sess)sess.connect();}
+ else if(act==='pane-disconnect'){const sess=RFB_SESSIONS[el.dataset.key];
+  if(sess)sess.disconnect(false);}
+ else if(act==='pane-cad'){const sess=RFB_SESSIONS[el.dataset.key];
+  if(sess)sess.cad();}
+ else if(act==='pane-fullscreen'){const w=document.getElementById(
+   'wrap-'+el.dataset.key);
   if(w&&w.requestFullscreen)w.requestFullscreen();}
  else if(act==='insp-tab'){S.tab=el.dataset.tab;renderInspector();
   if(S.tab==='monitor'&&S.history===null)loadHistory(S.selectedId);}
@@ -2470,7 +2687,12 @@ document.addEventListener('change',e=>{const el=e.target;
  else if(el.id==='taskStatus'){S.tasksStatus=el.value;
   S.tasksRows=null;renderCentre();loadTasks();}
  else if(el.id==='reportTemplate'){S.reportTemplate=el.value;renderCentre();}
- else if(el.id==='provSource'){S.provSource=el.value;renderCentre();}});
+ else if(el.id==='provSource'){S.provSource=el.value;renderCentre();}
+ else if(el.id==='wallState'){S.wall.state=el.value;renderCentre();}
+ else if(el.id==='wallFolder'){S.wall.folder=el.value;renderCentre();}
+ else if(el.id==='wallHost'){S.wall.host=el.value;renderCentre();}
+ else if(el.id==='wallInterval'){S.wall.interval=+el.value;
+  S.wall.lastTick=0;renderCentre();}});
 document.addEventListener('keydown',e=>{
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();
   const gs=$('#globalSearch');if(gs){gs.focus();gs.select();}}
@@ -2840,8 +3062,8 @@ function vmGridHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host(
    ${v.thumb_at?`<div class="small muted">Screen captured ${esc(fmtDate(new Date(v.thumb_at*1000).toISOString()))}</div>`:''}
   </div>`;}).join('')}</div>
   <p class="small muted" style="margin:9px 0 0">Showing ${list.length} of ${vms().length} VMs.
-   Thumbnails are captured read-only (vmrun captureScreen), cached with a TTL and
-   refreshed every ${esc(S.overview?.settings?.thumb_refresh_s||60)}s in grid view.
+   Thumbnails are captured server-side via VNC framebuffer, cached/shared and
+   refreshed every ${esc(S.overview?.settings?.thumb_refresh_s||10)}s in grid view.
    A placeholder means capture failed or the VM is not running — never a fake screen.</p>`;}
 function drawChart(canvasId,series,ymax){
  const cv=document.getElementById(canvasId);if(!cv)return;

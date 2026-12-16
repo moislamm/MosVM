@@ -2,10 +2,17 @@
 
 MosSuite web UI for **VMware Workstation on Linux Mint** — control, provision
 and monitor VMs from the browser, agentlessly. MosVM runs in Docker (on the
-NetBox VM, 192.168.1.100) and drives the Mint host remotely over SSH using the
+NetBox VM, 192.168.1.20) and drives the Mint host remotely over SSH using the
 already-installed `vmrun`. **Nothing is installed on the Mint host.**
 
-Version **1.3.7**. GUI: Option B1 — Enterprise Ops.
+Version **1.4.0**. GUI: Option B1 — Enterprise Ops.
+
+## Screenshots (dark theme, demo data)
+
+![Screen wall](docs/screenshots/screen-wall-dark.png)
+![Multi-console](docs/screenshots/multi-console-dark.png)
+![Console](docs/screenshots/console-dark.png)
+![Login](docs/screenshots/login-dark.png)
 
 ## Run
 
@@ -18,8 +25,8 @@ docker compose up -d --build
   start in the data volume; browsers will warn until trusted)
 - First visit creates the local Super Admin. There are no default credentials.
 - Then the host setup wizard connects MosVM to the Mint host. Prefilled for
-  Mo's host: `192.168.1.10`, SSH user `youruser`, VM + ISO folder
-  `/home/you/vmware`, Workstation 16.2.5. Enter the SSH password
+  your host: `192.168.1.10`, SSH user `youruser`, VM + ISO folder
+  `/home/you/VMWare`, Workstation 16.2.5. Enter the SSH password
   **or** paste a private key, Test connection, then Save & connect.
 
 The stack is separate: one `mosvm-app` container, one `mosvm-data` volume,
@@ -73,9 +80,13 @@ persists in the `mosvm_mosvm-data` volume.
 - **Health alerts (1.1.0)**: thresholds (disk 90/95), unreachable,
   refresh failures, missing/unexpectedly-stopped VMs; alerts centre
   with ack/snooze; SMTP + webhook only once configured and enabled.
+- **Screen wall & multi-console (1.4.0)**: live thumbnail wall
+  (server-side VNC framebuffer capture over the SSH tunnel, cached,
+  shared, backoff, 5/10/30s refresh, filters, tile sizes) and up to
+  4 independent consoles in 1/2/4-pane layouts with per-pane focus,
+  Ctrl+Alt+Del/fullscreen/disconnect, session limits and audit.
 - **Day-to-day (1.2.0)**: live VM screen thumbnails in a grid view
-  (read-only `vmrun captureScreen`, cached with TTL, honest
-  placeholder on failure); resource-history charts for host and VM
+  (VNC framebuffer, cached with TTL, honest placeholder on failure); resource-history charts for host and VM
   with a "disk full in ~X days" capacity trend; Templates page +
   deploy-from-template wizard with customisation notes; ISO library
   (browse, streamed SFTP upload with progress/size guard, attach/
@@ -142,3 +153,5 @@ persists in the `mosvm_mosvm-data` volume.
 ```bash
 python3 -m pytest tests/ -q   # or: python3 tests/test_mosvm.py
 ```
+
+#vmware #vmwareworkstation #virtualization #vmmanagement #homelab #selfhosted #docker #vspherealternative #vcenteralternative #hypervisor #virtualmachines #rbac #auditlog #novnc #vnc #ssh #python #sqlite #enterprise #sysadmin #screenwall #multiconsole
