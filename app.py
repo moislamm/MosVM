@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -498,6 +498,62 @@ def add_inventory_entry(text, vmx_path, display_name, folder="",
     if target not in parse_inventory_vmls(new_text):
         raise ValueError("inventory entry failed validation")
     return new_text, True
+
+
+def update_inventory_display_name(text, vmx_path, display_name):
+    """Pure: set DisplayName for vmx_path entry. (new_text, changed)."""
+    target = posixpath.normpath(vmx_path)
+    entries = parse_inventory_entries(text)
+    idx = None
+    for i, e in entries.items():
+        if posixpath.normpath((e.get("config") or "").strip()) == target:
+            idx = i
+            break
+    if idx is None:
+        return text, False
+    def q(v):
+        return str(v).replace("\\", "\\\\").replace('"', '\\"')
+    lines, changed = [], False
+    pat = re.compile(r'(\s*vmlist%d\.DisplayName\s*=\s*)".*"(\s*)$' % idx)
+    for line in str(text or "").splitlines():
+        m = pat.match(line)
+        if m:
+            new = f'{m.group(1)}"{q(display_name)}"{m.group(2)}'
+            changed = changed or new != line
+            lines.append(new)
+        else:
+            lines.append(line)
+    if not changed:
+        # No DisplayName line yet: append one for this entry.
+        if not any(pat.match(l) for l in lines):
+            lines.append(f'vmlist{idx}.DisplayName = "{q(display_name)}"')
+            changed = True
+    return "\n".join(lines).rstrip("\n") + "\n", changed
+
+def set_vm_display_name(client, vmx_path, name):
+    """Rewrite displayName in a stopped VM's .vmx (backup first).
+
+    vmrun clone sets displayName to "Clone of <source>", ignoring the
+    destination name MosVM chose; Workstation then shows/syncs that
+    name everywhere. Returns backup path or "" if already correct.
+    """
+    text = sftp_read(client, vmx_path)
+    if parse_vmx(text).get("displayname") == name:
+        return ""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    backup = f"{vmx_path}.mosvm-backup-{stamp}"
+    rc, _o, err = ssh_exec(client, f"cp -a {shlex.quote(vmx_path)} "
+                           f"{shlex.quote(backup)}")
+    if rc != 0:
+        raise SSHError("Could not back up .vmx before renaming: "
+                       + (err or "").strip()[:200])
+    sftp_write(client, vmx_path, set_vmx_keys(text, {"displayName": name}))
+    if parse_vmx(sftp_read(client, vmx_path)).get("displayname") != name:
+        ssh_exec(client, f"cp -a {shlex.quote(backup)} "
+                         f"{shlex.quote(vmx_path)}")
+        raise SSHError("displayName rewrite failed validation; "
+                       "original .vmx restored from backup")
+    return backup
 
 def workstation_gui_running(ps_output):
     """True if the Workstation/Player GUI process is running.
@@ -1198,7 +1254,8 @@ CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT NOT NULL,
   maintenance_reason TEXT NOT NULL DEFAULT '',
   inventory_registered INTEGER NOT NULL DEFAULT 0,
   inventory_pending INTEGER NOT NULL DEFAULT 0,
-  folder_edited INTEGER NOT NULL DEFAULT 0);
+  folder_edited INTEGER NOT NULL DEFAULT 0,
+  name_edited INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS vm_permissions(vm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
   operate INTEGER NOT NULL DEFAULT 1, delete_perm INTEGER NOT NULL DEFAULT 0,
@@ -1501,7 +1558,8 @@ def migrate_db(c):
                      ("maintenance_reason", "TEXT NOT NULL DEFAULT ''"),
                      ("inventory_registered", "INTEGER NOT NULL DEFAULT 0"),
                      ("inventory_pending", "INTEGER NOT NULL DEFAULT 0"),
-                     ("folder_edited", "INTEGER NOT NULL DEFAULT 0"))),
+                     ("folder_edited", "INTEGER NOT NULL DEFAULT 0"),
+                     ("name_edited", "INTEGER NOT NULL DEFAULT 0"))),
             ("hosts", (("maintenance", "INTEGER NOT NULL DEFAULT 0"),
                        ("maintenance_reason", "TEXT NOT NULL DEFAULT ''"))),
             ("metric_samples", (("state", "TEXT NOT NULL DEFAULT ''"),))):
@@ -2375,6 +2433,7 @@ def refresh_host(c, user, ip="", host_id=None):
                               (host_id,)).fetchall()}
         seen = set()
         imported = []  # (id, vmx_path, name, state) for phase 2
+        name_repairs = []  # (id, vmx_path, chosen_name, state)
         # Phase 1: import/update EVERY discovered VM and commit. No slow
         # per-VM vmrun calls here, so one hung guest/snapshot query can
         # never abort discovery or leave VMs missing.
@@ -2387,8 +2446,27 @@ def refresh_host(c, user, ip="", host_id=None):
                 kv = {}
                 warnings.append(f"{posixpath.basename(vmx_path)}: "
                                 f"could not read .vmx ({exc})")
-            name = kv.get("displayname") or \
-                posixpath.basename(vmx_path)[:-4]
+            display_name = kv.get("displayname") or ""
+            base_name = posixpath.basename(vmx_path)[:-4]
+            name = display_name or base_name
+            # Clone naming: vmrun sets displayName="Clone of <source>"
+            # regardless of the name chosen in MosVM (folder/.vmx use
+            # the chosen name). Never let that stale displayName
+            # clobber the MosVM name on refresh; repair it below.
+            name_repair = None
+            if old:
+                old_keys0 = old.keys()
+                chosen = None
+                if "name_edited" in old_keys0 and old["name_edited"]:
+                    chosen = old["name"]
+                elif display_name.lower().startswith("clone of ") and \
+                        base_name != display_name and \
+                        old["name"] in (base_name, display_name):
+                    chosen = base_name
+                if chosen:
+                    name = chosen
+                    if display_name != chosen:
+                        name_repair = chosen
             vm_dir = posixpath.dirname(vmx_path)
             if vmx_path in running:
                 state = "paused" if old and old["state"] == "paused" else "running"
@@ -2450,6 +2528,8 @@ def refresh_host(c, user, ip="", host_id=None):
                 "firmware": "efi" if kv.get("firmware", "").lower() == "efi" else "bios",
                 "vnc_enabled": 1 if vnc_enabled else 0, "vnc_port": vnc_port,
                 "last_seen": now_iso(), "missing": 0,
+                "name_edited": 1 if name_repair or (old and "name_edited"
+                    in old.keys() and old["name_edited"]) else 0,
                 "inventory_registered": 1 if posixpath.normpath(vmx_path)
                     in inventory else 0,
                 "nics_json": json.dumps(parse_nics(kv)),
@@ -2522,6 +2602,9 @@ def refresh_host(c, user, ip="", host_id=None):
                 vm_row = c.execute("SELECT * FROM vms WHERE id=?",
                                    (cur.lastrowid,)).fetchone()
             imported.append((vm_row["id"], vmx_path, name, state))
+            if name_repair:
+                name_repairs.append((vm_row["id"], vmx_path, name_repair,
+                                     state))
         c.commit()
         for path, old in existing.items():
             if path not in seen and not old["missing"]:
@@ -2539,6 +2622,53 @@ def refresh_host(c, user, ip="", host_id=None):
         c.execute("UPDATE vms SET inventory_pending=0 WHERE host_id=? "
                   "AND inventory_registered=1", (host_id,))
         c.commit()
+        # Repair stale clone displayNames (stopped VMs, GUI closed
+        # only: the GUI rewrites .vmx/inventory from memory).
+        if name_repairs:
+            if _gui_running(client):
+                for _id, _p, chosen, _s in name_repairs:
+                    warnings.append(
+                        f"{chosen}: Workstation still shows a stale "
+                        "'Clone of …' name — close Workstation and "
+                        "Refresh, MosVM will repair the name safely")
+            else:
+                inv_path = inventory_path(cfg)
+                try:
+                    inv_text = sftp_read(client, inv_path)
+                except Exception:
+                    inv_text = ""
+                inv_changed = False
+                for vm_id, vmx_path, chosen, state in name_repairs:
+                    if state in ("running", "paused"):
+                        warnings.append(
+                            f"{chosen}: name repair pending — stop the "
+                            "VM and Refresh to fix its Workstation name")
+                        continue
+                    try:
+                        backup = set_vm_display_name(client, vmx_path,
+                                                     chosen)
+                        new_inv, changed = update_inventory_display_name(
+                            inv_text, vmx_path, chosen)
+                        if changed:
+                            inv_text, inv_changed = new_inv, True
+                        audit(c, user["username"], "vm.rename_repair",
+                              chosen,
+                              "displayName repaired to chosen name"
+                              + (f" (backup {backup})" if backup else ""),
+                              ip)
+                        warnings.append(
+                            f"Repaired Workstation name to {chosen}")
+                    except Exception as exc:
+                        warnings.append(
+                            f"{chosen}: name repair failed ({exc})")
+                if inv_changed:
+                    stamp = datetime.now(timezone.utc).strftime(
+                        "%Y%m%d-%H%M%S")
+                    ssh_exec(client, f"cp -a {shlex.quote(inv_path)} "
+                             + shlex.quote(
+                                 f"{inv_path}.mosvm-backup-{stamp}"))
+                    sftp_write(client, inv_path, inv_text)
+                c.commit()
         try:
             registered_now = apply_pending_inventory(
                 c, host_id, client, cfg, user["username"])
@@ -3117,11 +3247,20 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
             raise SSHError("Clone failed. "
                            + friendly_vmrun_error(err or out, "clone")
                            + " The partial destination folder was removed.")
+        # vmrun clone ignores the chosen name in displayName
+        # ("Clone of <source>"); set it while the clone is stopped,
+        # before registration/refresh can sync the stale name.
+        rename_note = ""
+        try:
+            set_vm_display_name(client, dest_vmx, name)
+        except Exception as exc:
+            rename_note = (f" Warning: could not set displayName "
+                           f"({exc}); Refresh will repair it.")
         cur = c.execute(
-            "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,vcpus,"
-            "ram_mb,disk_gb,network,firmware,folder,tags,owner,health,"
-            "last_seen,deploy_notes,notes) "
-            "VALUES(?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO vms(host_id,vmx_path,name,name_edited,guest_os,"
+            "state,vcpus,ram_mb,disk_gb,network,firmware,folder,tags,"
+            "owner,health,last_seen,deploy_notes,notes) "
+            "VALUES(?,?,?,1,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?)",
             (row["id"], dest_vmx, name, source["guest_os"], source["vcpus"],
              source["ram_mb"], source["disk_gb"], source["network"],
              source["firmware"],
@@ -3137,7 +3276,7 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
                                          cfg=cfg, ip=ip, is_clone=True)
         message = f"Cloned {source['name']} to {name} ({mode})" + (
             f" from auto-snapshot {snapshot}" if auto_snapshot else "")
-        message += ". " + reg["message"]
+        message += ". " + reg["message"] + rename_note
         finish_task(c, task_id, True, message, out)
         audit(c, user["username"], "vm.clone", name,
               f"cloned from {source['name']} ({mode})", ip)
@@ -6550,12 +6689,14 @@ def execute_ovf_import(c, user, host_id, source_path, name, ip=""):
         kv = {}
         try:
             kv = parse_vmx(sftp_read(client, vmx))
+            set_vm_display_name(client, vmx, name)
         except Exception:
             pass
         c.execute(
-            "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,vcpus,"
-            "ram_mb,network,firmware,folder,tags,health,last_seen,notes) "
-            "VALUES(?,?,?,?,'stopped',?,?,?,?,?,'[]','ok',?,?)",
+            "INSERT INTO vms(host_id,vmx_path,name,name_edited,guest_os,"
+            "state,vcpus,ram_mb,network,firmware,folder,tags,health,"
+            "last_seen,notes) "
+            "VALUES(?,?,?,1,?,'stopped',?,?,?,?,?,'[]','ok',?,?)",
             (row["id"], vmx, name, kv.get("guestos", ""),
              int(kv.get("numvcpus") or 0), int(kv.get("memsize") or 0),
              kv.get("ethernet0.connectiontype", ""),

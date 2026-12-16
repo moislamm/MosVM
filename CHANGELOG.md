@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.3 — 2026-12-16
+- **Fix: cloned VMs renamed to "Clone of <source>".** `vmrun clone`
+  sets `displayName` to "Clone of <source>" regardless of the name
+  chosen in MosVM, and refresh overwrote the MosVM name from that
+  stale displayName (Workstation inventory synced it too). Clone and
+  OVF import now rewrite `displayName` to the chosen name while the
+  VM is stopped (`.vmx` backed up first) before registration.
+  Refresh no longer clobbers a MosVM-chosen name (`name_edited`);
+  existing stale "Clone of …" names are repaired on refresh when the
+  VM is stopped and the Workstation GUI is closed (`.vmx` +
+  inventory DisplayName, backups taken, audited), with a clear
+  warning otherwise.
+
 ## 1.4.2 — 2026-12-16
 - **Collapsible sidebar sections**: each left-menu section
   (Inventory, Folders, Tags, Manage, Hosts) now has its own chevron

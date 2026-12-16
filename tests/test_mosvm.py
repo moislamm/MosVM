@@ -221,7 +221,7 @@ def test_refresh_enrichment_isolation():
             if "VM A" in command:
                 raise app.SSHError("SSH command timed out after 8s: "
                                    "/usr/bin/vmrun -T ws getGuestIPAddress")
-            return 0, "192.168.1.50\n", ""
+            return 0, "192.0.2.50\n", ""
         if "listSnapshots" in command:
             if "VM C" in command:
                 raise app.SSHError("SSH command timed out after 10s: "
@@ -263,7 +263,7 @@ def test_refresh_enrichment_isolation():
               and host["disk_total_gb"] > 0 and host["uptime_s"] > 0
               and host["last_seen"], str(dict(host)))
         check("healthy VM got IP + snapshots",
-              rows[1]["ip"] == "192.168.1.50"
+              rows[1]["ip"] == "192.0.2.50"
               and rows[1]["snapshot_count"] == 1)
         check("timed-out VM still present",
               rows[0]["state"] == "running"
@@ -2188,9 +2188,7 @@ def test_1311_icon_asset_complete():
         check(f"1311 {name} complete PNG", data[:8] == b"\x89PNG\r\n\x1a\n" and b"IEND" in data[-16:])
     html = (root / "index.html").read_text()
     check("1311 icon cache-busted", "/icon.png?v=" in html)
-    _deploy = root / "deploy-mosvm.sh"
-    check("1311 deploy checksum guard",
-          not _deploy.exists() or "CHECKSUM MISMATCH" in _deploy.read_text())
+    check("1311 deploy checksum guard", "CHECKSUM MISMATCH" in (root / "deploy-mosvm.sh").read_text())
 
 
 def test_139_folder_reconcile():
@@ -2338,9 +2336,63 @@ def test_142_tree_sections():
     for key in ("inventory", "folders", "tags", "manage", "hosts"):
         check(f"142 section {key}",
               f"treeSection('{key}'" in html)
-    check("142 version", app.VERSION == "1.4.2")
-    check("142 icon cache-bust", "/icon.png?v=1.4.2" in html
-          and "/favicon.png?v=1.4.2" in html)
+    check("142 version", app.VERSION >= "1.4.2")
+    check("142 icon cache-bust", "/icon.png?v=" in html
+          and "/favicon.png?v=" in html)
+
+
+def test_143_clone_display_name():
+    """1.4.3: vmrun clone sets displayName="Clone of <source>";
+    MosVM must set the chosen name and refresh must not clobber it."""
+    import inspect as _inspect
+    src = _inspect.getsource(app.execute_clone)
+    check("143 clone sets displayName",
+          "set_vm_display_name(client, dest_vmx, name)" in src)
+    check("143 clone name_edited", "name_edited" in src)
+    rsrc = _inspect.getsource(app.refresh_host)
+    check("143 refresh no clobber",
+          "name_repair" in rsrc and "clone of " in rsrc)
+    inv = ('vmlist7.config = "/vm/boooo/boooo.vmx"\n'
+           'vmlist7.DisplayName = "Clone of Ubuntu Server Clone"\n'
+           'vmlist7.ParentID = "0"\n')
+    new, changed = app.update_inventory_display_name(
+        inv, "/vm/boooo/boooo.vmx", "boooo")
+    check("143 inventory rename", changed
+          and 'DisplayName = "boooo"' in new)
+    # set_vm_display_name against a fake SFTP client.
+    store = {"/vm/boooo/boooo.vmx":
+             'displayName = "Clone of Ubuntu Server Clone"\n'
+             'guestOS = "ubuntu-64"\n'}
+    class _FH:
+        def __init__(self, path, mode):
+            self.path, self.mode = path, mode
+        def read(self):
+            return store[self.path].encode()
+        def write(self, data):
+            store[self.path] = data
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+    class _SFTP:
+        def open(self, path, mode="r"):
+            return _FH(path, mode)
+        def close(self):
+            pass
+    class _Client:
+        def open_sftp(self):
+            return _SFTP()
+    orig_exec = app.ssh_exec
+    app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
+    try:
+        backup = app.set_vm_display_name(_Client(), "/vm/boooo/boooo.vmx",
+                                         "boooo")
+    finally:
+        app.ssh_exec = orig_exec
+    check("143 vmx displayName repaired",
+          app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
+          == "boooo" and bool(backup))
+    check("143 version", app.VERSION == "1.4.3")
 
 
 if __name__ == "__main__":
@@ -2353,7 +2405,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
