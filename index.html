@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.6.0">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.6.1">
 <style>
 /* MosSuite design tokens — shared across the suite. */
 :root{color-scheme:light;--suite-bg:#f1f5f9;--suite-surface:#ffffff;
@@ -406,7 +406,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--suite-focus);outline-offset:-3px}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.6.1" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -748,7 +748,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.6.1" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -756,7 +756,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.6.1" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -785,7 +785,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.6.1" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -892,7 +892,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.6.0" alt="MosVM">
+  <div class="brand"><img src="/icon.png?v=1.6.1" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -1479,6 +1479,24 @@ function monitorTab(v){const h=host();
 const RFB_SESSIONS={};
 function rfbU16(n){return [(n>>8)&255,n&255];}
 function rfbU32(n){return [(n>>>24)&255,(n>>16)&255,(n>>8)&255,n&255];}
+/* 1.6.1: plain Ctrl+V in a console is intercepted (default on) so
+   paste works in CLI guests with no clipboard agent: MosVM reads the
+   browser clipboard, sets the guest clipboard (ClientCutText) AND
+   types the text key by key. The Ctrl+V key itself is never sent, so
+   GUI guests do not paste twice. Users who need raw Ctrl+V in the
+   guest (e.g. terminal verbatim) can turn interception off. */
+function pasteInterceptOn(){
+ try{return localStorage.getItem('mosvm-console-paste-intercept')!=='off';}
+ catch(e){return true;}}
+function setPasteIntercept(on){
+ try{localStorage.setItem('mosvm-console-paste-intercept',on?'on':'off');}
+ catch(e){}
+ toast(on?'Console Ctrl+V paste interception ON — Ctrl+V pastes '+
+  'your clipboard into the guest (typed, so CLI guests work).':
+  'Console Ctrl+V interception OFF — Ctrl+V is sent to the guest '+
+  'as-is; use Ctrl+Shift+V or Paste to guest to paste.');}
+function pasteInterceptToggle(){
+ return `<label class="check" title="When on, Ctrl+V in the console pastes your browser clipboard by typing it into the guest (works in CLI guests with no clipboard agent) and also sets the guest clipboard. Turn off to send raw Ctrl+V to the guest."><input type="checkbox" data-act="paste-intercept" ${pasteInterceptOn()?'checked':''}> Ctrl+V pastes here</label>`;}
 function makeRfbSession(key,vmId,canvasId,statusId){
  const sess={key,vmId,canvasId,statusId,
   mode:key==='popout'?'popout':(key==='single'?'single':'pane'),
@@ -1504,7 +1522,7 @@ function makeRfbSession(key,vmId,canvasId,statusId){
      it types the text key by key (slower, guest keyboard layout
      applies). */
   connected(){return !!(this.ws&&this.ws.readyState===1&&this.gotInit);},
-  sendCutText(text){
+  sendCutText(text,opts={}){
    if(!this.connected()){toast('Console is not connected yet — '+
      'connect first, then paste.','warn');return false;}
    let t=String(text??'').replace(/\r\n?/g,'\n');
@@ -1519,11 +1537,12 @@ function makeRfbSession(key,vmId,canvasId,statusId){
    for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);
     if(c>255)replaced++;bytes.push(c>255?63:c);}
    this.send(bytes);
-   toast('Sent '+t.length.toLocaleString()+' character(s) to the '+
-    'guest clipboard — press Ctrl+V inside the guest to paste.'+
-    (replaced?' '+replaced+' character(s) outside Latin-1 became "?".':''));
+   if(!opts.quiet)toast('Sent '+t.length.toLocaleString()+
+    ' character(s) to the guest clipboard — press Ctrl+V inside '+
+    'the guest to paste.'+(replaced?' '+replaced+
+    ' character(s) outside Latin-1 became "?".':''));
    return true;},
-  typeText(text){
+  typeText(text,opts={}){
    if(!this.connected()){toast('Console is not connected yet — '+
      'connect first, then type.','warn');return false;}
    let t=String(text??'').replace(/\r\n?/g,'\n');
@@ -1542,26 +1561,50 @@ function makeRfbSession(key,vmId,canvasId,statusId){
     for(;i<end;i++){const k=keysymFor(t[i]);
      sess.keySend(k,true);sess.keySend(k,false);}
     if(i>=t.length){clearInterval(sess.typeTimer);
-     toast('Typed '+t.length.toLocaleString()+' character(s) into '+
-      'the guest.');}
+     if(!opts.quiet)toast('Typed '+t.length.toLocaleString()+
+      ' character(s) into the guest.');}
    },30);
-   toast('Typing '+t.length.toLocaleString()+
+   if(!opts.quiet)toast('Typing '+t.length.toLocaleString()+
     ' character(s) into the guest…');
    return true;},
+  releaseModifiers(){
+   /* Ctrl (and Shift) keydowns were already sent to the guest
+      before the paste combo was recognised; release them or the
+      typed text would arrive as Ctrl+key control characters. */
+   [0xffe3,0xffe4,0xffe1,0xffe2].forEach(k=>this.keySend(k,false));},
+  pasteSmart(text){
+   /* Clipboard + typing: ClientCutText for GUI guests with
+      Tools/agent, key-by-key typing so CLI guests (no clipboard
+      agent) still receive the text. No Ctrl+V is sent to the
+      guest, so nothing pastes twice. */
+   if(!this.connected()){toast('Console is not connected yet — '+
+     'connect first, then paste.','warn');return false;}
+   const t=String(text??'');
+   if(!t){toast('Nothing to paste — clipboard is empty.','warn');
+    return false;}
+   this.releaseModifiers();
+   this.sendCutText(t,{quiet:true});
+   const typed=this.typeText(t,{quiet:true});
+   toast('Pasting '+Math.min(t.length,10000).toLocaleString()+
+    ' character(s): typed into the guest (works in CLI guests) '+
+    'and set as the guest clipboard. Clipboard sync alone needs '+
+    'VMware Tools / a VNC agent in the guest — typing is the '+
+    'fallback, so check symbols landed correctly.');
+   return typed;},
   async pasteFromBrowser(){
    let text='';
    try{text=await navigator.clipboard.readText();}
    catch(e){/* permission/focus: fall back to a paste box below */}
-   if(text)return this.sendCutText(text);
+   if(text)return this.pasteSmart(text);
    const entered=await confirmModal({title:'Paste text into the guest',
     body:'Your browser would not share its clipboard directly '+
-     '(permission or focus). Paste the text here instead — it is '+
-     'sent to the guest clipboard over the console connection '+
-     '(Latin-1 text only), then press Ctrl+V inside the guest.',
-    confirmLabel:'Send to guest clipboard',inputLabel:'Text to paste',
+     '(permission or focus). Paste the text here instead — MosVM '+
+     'types it into the guest (so CLI guests with no clipboard '+
+     'agent work) and also sets the guest clipboard (Latin-1).',
+    confirmLabel:'Paste into guest',inputLabel:'Text to paste',
     inputPlaceholder:'Paste text here…',inputRequired:true});
    if(entered===null)return false;
-   return this.sendCutText(entered);},
+   return this.pasteSmart(entered);},
   async typeFromPrompt(){
    const entered=await confirmModal({title:'Type text into the guest',
     body:'Types the text key by key, as if on the guest keyboard. '+
@@ -1705,15 +1748,24 @@ function makeRfbSession(key,vmId,canvasId,statusId){
     if(e.key.length===1)return e.key.charCodeAt(0);return 0;};
    canvas.addEventListener('keydown',e=>{
     /* Ctrl+Shift+V/C are MosVM clipboard shortcuts, never sent to
-       the guest; plain Ctrl+V still goes to the guest as usual. */
-    if(e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey){
+       the guest. Plain Ctrl+V is intercepted too (1.6.1, setting
+       'Ctrl+V pastes here', default on) so paste works in CLI
+       guests; when off, Ctrl+V goes to the guest as usual. Other
+       Ctrl combos (Ctrl+C etc.) always go to the guest. */
+    if(e.ctrlKey&&!e.altKey&&!e.metaKey){
      const lk=e.key.toLowerCase();
-     if(lk==='v'){e.preventDefault();cur().pasteFromBrowser();return;}
-     if(lk==='c'){e.preventDefault();cur().copyGuestClipboard();return;}}
+     if(e.shiftKey&&lk==='v'){e.preventDefault();
+      cur().pasteFromBrowser();return;}
+     if(e.shiftKey&&lk==='c'){e.preventDefault();
+      cur().copyGuestClipboard();return;}
+     if(!e.shiftKey&&lk==='v'&&pasteInterceptOn()){
+      e.preventDefault();cur().pasteFromBrowser();return;}}
     const k=keysym(e);
     if(k){cur().keySend(k,true);e.preventDefault();}});
    canvas.addEventListener('keyup',e=>{
-    if(e.ctrlKey&&e.shiftKey&&['v','c'].includes(e.key.toLowerCase())){
+    if(e.ctrlKey&&!e.altKey&&!e.metaKey&&
+     ((e.shiftKey&&['v','c'].includes(e.key.toLowerCase()))||
+      (!e.shiftKey&&e.key.toLowerCase()==='v'&&pasteInterceptOn()))){
      e.preventDefault();return;}
     const k=keysym(e);
     if(k){cur().keySend(k,false);e.preventDefault();}});
@@ -1823,18 +1875,20 @@ function consoleTab(v){const info=S.consoleInfo;
    <button class="btn sm" data-act="console-cad">Ctrl+Alt+Del</button>
    <button class="btn sm" data-act="console-fullscreen">Fullscreen</button>
    <button class="btn sm" data-act="console-paste"
-    title="Send your browser clipboard to the guest clipboard (Ctrl+Shift+V in the console), then Ctrl+V inside the guest">Paste to guest</button>
+    title="Paste your browser clipboard into the guest — typed key by key so CLI guests work, and set as guest clipboard (Ctrl+V or Ctrl+Shift+V in the console)">Paste to guest</button>
    <button class="btn sm" data-act="console-type"
     title="Type text into the guest key by key — fallback where the guest clipboard does not work">Type text…</button>
    <button class="btn sm" data-act="console-copyclip"
     title="Copy the last guest clipboard text received (Ctrl+Shift+C in the console) to your browser clipboard">Copy guest clipboard</button>
+   ${pasteInterceptToggle()}
   </div>
-  <p class="small muted" style="line-height:1.6">Clipboard is text-only
-   (Latin-1) and needs VMware Tools / a VNC clipboard agent in the guest:
-   <b>Paste to guest</b> sets the guest clipboard, then press Ctrl+V inside
-   the guest. <b>Type text…</b> types key by key and works anywhere, but
-   the guest keyboard layout applies. Copying inside the guest sends its
-   clipboard back here automatically.</p>
+  <p class="small muted" style="line-height:1.6">Click the screen, then
+   <b>Ctrl+V</b> pastes your clipboard: MosVM types it into the guest
+   (so CLI guests with no clipboard agent work) and sets the guest
+   clipboard (text-only, Latin-1; clipboard sync needs VMware Tools /
+   a VNC agent). Guest keyboard layout applies to typed symbols.
+   Untick <b>Ctrl+V pastes here</b> to send raw Ctrl+V to the guest.
+   Ctrl+Shift+C copies the guest clipboard back.</p>
   <p class="small muted" id="consoleStatus">${CONSOLE.ws&&String(CONSOLE.vmId)===String(v.id)?'Connected — click the screen for keyboard/mouse.':'Not connected.'}</p>
   <div id="consoleWrap" style="background:#000;border-radius:8px;overflow:auto;max-height:70vh">
    <canvas id="consoleCanvas" class="concanvas" tabindex="0" width="640" height="400"
@@ -1962,7 +2016,7 @@ function viewConsoles(){
      <button class="btn sm" data-act="pane-disconnect" data-key="${esc(p.key)}">Disconnect</button>
      <button class="btn sm" data-act="pane-cad" data-key="${esc(p.key)}">Ctrl+Alt+Del</button>
      <button class="btn sm" data-act="pane-paste" data-key="${esc(p.key)}"
-      title="Send your browser clipboard to this guest (Ctrl+Shift+V in the console)">Paste</button>
+      title="Paste your browser clipboard into this guest — typed so CLI guests work (Ctrl+V or Ctrl+Shift+V)">Paste</button>
      <button class="btn sm" data-act="pane-type" data-key="${esc(p.key)}"
       title="Type text into this guest key by key">Type…</button>
      <button class="btn sm" data-act="pane-copyclip" data-key="${esc(p.key)}"
@@ -2039,7 +2093,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.6.0" alt="MosVM">
+   <img src="/icon.png?v=1.6.1" alt="MosVM">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2047,11 +2101,12 @@ async function renderPopout(){
     <button class="btn sm" data-act="popout-disconnect">Disconnect</button>
     <button class="btn sm" data-act="popout-cad">Ctrl+Alt+Del</button>
     <button class="btn sm" data-act="popout-paste"
-     title="Send your browser clipboard to the guest clipboard (Ctrl+Shift+V in the console), then Ctrl+V inside the guest">Paste to guest</button>
+     title="Paste your browser clipboard into the guest — typed key by key so CLI guests work, and set as guest clipboard (Ctrl+V or Ctrl+Shift+V in the console)">Paste to guest</button>
     <button class="btn sm" data-act="popout-type"
      title="Type text into the guest key by key — fallback where the guest clipboard does not work">Type text…</button>
     <button class="btn sm" data-act="popout-copyclip"
      title="Copy the last guest clipboard text received (Ctrl+Shift+C in the console)">Copy guest clipboard</button>
+    ${pasteInterceptToggle()}
     <button class="btn sm" data-act="popout-fullscreen">Fullscreen</button>
     ${themeSwitcher()}
     <button class="btn sm" data-act="popout-close">Close window</button>
@@ -3699,9 +3754,9 @@ const SHORTCUTS=[
   ['o','Open the selected VM console tab'],
   ['x or Space','Tick / untick the selected VM for bulk actions']]],
  ['Console (single, multi and pop-out)',[
-  ['Ctrl+Shift+V','Paste your clipboard into the guest clipboard'],
-  ['Ctrl+Shift+C','Copy guest clipboard text to your browser'],
-  ['Ctrl+V','Paste inside the guest (sent to the guest as usual)']]]];
+  ['Ctrl+V','Paste your clipboard into the guest — typed, so CLI guests work (toggle: Ctrl+V pastes here)'],
+  ['Ctrl+Shift+V','Same paste, always intercepted'],
+  ['Ctrl+Shift+C','Copy guest clipboard text to your browser']]]];
 function openShortcutsHelp(){
  S.modalOpen=true;
  $('#modalRoot').innerHTML=`<div class="modalback">
@@ -3865,6 +3920,7 @@ document.addEventListener('click',async e=>{
  else if(act==='console-cad')singleConsole().cad();
  else if(act==='console-fullscreen'){const w=document.getElementById('consoleWrap');
   if(w&&w.requestFullscreen)w.requestFullscreen();}
+ else if(act==='paste-intercept')setPasteIntercept(el.checked);
  else if(act==='console-paste')await singleConsole().pasteFromBrowser();
  else if(act==='console-type')await singleConsole().typeFromPrompt();
  else if(act==='console-copyclip')await singleConsole().copyGuestClipboard();

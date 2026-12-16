@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.6.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.6.1**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -141,7 +141,7 @@ persists in the `mosvm_mosvm-data` volume.
 - **Health alerts (1.1.0)**: thresholds (disk 90/95), unreachable,
   refresh failures, missing/unexpectedly-stopped VMs; alerts centre
   with ack/snooze; SMTP + webhook only once configured and enabled.
-- **Command palette, shortcuts & console clipboard (1.6.0)**:
+- **Command palette, shortcuts & console clipboard (1.6.1)**:
   Ctrl+K fuzzy-searches VMs, per-VM actions (console/pop-out/power/
   snapshot/clone/delete), pages, hosts, folders and global actions —
   RBAC-filtered, recent commands, full keyboard navigation, and
@@ -149,10 +149,13 @@ persists in the `mosvm_mosvm-data` volume.
   shortcuts throughout (`/` search, `?` help, `[`/`]`/`b` panels,
   `v`/`w`/`m` pages, `r` refresh, `j`/`k` VM list) that never fire
   while typing or in a console. Console clipboard in single, multi
-  and pop-out consoles: Paste to guest (RFB ClientCutText,
-  Ctrl+Shift+V), guest copy back to your browser (ServerCutText,
-  Ctrl+Shift+C), and a Type text… key-by-key fallback — text-only,
-  Latin-1, needs VMware Tools/a VNC clipboard agent in the guest.
+  and pop-out consoles: Ctrl+V (or Ctrl+Shift+V) pastes your
+  clipboard by typing it into the guest and setting the guest
+  clipboard (RFB ClientCutText), so paste works in CLI guests with
+  no clipboard agent; guest copy back to your browser
+  (ServerCutText, Ctrl+Shift+C) and a Type text… fallback. Text-only,
+  Latin-1; clipboard sync alone needs VMware Tools/a VNC agent.
+  A "Ctrl+V pastes here" toggle restores raw Ctrl+V to the guest.
 - **Syslog streaming out (1.5.0)**: stream audit, task, alert and
   host/VM events to multiple syslog destinations — UDP, TCP or TLS,
   RFC 5424 with structured data (source, action, user, VM, host,

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.1 — Ctrl+V paste works in CLI guests
+
+- Plain **Ctrl+V** in a console (single, multi-console panes and
+  pop-out) is now intercepted by default: MosVM reads your browser
+  clipboard, sets the guest clipboard (RFB ClientCutText) **and**
+  types the text key by key, so paste works in a Linux CLI guest
+  with no VMware Tools / VNC clipboard agent. The Ctrl+V key itself
+  is never sent to the guest, so GUI guests do not paste twice, and
+  held Ctrl/Shift modifiers are released first so typed text does
+  not arrive as control characters.
+- If the browser blocks clipboard access, a paste box appears and
+  the entered text is pasted the same way. A toast explains that
+  clipboard sync alone needs Tools/an agent and typing is the
+  fallback (guest keyboard layout applies to symbols).
+- **Ctrl+V pastes here** toggle in the console toolbar (remembered
+  per browser) turns interception off and sends raw Ctrl+V to the
+  guest; Ctrl+Shift+V always pastes, Ctrl+Shift+C copies the guest
+  clipboard, and other Ctrl combos (Ctrl+C etc.) always go to the
+  guest.
+
 ## 1.6.0 — Command palette, keyboard shortcuts, console clipboard
 
 - **Ctrl+K command palette** (also the Commands button in the header):
