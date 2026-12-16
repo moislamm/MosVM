@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.9"
+VERSION = "1.3.10"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -6944,8 +6944,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes(200, data, "text/html; charset=utf-8",
                                 {"Cache-Control": "no-cache"})
                 return
-            if self.command == "GET" and path in ("/icon.png", "/favicon.ico"):
-                data = static_file("icon.png")
+            if self.command == "GET" and path in ("/icon.png", "/favicon.png", "/favicon.ico"):
+                data = static_file("favicon.png" if "favicon" in path else "icon.png")
                 if data is None:
                     self.error(404, "icon not found")
                 else:

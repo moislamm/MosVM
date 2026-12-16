@@ -21,7 +21,8 @@ WORKDIR /app
 COPY app.py /app/app.py
 COPY index.html /app/index.html
 COPY icon.png /app/icon.png
-RUN chmod 644 /app/app.py /app/index.html /app/icon.png
+COPY favicon.png /app/favicon.png
+RUN chmod 644 /app/app.py /app/index.html /app/icon.png /app/favicon.png
 
 USER mosvm
 VOLUME ["/data"]

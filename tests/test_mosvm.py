@@ -2163,10 +2163,18 @@ def test_138_disk_label():
 
 def test_139_icon_full():
     html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
-    check("139 header icon contain", ".topbar .brand img{width:46px;height:46px;flex:0 0 auto;border-radius:12px;object-fit:contain" in html)
-    check("139 narrow icon contain", ".topbar .brand img{width:36px;height:36px;border-radius:10px}" in html)
-    check("139 login icon contain", ".authcard .logo{width:88px;height:88px;border-radius:22px;object-fit:contain" in html)
+    check("139 header icon contain", ".topbar .brand img{width:52px;height:52px;flex:0 0 auto;padding:5px;background:#e8ebee;border-radius:14px;object-fit:contain" in html)
+    check("139 narrow icon contain", ".topbar .brand img{width:42px;height:42px;padding:4px;border-radius:11px}" in html)
+    check("139 login icon contain", ".authcard .logo{width:96px;height:96px;padding:8px;background:#e8ebee;border-radius:24px;object-fit:contain" in html)
     check("139 no circular crop", "border-radius:9999px;object-fit:cover" not in html)
+
+def test_1310_icon_padding():
+    html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    check("1310 header icon padded tile", "width:52px;height:52px;flex:0 0 auto;padding:5px;background:#e8ebee" in html)
+    check("1310 narrow icon padded tile", "width:42px;height:42px;padding:4px" in html)
+    check("1310 login icon padded tile", "width:96px;height:96px;padding:8px;background:#e8ebee" in html)
+    check("1310 favicon padded asset", 'href="/favicon.png"' in html and (Path(__file__).resolve().parent.parent / "favicon.png").exists())
+    check("1310 all logos authcard", html.count('class="logo"') == 4)
 
 
 def test_139_folder_reconcile():
@@ -2243,7 +2251,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_139_folder_reconcile(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_139_folder_reconcile(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

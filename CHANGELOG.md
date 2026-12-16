@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.10 — 2026-12-16
+
+- **Mo-icon fully visible with breathing room**: the portrait artwork
+  runs edge-to-edge (cap at the top, shoulders in the bottom
+  corners), so the rounded tile corners still clipped it. The icon
+  now sits in a padded light tile (52px header / 42px narrow / 96px
+  login, `object-fit:contain`) so the whole portrait is inside the
+  corners with margin to spare.
+
+
 ## 1.3.9 — 2026-12-16
 
 - **Mo-icon shows in full in the header and on login/setup**: the
