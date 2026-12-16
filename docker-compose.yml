@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: mosvm:1.4.0
+    image: mosvm:1.4.1
     container_name: mosvm-app
     restart: unless-stopped
     mem_limit: 512m

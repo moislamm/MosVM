@@ -5,10 +5,13 @@ and monitor VMs from the browser, agentlessly. MosVM runs in Docker (on the
 NetBox VM, 192.168.1.20) and drives the Mint host remotely over SSH using the
 already-installed `vmrun`. **Nothing is installed on the Mint host.**
 
-Version **1.4.0**. GUI: Option B1 — Enterprise Ops.
+Version **1.4.1**. GUI: Option B1 — Enterprise Ops.
 
 ## Screenshots (dark theme, demo data)
 
+![Sidebar expanded](docs/screenshots/sidebar-expanded-dark.png)
+![Sidebar collapsed](docs/screenshots/sidebar-collapsed-dark.png)
+![Pinned logs panel](docs/screenshots/bottom-panel-scrolled-dark.png)
 ![Screen wall](docs/screenshots/screen-wall-dark.png)
 ![Multi-console](docs/screenshots/multi-console-dark.png)
 ![Console](docs/screenshots/console-dark.png)
@@ -80,6 +83,14 @@ persists in the `mosvm_mosvm-data` volume.
 - **Health alerts (1.1.0)**: thresholds (disk 90/95), unreachable,
   refresh failures, missing/unexpectedly-stopped VMs; alerts centre
   with ack/snooze; SMTP + webhook only once configured and enabled.
+- **Console input fix + collapsible sidebar + pinned logs (1.4.1)**:
+  console clicks/keys survive the 30s auto-refresh and reconnects
+  (canvas listeners delegate to the current session; the inspector is
+  not re-rendered under a live console; re-renders re-bind and request
+  a full framebuffer). The left sidebar collapses to an icon rail
+  (tooltips, count badges, persisted). The VM area scrolls
+  independently while the bottom tasks/logs panel stays pinned to the
+  viewport bottom — drag or arrow-key resize, collapse, persisted.
 - **Screen wall & multi-console (1.4.0)**: live thumbnail wall
   (server-side VNC framebuffer capture over the SSH tunnel, cached,
   shared, backoff, 5/10/30s refresh, filters, tile sizes) and up to

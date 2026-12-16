@@ -2148,7 +2148,7 @@ def test_137_sticky_header_compact_menu():
           < html.index('id="layout"'))
     check("137 header height var", "--header-h" in html
           and "syncHeaderHeight" in html
-          and "top:var(--header-h)" in html)
+          and "height:calc(100dvh - var(--header-h))" in html)
     check("137 scroll padding", "scroll-padding-top" in html)
     check("137 menu auto width", ".menu{position:absolute" in html
           and "width:max-content" in html and "min-width:210px" not in html)
@@ -2285,7 +2285,42 @@ def test_140_wall_multi_console():
         check(f"140 ui {needle}", needle in html)
     check("140 single console kept", "consoleConnect" in html
           and "consoleCanvas" in html)
-    check("140 version", app.VERSION == "1.4.0")
+    check("140 version", app.VERSION == "1.4.1")
+
+
+def test_141_console_sidebar_bottom():
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    # Console input fix: delegation to current session, reuse, rebind,
+    # no inspector re-render under a live single console, focus outline.
+    for needle in ("RFB_SESSIONS[key]||this", "rebindCanvases()",
+                   "consoleLive", "updateRequest(false)",
+                   "concanvas", ".concanvas:focus",
+                   "aria-label=\"VM console screen"):
+        check(f"141 console {needle}", needle in html)
+    check("141 console no outline none on canvas",
+          'id="consoleCanvas"' in html
+          and "outline:none;cursor:crosshair" not in html)
+    check("141 consoleConnect reuses session",
+          "let sess=RFB_SESSIONS.single" in html)
+    # Collapsible sidebar: toggle, aria, persistence, rail CSS, icons.
+    for needle in ('id="sidebarToggle"', 'data-act="toggle-sidebar"',
+                   "aria-expanded", "mosvm-sidebar", "sidebar-collapsed",
+                   "PAGE_ICONS", "tree-ico", "tree-label",
+                   "toggleSidebar", "applySidebar"):
+        check(f"141 sidebar {needle}", needle in html)
+    # Pinned bottom panel: independent centre scroll, resize handle,
+    # keyboard resize, persisted height/collapsed.
+    for needle in ('id="bottomResize"', 'role="separator"',
+                   "mosvm-bottom-h", "mosvm-bottom-collapsed",
+                   "setBottomHeight", "ArrowUp", "ArrowDown",
+                   "#centre{flex:1 1 0", "overflow-y:auto",
+                   "bottom-collapsed", "--bottom-h"):
+        check(f"141 bottom {needle}", needle in html)
+    check("141 version", app.VERSION == "1.4.1")
+    check("141 icon cache-bust", "/icon.png?v=1.4.1" in html
+          and "/favicon.png?v=1.4.1" in html)
+
 
 
 if __name__ == "__main__":
@@ -2298,7 +2333,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.3.11">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.1">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -139,10 +139,33 @@ background:var(--mosnic-surface-muted)}
 .strip .meter{display:flex;gap:6px;align-items:center}
 .strip .meter .bar{width:58px}
 .strip .spacer{margin-left:auto}
-.b1{display:grid;grid-template-columns:242px minmax(0,1fr) 348px;align-items:start}
+.b1{display:grid;grid-template-columns:242px minmax(0,1fr) 348px;align-items:start;
+height:calc(100dvh - var(--header-h))}
 .b1.noinsp{grid-template-columns:242px minmax(0,1fr)}
+.b1.sidebar-collapsed{grid-template-columns:60px minmax(0,1fr) 348px}
+.b1.noinsp.sidebar-collapsed{grid-template-columns:60px minmax(0,1fr)}
+body:has(.b1){overflow:hidden}
+.b1>*{min-height:0;min-width:0}
+#sidebarToggle{flex:0 0 auto;width:38px;height:38px;border-radius:10px;
+border:1px solid var(--line);background:transparent;color:var(--topbar-ink);
+font-size:17px;line-height:1}
+#sidebarToggle:hover{border-color:var(--accent);color:var(--accent)}
+#sidebarToggle:focus-visible,.tree button:focus-visible{
+outline:3px solid var(--mosnic-focus);outline-offset:2px}
+.tree-ico{flex:0 0 auto;width:20px;text-align:center;font-size:15px;line-height:1}
+.tree-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar-collapsed .tree{padding:12px 7px;overflow-x:hidden}
+.sidebar-collapsed .tree h4,.sidebar-collapsed .tree-label,
+.sidebar-collapsed .tree .tree-note,.sidebar-collapsed .tree .tag{display:none}
+.sidebar-collapsed .tree button{justify-content:center;padding:9px 2px;position:relative}
+.sidebar-collapsed .tree .cnt,.sidebar-collapsed .tree .badge{
+position:absolute;top:1px;right:1px;background:var(--accent);
+color:var(--mosnic-on-accent);border-radius:999px;padding:0 5px;
+font-size:9.5px;font-weight:800;line-height:1.5}
+.concanvas:focus{outline:3px solid var(--accent);outline-offset:2px}
+.concanvas:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .tree{background:var(--topbar);color:var(--topbar-ink);border-right:1px solid var(--line);
-padding:15px 13px;font-size:13px;position:sticky;top:var(--header-h);max-height:calc(100dvh - var(--header-h));overflow-y:auto}
+padding:15px 13px;font-size:13px;height:100%;min-height:0;overflow-y:auto}
 html[data-theme="daylight"] .tree{background:#f8fafc}
 .tree h4{margin:16px 0 5px;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em}
 .tree button{display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;
@@ -151,12 +174,28 @@ font-size:13px;line-height:1.35}
 .tree button:hover{background:rgba(20,184,166,.12)}
 .tree button.sel{background:rgba(20,184,166,.18);color:var(--accent);font-weight:700}
 .tree .cnt{color:var(--muted);font-size:11px}
-.main{padding:16px;min-width:0;scroll-margin-top:var(--header-h)}
+.main{padding:14px 16px 12px;min-width:0;min-height:0;height:100%;
+display:flex;flex-direction:column}
+#centre{flex:1 1 0;min-height:64px;overflow-y:auto;overflow-x:hidden;
+padding-right:2px;scroll-padding-top:8px}
+#bottom{flex:0 1 auto;height:var(--bottom-h,220px);min-height:56px;
+display:flex;flex-direction:column;margin-top:10px}
+#bottom.bottom-collapsed{height:auto;min-height:0;flex:0 0 auto}
+#bottom .pane{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+#bottom .pane .log{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto}
+.bottom-resize{flex:0 0 auto;height:14px;margin:-4px 0 2px;cursor:ns-resize;
+display:flex;align-items:center;justify-content:center;border-radius:6px;
+touch-action:none}
+.bottom-resize::before{content:"";width:64px;height:4px;border-radius:99px;
+background:var(--line)}
+.bottom-resize:hover::before,.bottom-resize:focus-visible::before{background:var(--accent)}
+.bottom-resize:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:1px}
+#bottom.bottom-collapsed .bottom-resize{display:none}
 html{scroll-padding-top:calc(var(--header-h) + 8px)}
 .insp{border-left:1px solid var(--line);background:var(--card);padding:16px;
-position:sticky;top:var(--header-h);max-height:calc(100dvh - var(--header-h));overflow-y:auto}
+height:100%;min-height:0;overflow-y:auto}
 .insp h2{margin:0;font-size:16px;word-break:break-word}
-.pane{margin-top:14px;background:var(--topbar);color:var(--topbar-ink);
+.pane{margin-top:0;background:var(--topbar);color:var(--topbar-ink);
 border:1px solid var(--line);border-radius:12px;padding:12px 14px}
 html[data-theme="daylight"] .pane{background:var(--card);color:var(--ink)}
 .pane .log{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.9;
@@ -232,22 +271,40 @@ white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
 .vmthumb{width:100%;height:100%;object-fit:cover;display:block}
 .thumbnote{position:absolute;left:0;right:0;bottom:0;background:rgba(2,6,23,.78);color:#e2e8f0;
 font-size:11px;padding:4px 8px;line-height:1.4}
-@media(max-width:1240px){.b1,.b1.noinsp{grid-template-columns:220px minmax(0,1fr)}
-.insp{grid-column:2;border-left:0;border-top:1px solid var(--line);position:static;max-height:none}}
+@media(max-width:1240px){.b1,.b1.noinsp{grid-template-columns:220px minmax(0,1fr);
+grid-template-rows:minmax(0,auto) minmax(0,1fr)}
+.b1.sidebar-collapsed,.b1.noinsp.sidebar-collapsed{grid-template-columns:60px minmax(0,1fr)}
+.tree{grid-row:1/span 2}
+.main{grid-column:2;grid-row:2}
+/* inspector sits above the main column here so the bottom logs
+   panel stays pinned to the viewport bottom (1.4.1) */
+.insp{grid-column:2;grid-row:1;border-left:0;border-bottom:1px solid var(--line);
+height:auto;max-height:32dvh}}
 @media(max-width:860px){.strip{gap:3px 9px;padding:5px 12px;font-size:11px}
 .strip .meter .bar{width:38px}.topbar{padding:6px 12px;gap:6px}
 .topbar .brand img{width:42px;height:42px;padding:4px;border-radius:11px}.topbar .brand div div{display:none}
 .topbar .who{display:none}.theme button{padding:4px 6px;font-size:10.5px}
 .topbar .btn{padding:5px 9px;font-size:12px}
 .topbar input.search{padding:6px 10px}
-.b1,.b1.noinsp{grid-template-columns:minmax(0,1fr)}
-.tree{position:static;max-height:none;border-right:0;border-bottom:1px solid var(--line)}
-.insp{grid-column:1}.formgrid{grid-template-columns:1fr}
+.b1,.b1.noinsp{grid-template-columns:minmax(0,1fr);
+grid-template-rows:minmax(0,auto) minmax(0,auto) minmax(0,1fr)}
+.tree{grid-row:1;height:auto;max-height:22dvh;border-right:0;
+border-bottom:1px solid var(--line)}
+.insp{grid-column:1;grid-row:2;max-height:22dvh}.formgrid{grid-template-columns:1fr}
+.main{grid-column:1;grid-row:3}
+.b1.sidebar-collapsed,.b1.noinsp.sidebar-collapsed{
+grid-template-columns:56px minmax(0,1fr);grid-template-rows:minmax(0,auto) minmax(0,1fr)}
+.b1.sidebar-collapsed .tree{grid-row:1/span 2;height:100%;max-height:none;
+border-right:1px solid var(--line);border-bottom:0}
+.b1.sidebar-collapsed .main{grid-column:2;grid-row:2}
+.b1.sidebar-collapsed .insp{grid-column:2;grid-row:1}
+#bottom{height:min(var(--bottom-h,220px),32dvh)}
+#bottom.bottom-collapsed{height:auto}
 .topbar input.search{max-width:none;order:5;flex-basis:100%}}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -272,7 +329,12 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  tab:'summary',checked:new Set(),views:[],columns:Object.fromEntries(
  COLUMNS.map(([k])=>[k,savedCols[k]!==false])),
  filters:{q:'',state:'',folder:'',owner:'',health:'',tag:'',templateOnly:false},
- bottomTab:'tasks',bottomQ:'',bottomCollapsed:false,menuFor:null,colMenu:false,
+ bottomTab:'tasks',bottomQ:'',
+ bottomCollapsed:(()=>{try{return localStorage.getItem('mosvm-bottom-collapsed')==='1'}catch(e){return false}})(),
+ bottomH:(()=>{try{const n=parseInt(localStorage.getItem('mosvm-bottom-h')||'',10);
+  return n>=90&&n<=900?n:220}catch(e){return 220}})(),
+ sidebarCollapsed:(()=>{try{return localStorage.getItem('mosvm-sidebar')==='collapsed'}catch(e){return false}})(),
+ menuFor:null,colMenu:false,
  provMode:'clone',provSource:'',hostAuth:{},hostTest:{},approvalsStatus:'pending',
  tasksStatus:'',tasksQ:'',auditQ:'',auditAction:'',auditUser:'',auditRows:null,
  users:null,roles:null,editingUser:null,definitions:null,reportPreview:null,
@@ -509,7 +571,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -517,7 +579,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -546,7 +608,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.0" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -602,9 +664,16 @@ async function refreshOverview(force){const d=await api('/api/overview');
  const active=document.activeElement;
  const typing=active&&['INPUT','TEXTAREA','SELECT'].includes(active.tagName)
   &&active.closest('#centre,#inspector');
+ const consoleLive=S.page==='vms'&&S.tab==='console'
+  &&!!RFB_SESSIONS.single?.ws;
  if(force||(!typing&&!portalOpen())){
   if(!force&&['wall','consoles'].includes(S.page)){
    /* keep live canvases/tiles; badges+strip+tree already updated */
+  }else if(!force&&consoleLive){
+   /* 1.4.1: never re-render the inspector under a live console —
+      it destroyed #consoleCanvas (and focus) every 30s, leaving an
+      unbound canvas that swallowed clicks/keys. Centre still updates. */
+   preserveScroll(()=>renderCentre());
   }else preserveScroll(()=>{renderCentre();renderInspector();});
  }
  renderBottom();}
@@ -636,7 +705,11 @@ function renderShell(){const u=S.user||{};
  $('#app').innerHTML=`
  <div class="appheader" id="appHeader">
  <header class="topbar">
-  <div class="brand"><img src="/icon.png?v=1.4.0" alt="Mo">
+  <button type="button" id="sidebarToggle" data-act="toggle-sidebar"
+   aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
+   aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
+   title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
+  <div class="brand"><img src="/icon.png?v=1.4.1" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -649,13 +722,32 @@ function renderShell(){const u=S.user||{};
  </header>
  <div class="strip" id="strip"></div>
  </div>
- <div class="b1" id="layout">
+ <div class="b1${S.sidebarCollapsed?' sidebar-collapsed':''}" id="layout">
   <aside class="tree" id="tree"></aside>
   <main class="main"><div id="centre"></div><div id="bottom"></div></main>
   <aside class="insp" id="inspector"></aside>
  </div>`;
  renderBadges();renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
- syncHeaderHeight();}
+ applySidebar();applyBottomHeight();syncHeaderHeight();}
+function applySidebar(){const layout=$('#layout'),t=$('#sidebarToggle');
+ if(layout)layout.classList.toggle('sidebar-collapsed',S.sidebarCollapsed);
+ if(t){t.setAttribute('aria-expanded',S.sidebarCollapsed?'false':'true');
+  const label=S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar';
+  t.setAttribute('aria-label',label);t.title=label;
+  t.textContent=S.sidebarCollapsed?'»':'«';}}
+function toggleSidebar(){S.sidebarCollapsed=!S.sidebarCollapsed;
+ try{localStorage.setItem('mosvm-sidebar',
+  S.sidebarCollapsed?'collapsed':'expanded');}catch(e){}
+ applySidebar();}
+function applyBottomHeight(){
+ document.documentElement.style.setProperty('--bottom-h',S.bottomH+'px');
+ const h=document.getElementById('bottomResize');
+ if(h)h.setAttribute('aria-valuenow',String(S.bottomH));}
+function setBottomHeight(px,persist=true){
+ const max=Math.max(120,Math.floor(window.innerHeight*0.65));
+ S.bottomH=Math.round(Math.min(max,Math.max(90,px)));
+ applyBottomHeight();
+ if(persist){try{localStorage.setItem('mosvm-bottom-h',String(S.bottomH));}catch(e){}}}
 function syncHeaderHeight(){const h=document.getElementById('appHeader');if(!h)return;
  const set=()=>document.documentElement.style.setProperty('--header-h',h.offsetHeight+'px');
  set();if(window.ResizeObserver&&!h._ro){h._ro=new ResizeObserver(set);h._ro.observe(h);}}
@@ -708,34 +800,43 @@ function allTags(){const set=new Map();
  if(vms().some(v=>v.critical))set.set('CRITICAL',vms().filter(v=>v.critical).length);
  if(vms().some(v=>v.template))set.set('TEMPLATE',vms().filter(v=>v.template).length);
  return [...set.entries()].sort((a,b)=>a[0].localeCompare(b[0]));}
+const PAGE_ICONS={vms:'\u25A6',wall:'\u25A4',consoles:'\u229E',hosts:'\u25A5',
+ provision:'+',templates:'\u29C9',isos:'\u25CE',networks:'\u2318',
+ snapshots:'\u21BA',schedules:'\u25F7',policies:'\u00A7',alerts:'\u26A0',
+ backups:'\u2913',maintenance:'\u2699',chargeback:'\u00A3',ovf:'\u21C4',
+ api:'{}',identity:'\u26BF',reports:'\u25A5',logs:'\u2630',users:'\u265F',
+ approvals:'\u2713',tasks:'\u2611',host:'\u2318',help:'?'};
+function treeBtn(attrs,icon,label,count,sel,extra='',ariaLabel=''){
+ const aria=(ariaLabel||label)+(count!==''&&count!=null?' ('+count+')':'');
+ return `<button ${attrs} class="${sel?'sel':''}" title="${esc(aria)}"
+  aria-label="${esc(aria)}"><span class="tree-ico" aria-hidden="true">${icon}</span><span class="tree-label">${extra}${esc(label)}</span>${count!==''&&count!=null?`<span class="cnt">${esc(count)}</span>`:''}</button>`;}
 function renderTree(){const el=$('#tree');if(!el)return;const c=counts();
- el.innerHTML=`<b>Inventory</b>
-  <button data-act="tree-all" class="${S.page==='vms'&&!S.filters.folder&&!S.filters.tag?'sel':''}">
-   <span>All VMs</span><span class="cnt">${esc(c.total??vms().length)}</span></button>
+ el.setAttribute('aria-label','Inventory sidebar');
+ el.innerHTML=`<b class="tree-label" style="padding:0 9px">Inventory</b>
+  ${treeBtn('data-act="tree-all"','\u25A6','All VMs',c.total??vms().length,
+   S.page==='vms'&&!S.filters.folder&&!S.filters.tag)}
   <h4>Folders</h4>
-  ${folders().map(([f,n])=>`<button data-act="tree-folder" data-folder="${esc(f)}"
-   class="${S.filters.folder===f?'sel':''}"><span>▸ ${esc(f)}</span>
-   <span class="cnt">${esc(n)}</span></button>`).join('')}
+  ${folders().map(([f,n])=>treeBtn(
+   `data-act="tree-folder" data-folder="${esc(f)}"`,'\u25B8',f,n,
+   S.filters.folder===f)).join('')}
   <h4>Tags</h4>
-  ${allTags().map(([t,n])=>`<button data-act="tree-tag" data-tag="${esc(t)}"
-   class="${S.filters.tag===t?'sel':''}"><span>${tagChip(t)}</span>
-   <span class="cnt">${esc(n)}</span></button>`).join('')}
+  ${allTags().map(([t,n])=>treeBtn(
+   `data-act="tree-tag" data-tag="${esc(t)}"`,'#','',n,
+   S.filters.tag===t,tagChip(t),t)).join('')}
   <h4>Manage</h4>
-  ${PAGES.filter(([p])=>pageVisible(p)).map(([p,label])=>
-   `<button data-act="goto" data-page="${p}" class="${S.page===p?'sel':''}">
-    <span>${esc(label)}</span>${p==='approvals'&&c.pending_approvals?
-    `<span class="badge">${esc(c.pending_approvals)}</span>`:
-    p==='tasks'&&c.running_tasks?`<span class="badge">${esc(c.running_tasks)}</span>`:''}
-   </button>`).join('')}
+  ${PAGES.filter(([p])=>pageVisible(p)).map(([p,label])=>{
+   const badge=p==='approvals'&&c.pending_approvals?c.pending_approvals:
+    p==='tasks'&&c.running_tasks?c.running_tasks:'';
+   return `<button data-act="goto" data-page="${p}" class="${S.page===p?'sel':''}"
+    title="${esc(label)}" aria-label="${esc(label)}"><span class="tree-ico" aria-hidden="true">${esc(PAGE_ICONS[p]||'\u2022')}</span><span class="tree-label">${esc(label)}</span>${badge!==''?`<span class="badge">${esc(badge)}</span>`:''}</button>`;}).join('')}
   <h4>Hosts</h4>
-  ${hosts().length>1?`<button data-act="tree-host" data-id="all"
-    class="${S.hostFilter==='all'?'sel':''}"><span>All hosts (fleet)</span>
-    <span class="cnt">${esc(allVms().length)}</span></button>`:''}
-  ${hosts().map(h=>`<button data-act="tree-host" data-id="${esc(h.id)}"
-    class="${String(S.hostFilter)===String(h.id)?'sel':''}">
-    <span><span class="dot ${h.configured?(h.state==='disconnected'?'bad':''):'grey'}"></span>${esc(h.name||h.address||'Not configured')}${h.is_primary?' ★':''}</span>
-    <span class="cnt">${esc(h.vm_count??'')}</span></button>`).join('')}
-  <div class="small" style="line-height:1.7;padding:0 9px">
+  ${hosts().length>1?treeBtn('data-act="tree-host" data-id="all"','\u25A5',
+    'All hosts (fleet)',allVms().length,S.hostFilter==='all'):''}
+  ${hosts().map(h=>treeBtn(`data-act="tree-host" data-id="${esc(h.id)}"`,
+    `<span class="dot ${h.configured?(h.state==='disconnected'?'bad':''):'grey'}" style="margin:0"></span>`,
+    (h.name||h.address||'Not configured')+(h.is_primary?' \u2605':''),
+    h.vm_count??'',String(S.hostFilter)===String(h.id))).join('')}
+  <div class="small tree-note" style="line-height:1.7;padding:0 9px">
    <span class="muted">Agentless SSH/vmrun — nothing installed on hosts.</span></div>`;}
 function gotoPage(p){S.page=p;S.menuFor=null;S.colMenu=false;
  renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
@@ -820,6 +921,8 @@ function readHostForm(prefix){const form=$(`.hostForm[data-prefix="${prefix}"]`)
 
 /* ---------- centre dispatch ---------- */
 function renderCentre(){const el=$('#centre');if(!el)return;
+ const focusedCanvasId=document.activeElement?.classList?.contains('concanvas')
+  ?document.activeElement.id:null;
  const layout=$('#layout');
  if(layout)layout.classList.toggle('noinsp',S.page!=='vms');
  const fn={vms:viewVms,wall:viewWall,consoles:viewConsoles,hosts:viewHosts,provision:viewProvision,
@@ -830,7 +933,9 @@ function renderCentre(){const el=$('#centre');if(!el)return;
   reports:viewReports,logs:viewLogs,users:viewUsers,
   approvals:viewApprovals,tasks:viewTasks,host:viewHost,
   help:viewHelp}[S.page]||viewVms;
- el.innerHTML=maintenanceBanner()+fn();bindCentre();}
+ el.innerHTML=maintenanceBanner()+fn();bindCentre();rebindCanvases();
+ if(focusedCanvasId){const c=document.getElementById(focusedCanvasId);
+  if(c)c.focus();}}
 function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='users'&&S.users===null)loadUsers();
  if(S.page==='reports'&&S.definitions===null)loadDefinitions();
@@ -992,6 +1097,7 @@ function detailVm(){const v=selectedVm();if(!v)return null;
  const d=S.detail&&!S.detail.error?(S.detail.vm||S.detail):{};
  return {...v,...d,id:v.id,name:d.name||v.name};}
 function renderInspector(){const el=$('#inspector');if(!el)return;
+ const consoleWasFocused=document.activeElement?.id==='consoleCanvas';
  if(S.page!=='vms'){el.innerHTML='';el.style.display='none';return;}
  el.style.display='';
  const v=selectedVm();
@@ -1021,7 +1127,10 @@ function renderInspector(){const el=$('#inspector');if(!el)return;
   <div class="tabs">${tabs.map(([k,l])=>`<button data-act="insp-tab" data-tab="${k}"
    class="${S.tab===k?'active':''}">${l}</button>`).join('')}</div>
   <div id="inspBody">${inspectorTab(v)}</div>
-  ${hostCardHtml()}`;}
+  ${hostCardHtml()}`;
+ rebindCanvases();
+ if(consoleWasFocused){const c=document.getElementById('consoleCanvas');
+  if(c)c.focus();}}
 function hostCardHtml(){const h=host();
  return `<div class="card" style="margin-top:16px"><div class="card-head">
    <h3>Host — SSH</h3>
@@ -1226,22 +1335,30 @@ function makeRfbSession(key,vmId,canvasId,statusId){
    const canvas=this.canvas();
    if(!canvas||canvas.dataset.bound===this.key)return;
    canvas.dataset.bound=this.key;
-   const pos=e=>{const r=canvas.getBoundingClientRect();
-    return [Math.max(0,Math.min(this.w-1,Math.round((e.clientX-r.left)*this.w/r.width))),
-            Math.max(0,Math.min(this.h-1,Math.round((e.clientY-r.top)*this.h/r.height)))];};
-   canvas.addEventListener('mousemove',e=>{const[x,y]=pos(e);
-    this.pointer(x,y,this.buttons);});
+   /* 1.4.1: listeners must delegate to the CURRENT session for this
+      key, never close over the session object that first bound the
+      canvas. consoleConnect() used to create a fresh session while
+      the bound-guard kept listeners pointing at the old dead one,
+      so clicks/keys went nowhere after a reconnect. */
+   const key=this.key;
+   const cur=()=>RFB_SESSIONS[key]||this;
+   const pos=e=>{const sess=cur(),r=canvas.getBoundingClientRect();
+    return [Math.max(0,Math.min(sess.w-1,Math.round((e.clientX-r.left)*sess.w/r.width))),
+            Math.max(0,Math.min(sess.h-1,Math.round((e.clientY-r.top)*sess.h/r.height)))];};
+   canvas.addEventListener('mousemove',e=>{const sess=cur();const[x,y]=pos(e);
+    sess.pointer(x,y,sess.buttons);});
    canvas.addEventListener('mousedown',e=>{canvas.focus();
-    if(this.key!=='single')setActivePane(this.key);
-    this.buttons|=[1,2,4][e.button]||1;const[x,y]=pos(e);
-    this.pointer(x,y,this.buttons);e.preventDefault();});
-   canvas.addEventListener('mouseup',e=>{
-    this.buttons&=~([1,2,4][e.button]||1);const[x,y]=pos(e);
-    this.pointer(x,y,this.buttons);e.preventDefault();});
+    if(key!=='single')setActivePane(key);
+    const sess=cur();
+    sess.buttons|=[1,2,4][e.button]||1;const[x,y]=pos(e);
+    sess.pointer(x,y,sess.buttons);e.preventDefault();});
+   canvas.addEventListener('mouseup',e=>{const sess=cur();
+    sess.buttons&=~([1,2,4][e.button]||1);const[x,y]=pos(e);
+    sess.pointer(x,y,sess.buttons);e.preventDefault();});
    canvas.addEventListener('contextmenu',e=>e.preventDefault());
-   canvas.addEventListener('wheel',e=>{const[x,y]=pos(e);
-    const bit=e.deltaY<0?8:16;this.pointer(x,y,this.buttons|bit);
-    this.pointer(x,y,this.buttons);e.preventDefault();},{passive:false});
+   canvas.addEventListener('wheel',e=>{const sess=cur();const[x,y]=pos(e);
+    const bit=e.deltaY<0?8:16;sess.pointer(x,y,sess.buttons|bit);
+    sess.pointer(x,y,sess.buttons);e.preventDefault();},{passive:false});
    const keys={Enter:0xff0d,Backspace:0xff08,Tab:0xff09,Escape:0xff1b,
     Delete:0xffff,Insert:0xff63,Home:0xff50,End:0xff57,PageUp:0xff55,
     PageDown:0xff56,ArrowLeft:0xff51,ArrowUp:0xff52,ArrowRight:0xff53,
@@ -1251,11 +1368,11 @@ function makeRfbSession(key,vmId,canvasId,statusId){
     if(/^F\d+$/.test(e.key))return 0xffbd+parseInt(e.key.slice(1),10);
     if(e.key.length===1)return e.key.charCodeAt(0);return 0;};
    canvas.addEventListener('keydown',e=>{const k=keysym(e);
-    if(k){this.keySend(k,true);e.preventDefault();}});
+    if(k){cur().keySend(k,true);e.preventDefault();}});
    canvas.addEventListener('keyup',e=>{const k=keysym(e);
-    if(k){this.keySend(k,false);e.preventDefault();}});
+    if(k){cur().keySend(k,false);e.preventDefault();}});
    canvas.addEventListener('focus',()=>{
-    if(this.key!=='single')setActivePane(this.key);});
+    if(key!=='single')setActivePane(key);});
   },
   async connect(){
    this.disconnect(true);
@@ -1306,8 +1423,27 @@ function makeRfbSession(key,vmId,canvasId,statusId){
  RFB_SESSIONS[key]=sess;
  return sess;
 }
-function singleConsole(){return RFB_SESSIONS.single||
- makeRfbSession('single',S.selectedId,'consoleCanvas','consoleStatus');}
+function singleConsole(){const sess=RFB_SESSIONS.single;
+ if(sess)return sess;
+ return makeRfbSession('single',S.selectedId,'consoleCanvas','consoleStatus');}
+/* 1.4.1: after any render that may have replaced a console canvas,
+   re-bind input, restore the framebuffer size and ask the server for
+   a full (non-incremental) update so the new canvas is not blank. */
+function rebindCanvases(){
+ Object.values(RFB_SESSIONS).forEach(sess=>{
+  const canvas=sess.canvas();
+  if(!canvas)return;
+  sess.bindCanvas();
+  if(sess.gotInit&&sess.w&&sess.h){
+   if(canvas.width!==sess.w||canvas.height!==sess.h){
+    canvas.width=sess.w;canvas.height=sess.h;}
+   if(sess.ws&&sess.ws.readyState===1)sess.updateRequest(false);
+   sess.status('Connected ('+sess.w+'\u00D7'+sess.h+
+    ') \u2014 click the screen for keyboard/mouse.');
+  }else if(sess.ws){
+   sess.status('Connecting\u2026');
+  }
+ });}
 let CONSOLE={get ws(){return RFB_SESSIONS.single?.ws||null;},
  get vmId(){return RFB_SESSIONS.single?.vmId||null;}};
 function consoleStatus(msg){const el=document.getElementById('consoleStatus');
@@ -1341,8 +1477,9 @@ function consoleTab(v){const info=S.consoleInfo;
   </div>
   <p class="small muted" id="consoleStatus">${CONSOLE.ws&&String(CONSOLE.vmId)===String(v.id)?'Connected — click the screen for keyboard/mouse.':'Not connected.'}</p>
   <div id="consoleWrap" style="background:#000;border-radius:8px;overflow:auto;max-height:70vh">
-   <canvas id="consoleCanvas" tabindex="0" width="640" height="400"
-    style="display:block;width:100%;height:auto;outline:none;cursor:crosshair"></canvas></div>
+   <canvas id="consoleCanvas" class="concanvas" tabindex="0" width="640" height="400"
+    aria-label="VM console screen — click to focus keyboard and mouse"
+    style="display:block;width:100%;height:auto;cursor:crosshair"></canvas></div>
   ${vmCan(v,'operate')?`<form id="consoleForm" data-id="${esc(v.id)}">
    <label class="check"><input type="checkbox" name="enabled" ${enabled?'checked':''}>
     Enable VNC console</label>
@@ -1355,7 +1492,15 @@ function consoleTab(v){const info=S.consoleInfo;
   </form>`:'<p class="small muted">Console settings need operate permission.</p>'}`;}
 function consoleDisconnect(silent){singleConsole().disconnect(silent);}
 async function consoleConnect(id){
- const sess=makeRfbSession('single',id,'consoleCanvas','consoleStatus');
+ /* 1.4.1: reuse the existing single session for the same VM instead
+    of replacing it (which orphaned the canvas listeners). */
+ let sess=RFB_SESSIONS.single;
+ if(!sess||String(sess.vmId)!==String(id)){
+  if(sess)sess.disconnect(true);
+  sess=makeRfbSession('single',id,'consoleCanvas','consoleStatus');
+ }
+ sess.canvasId='consoleCanvas';sess.statusId='consoleStatus';
+ sess.bindCanvas();
  await sess.connect();}
 async function loadConsole(id){try{S.consoleInfo=await api(
   '/api/vms/'+encodeURIComponent(id)+'/console');}
@@ -1458,8 +1603,9 @@ function viewConsoles(){
     </span></div>
    <p class="small muted" id="status-${esc(p.key)}">Not connected — click Connect.</p>
    <div class="conpane-wrap" id="wrap-${esc(p.key)}">
-    <canvas id="canvas-${esc(p.key)}" tabindex="0" width="640" height="400"
-     style="display:block;width:100%;height:auto;outline:none;cursor:crosshair"></canvas>
+    <canvas id="canvas-${esc(p.key)}" class="concanvas" tabindex="0" width="640" height="400"
+     aria-label="VM console screen — click to focus keyboard and mouse"
+     style="display:block;width:100%;height:auto;cursor:crosshair"></canvas>
    </div></div>`;}).join('');
  return card('consoles','Multi-console',
   'Up to 4 independent consoles; each session is audited',
@@ -1561,6 +1707,9 @@ function bottomRows(){const q=S.bottomQ.trim().toLowerCase();
  return rows.filter(a=>!q||[a.username,a.action,a.obj,a.object,a.detail]
   .join(' ').toLowerCase().includes(q));}
 function renderBottom(){const el=$('#bottom');if(!el)return;
+ const prevLog=el.querySelector('.log');
+ const prevScroll=prevLog?prevLog.scrollTop:0;
+ const resizeWasFocused=document.activeElement?.id==='bottomResize';
  const rows=bottomRows();
  const body=S.bottomTab==='tasks'
   ?(rows.length?rows.map(t=>`<div>${esc(fmtDate(t.created_at))} · <b>${esc(t.requested_by||'system')}</b> ·
@@ -1571,7 +1720,13 @@ function renderBottom(){const el=$('#bottom');if(!el)return;
   :(rows.length?rows.map(a=>`<div>${esc(fmtDate(a.ts||a.created_at))} · <b>${esc(a.username||'—')}</b> ·
      ${esc(a.action||'')} ${esc(a.obj||a.object||'')} ${esc(a.detail||'')}</div>`).join('')
     :'<div>No log entries match.</div>');
- el.innerHTML=`<section class="pane">
+ el.classList.toggle('bottom-collapsed',S.bottomCollapsed);
+ el.innerHTML=`<div class="bottom-resize" id="bottomResize" tabindex="0"
+   role="separator" aria-orientation="horizontal"
+   aria-label="Resize logs and activity panel"
+   aria-valuemin="90" aria-valuemax="900" aria-valuenow="${esc(S.bottomH)}"
+   title="Drag to resize · Arrow keys resize · double-click resets"></div>
+  <section class="pane" aria-label="Logs and activity">
   <div class="row">
    <div class="tabs" style="margin:0">
     <button data-act="bottom-tab" data-tab="tasks" class="${S.bottomTab==='tasks'?'active':''}">Tasks &amp; events</button>
@@ -1583,10 +1738,33 @@ function renderBottom(){const el=$('#bottom');if(!el)return;
      ?'<button class="btn sm" data-act="export-tasks">Export tasks CSV</button>'
      :(can('audit.view')?'<a class="btn sm" href="/api/audit.csv">Export audit CSV</a>':'')}
     <button class="btn sm" data-act="goto" data-page="${S.bottomTab==='tasks'?'tasks':'logs'}">Full ${S.bottomTab}</button>
-    <button class="btn sm" data-act="bottom-toggle">${S.bottomCollapsed?'Expand ▸':'Collapse ▾'}</button>
+    <button class="btn sm" data-act="bottom-toggle" aria-expanded="${S.bottomCollapsed?'false':'true'}">${S.bottomCollapsed?'Expand ▸':'Collapse ▾'}</button>
    </span></div>
   ${S.bottomCollapsed?'':`<div class="log" style="margin-top:8px">${body}</div>`}
- </section>`;}
+ </section>`;
+ applyBottomHeight();
+ const log=el.querySelector('.log');
+ if(log&&prevScroll)log.scrollTop=prevScroll;
+ const handle=document.getElementById('bottomResize');
+ if(handle){
+  handle.addEventListener('pointerdown',e=>{
+   e.preventDefault();handle.focus();
+   const startY=e.clientY,startH=S.bottomH;
+   const move=ev=>setBottomHeight(startH-(ev.clientY-startY),false);
+   const up=()=>{document.removeEventListener('pointermove',move);
+    document.removeEventListener('pointerup',up);
+    setBottomHeight(S.bottomH,true);};
+   document.addEventListener('pointermove',move);
+   document.addEventListener('pointerup',up);});
+  handle.addEventListener('keydown',e=>{
+   const step=e.shiftKey?48:16;
+   if(e.key==='ArrowUp'){setBottomHeight(S.bottomH+step);e.preventDefault();}
+   else if(e.key==='ArrowDown'){setBottomHeight(S.bottomH-step);e.preventDefault();}
+   else if(e.key==='Home'){setBottomHeight(90);e.preventDefault();}
+   else if(e.key==='End'){setBottomHeight(window.innerHeight*0.65);e.preventDefault();}});
+  handle.addEventListener('dblclick',()=>setBottomHeight(220));
+  if(resizeWasFocused)handle.focus();
+ }}
 
 /* ---------- provision ---------- */
 async function loadIsos(){try{const d=await api('/api/host/isos');S.isos=d.isos||[];const dl=document.getElementById('isoList');if(dl)dl.innerHTML=S.isos.map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('');}catch(e){S.isos=[];}}
@@ -2465,7 +2643,8 @@ document.addEventListener('click',async e=>{
     &&el.dataset.act!=='vm-menu'&&el.dataset.act!=='col-menu')
   closePortal();
  const act=el.dataset.act;
- if(act==='goto')gotoPage(el.dataset.page);
+ if(act==='toggle-sidebar')toggleSidebar();
+ else if(act==='goto')gotoPage(el.dataset.page);
  else if(act==='logout'){try{await post('/api/logout',{});}catch(err){}
   S.user=null;S.overview=null;S.status=await api('/api/status').catch(()=>S.status);
   renderLogin('Signed out.');}
@@ -2477,7 +2656,9 @@ document.addEventListener('click',async e=>{
    c.classList.toggle('collapsed',act==='collapse-all');
    const t=c.querySelector('.card-toggle');
    if(t)t.textContent=act==='collapse-all'?'▸':'▾';});
-  if(act==='collapse-all'){S.bottomCollapsed=true;}else{S.bottomCollapsed=false;}
+  S.bottomCollapsed=(act==='collapse-all');
+  try{localStorage.setItem('mosvm-bottom-collapsed',
+   S.bottomCollapsed?'1':'0');}catch(err){}
   renderBottom();}
  else if(act==='refresh-host')await busy(el,async()=>{try{
    if(S.hostFilter==='all'&&hosts().length>1){
@@ -2563,7 +2744,10 @@ document.addEventListener('click',async e=>{
  else if(act==='insp-tab'){S.tab=el.dataset.tab;renderInspector();
   if(S.tab==='monitor'&&S.history===null)loadHistory(S.selectedId);}
  else if(act==='bottom-tab'){S.bottomTab=el.dataset.tab;renderBottom();}
- else if(act==='bottom-toggle'){S.bottomCollapsed=!S.bottomCollapsed;renderBottom();}
+ else if(act==='bottom-toggle'){S.bottomCollapsed=!S.bottomCollapsed;
+  try{localStorage.setItem('mosvm-bottom-collapsed',
+   S.bottomCollapsed?'1':'0');}catch(err){}
+  renderBottom();}
  else if(act==='export-vms'){const rows=[['Name','State','Guest OS','IP','vCPU','RAM MB',
    'Disk GB','Network','Folder','Owner','Tags','Health','Snapshots','.vmx path'],
    ...filteredVms().map(v=>[v.name,v.state,v.guest_os,v.ip||v.ip_state||'',v.vcpus,

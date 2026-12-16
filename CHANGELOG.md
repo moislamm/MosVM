@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.4.1 — 2026-12-16
+- **Fix: console tab would not accept clicks/keys.** Root causes:
+  (a) the 30s auto-refresh re-rendered the inspector, destroying
+  `#consoleCanvas` and its focus; the replacement canvas was never
+  re-bound (binding only happened in `connect()`), so input was dead
+  until reconnect. (b) `consoleConnect()` created a brand-new session
+  object each time, but the canvas bound-guard kept the old listeners
+  closing over the previous dead session. Fixes: listeners delegate
+  to the current `RFB_SESSIONS[key]`; the single session is reused on
+  reconnect; auto-refresh no longer re-renders the inspector while a
+  single console is connected (same protection as wall/multi-console);
+  any render that replaces a canvas re-binds it, restores framebuffer
+  size, requests a full framebuffer update and restores focus; the
+  canvas shows a visible focus outline. Verified headless in Chromium
+  with a fake VNC/WebSocket: click/key after connect, reconnect,
+  auto-refresh and forced re-render all send pointer/key bytes on the
+  current socket with the canvas focused.
+- **Collapsible left sidebar**: toggle in the header collapses the
+  inventory tree to an icon rail (per-page/folder/tag/host glyphs,
+  labels hidden, tooltips + aria-labels, counts as badges, tree
+  buttons still clickable) and expands it back. Keyboard accessible
+  (`aria-expanded`, visible focus), persisted in `localStorage`
+  (`mosvm-sidebar`), and at narrow widths the rail sits beside the
+  content instead of stacking above it.
+- **Pinned, resizable bottom logs/activity panel**: the centre VM
+  area now scrolls independently while the tasks/logs panel stays
+  pinned at the bottom of the viewport under the sticky header.
+  Drag the handle (or focus it and use Arrow Up/Down, Shift for
+  larger steps, Home/End; double-click resets), collapse/expand as
+  before; height and collapsed state persist in `localStorage`
+  (`mosvm-bottom-h`, `mosvm-bottom-collapsed`). Inspector keeps its
+  own scroll column on desktop and moves above the main column at
+  narrower widths so the panel stays pinned.
+
 ## 1.4.0 — 2026-12-16
 - **Screen wall**: dedicated live thumbnail wall for running VMs —
   VNC framebuffer captured server-side over the SSH tunnel, cached,
