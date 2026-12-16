@@ -1140,6 +1140,7 @@ function rfbProcess(){
     const nameLen=((buf[20]<<24)|(buf[21]<<16)|(buf[22]<<8)|buf[23])>>>0;
     if(!need(24+nameLen))break;
     off=24+nameLen;CONSOLE.w=w;CONSOLE.h=h;CONSOLE.stage='msgs';
+    CONSOLE.gotInit=true;
     const canvas=document.getElementById('consoleCanvas');
     if(canvas){canvas.width=w;canvas.height=h;}
     consoleStatus('Connected ('+w+'×'+h+') — click the screen for keyboard/mouse.');
@@ -1210,23 +1211,39 @@ async function consoleConnect(id){
  const ws=new WebSocket(proto+'//'+location.host+tok.ws_path+
   '?token='+encodeURIComponent(tok.token));
  ws.binaryType='arraybuffer';
- CONSOLE={ws:ws,vmId:id,buf:new Uint8Array(0),stage:'init',w:0,h:0,buttons:0};
+ CONSOLE={ws:ws,vmId:id,buf:new Uint8Array(0),stage:'init',w:0,h:0,buttons:0,
+  gotReady:false,gotInit:false,bytes:0,startedAt:Date.now()};
  ws.onmessage=ev=>{
   if(typeof ev.data==='string'){
    try{const m=JSON.parse(ev.data);
-    if(m.type==='ready'){consoleStatus('Tunnel open ('+m.banner+'), starting display…');
+    if(m.type==='ready'){CONSOLE.gotReady=true;
+     consoleStatus('Tunnel open ('+m.banner+'), starting display…');
      rfbSend([1]);}
    }catch(e){}
    return;
   }
+  CONSOLE.bytes+=ev.data.byteLength||0;
   const chunk=new Uint8Array(ev.data);
   const merged=new Uint8Array(CONSOLE.buf.length+chunk.length);
   merged.set(CONSOLE.buf);merged.set(chunk,CONSOLE.buf.length);
   CONSOLE.buf=merged;rfbProcess();
  };
- ws.onclose=()=>{if(CONSOLE.ws===ws){CONSOLE.ws=null;
-  consoleStatus('Console disconnected. If VNC was just enabled, power cycle the VM (full power off/on — a guest restart is not enough) and reconnect.');}};
- ws.onerror=()=>consoleStatus('Console connection failed — if VNC was just enabled, power cycle the VM (full power off/on) and reconnect.');
+ ws.onclose=ev=>{if(CONSOLE.ws===ws){const c=CONSOLE;CONSOLE.ws=null;
+  const secs=((Date.now()-c.startedAt)/1000).toFixed(1);
+  const why=(ev&&ev.reason)?ev.reason:
+   ('close code '+((ev&&ev.code)||'unknown'));
+  if(c.gotInit)consoleStatus('Console disconnected after '+secs+'s ('+
+   why+', '+c.bytes+' bytes received). VNC was listening and the '+
+   'display had started — click Connect console to reconnect; no '+
+   'power cycle needed.');
+  else if(c.gotReady)consoleStatus('Console dropped before the display '+
+   'started ('+why+', '+secs+'s, '+c.bytes+' bytes). VNC tunnel opened '+
+   'but no framebuffer arrived — click Connect console to retry.');
+  else consoleStatus('Console connection failed before the tunnel opened ('+
+   why+'). If VNC was just enabled, power cycle the VM (full power '+
+   'off/on) and reconnect.');}};
+ ws.onerror=()=>{if(!CONSOLE.gotReady)
+  consoleStatus('Console connection error — waiting for close reason…');};
  const canvas=document.getElementById('consoleCanvas');
  if(canvas&&!canvas.dataset.bound){canvas.dataset.bound='1';
   const pos=e=>{const r=canvas.getBoundingClientRect();

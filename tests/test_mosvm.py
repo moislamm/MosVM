@@ -1728,6 +1728,172 @@ def test_133_vnc_reapply():
         c.close()
 
 
+def test_134_console_ws_http11():
+    """Console WS upgrade must answer HTTP/1.1 101 (browsers abort an
+    HTTP/1.0 101 handshake right after connect), relay RFB frames, and
+    audit the disconnect reason + byte counts."""
+    import base64 as _b64, hashlib as _hl, socket as _s
+    import struct as _st, threading as _t
+    from http.server import ThreadingHTTPServer as _Srv
+    old_db = _fresh_db("mosvm-134-")
+    orig_ssh = app.ssh_connect
+    try:
+        with app.connect() as c:
+            c.execute("INSERT INTO users(id,username,password_hash,role,"
+                      "active) VALUES(1,'mo','x','Super Admin',1)")
+            tok = "test-session-token"
+            c.execute("INSERT INTO sessions(token_hash,user_id,expires_at,"
+                      "created_at) VALUES(?,?,?,?)",
+                      (_hl.sha256(tok.encode()).hexdigest(), 1,
+                       app.now_ts() + 3600, app.now_ts()))
+            c.execute("INSERT OR REPLACE INTO host_config(id,address,port,"
+                      "ssh_user,auth_method,password_enc,vm_folder,"
+                      "configured) VALUES(1,'127.0.0.1',22,'u','password',"
+                      "?,'/tmp',1)", (app.encrypt_secret("x"),))
+            c.execute("UPDATE hosts SET address='127.0.0.1',ssh_user='u',"
+                      "password_enc=?,vm_folder='/tmp',configured=1,"
+                      "is_primary=1 WHERE id=1",
+                      (app.encrypt_secret("x"),))
+            c.execute("INSERT INTO vms(id,vmx_path,host_id,name,state,"
+                      "vnc_enabled,vnc_port,vnc_password_enc) VALUES"
+                      "(1,'/tmp/vm.vmx',1,'vm1','running',1,5901,?)",
+                      (app.encrypt_secret(""),))
+            c.commit()
+        # Fake VNC server (security None) on a real TCP port.
+        vnc = _s.socket(); vnc.setsockopt(_s.SOL_SOCKET,
+                                           _s.SO_REUSEADDR, 1)
+        vnc.bind(("127.0.0.1", 0)); vnc.listen(1)
+        vnc_port = vnc.getsockname()[1]
+        def vnc_thread():
+            conn, _ = vnc.accept(); conn.settimeout(15)
+            try:
+                conn.sendall(b"RFB 003.008\n"); conn.recv(12)
+                conn.sendall(bytes([1, 1])); conn.recv(1)
+                conn.sendall(_st.pack(">I", 0))
+                conn.recv(1)  # ClientInit
+                name = b"vm1"
+                conn.sendall(_st.pack(">HH", 64, 48) + bytes(
+                    [32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0,
+                     0, 0, 0]) + _st.pack(">I", len(name)) + name)
+                while True:
+                    data = conn.recv(4096)
+                    if not data:
+                        break
+                    if 3 in data:  # update request somewhere in stream
+                        fb = bytearray(4 + 12 + 64 * 48 * 4)
+                        fb[2:4] = _st.pack(">H", 1)
+                        fb[8:10] = _st.pack(">H", 64)
+                        fb[10:12] = _st.pack(">H", 48)
+                        conn.sendall(bytes(fb))
+            except Exception:
+                pass
+        _t.Thread(target=vnc_thread, daemon=True).start()
+        class FakeTransport:
+            def open_channel(self, kind, dest, src, timeout=None):
+                return _s.create_connection(("127.0.0.1", vnc_port),
+                                             timeout=timeout)
+        class FakeClient:
+            def get_transport(self): return FakeTransport()
+            def close(self): pass
+        app.ssh_connect = lambda cfg: (FakeClient(), "fp")
+        server = _Srv(("127.0.0.1", 0), app.Handler)
+        port = server.server_address[1]
+        _t.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            ctok = app.issue_console_token(1, 1)
+            s = _s.create_connection(("127.0.0.1", port), timeout=10)
+            key = _b64.b64encode(b"0123456789abcdef").decode()
+            s.sendall((
+                f"GET /api/vms/1/console/ws?token={ctok} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n"
+                f"Cookie: mosvm_session={tok}\r\n"
+                f"Origin: http://127.0.0.1:{port}\r\n\r\n").encode())
+            s.settimeout(10)
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                chunk = s.recv(65536)
+                assert chunk, "EOF during handshake"
+                buf += chunk
+            head, _, rest = bytes(buf).partition(b"\r\n\r\n")
+            check("134 ws handshake HTTP/1.1 101",
+                  head.startswith(b"HTTP/1.1 101"), head[:60])
+            def masked(payload, opcode=2):
+                mask = b"\x01\x02\x03\x04"; n = len(payload)
+                h = bytearray([0x80 | opcode])
+                if n < 126: h.append(0x80 | n)
+                elif n < 65536:
+                    h.append(0x80 | 126); h += _st.pack(">H", n)
+                else:
+                    h.append(0x80 | 127); h += _st.pack(">Q", n)
+                return bytes(h) + mask + bytes(
+                    b ^ mask[i % 4] for i, b in enumerate(payload))
+            # Read frames until ServerInit seen; send ClientInit on ready,
+            # then pixel-format/encodings/update; expect framebuffer bytes.
+            buf = bytearray(rest); got_ready = got_init = False
+            total_bin = 0; sent_init = sent_req = False
+            deadline = time.time() + 10
+            while time.time() < deadline and total_bin < 64 * 48 * 4:
+                while True:
+                    if len(buf) < 2: break
+                    ln = buf[1] & 0x7F; off = 2
+                    if ln == 126:
+                        if len(buf) < 4: break
+                        ln = _st.unpack(">H", buf[2:4])[0]; off = 4
+                    elif ln == 127:
+                        if len(buf) < 10: break
+                        ln = _st.unpack(">Q", buf[2:10])[0]; off = 10
+                    if len(buf) < off + ln: break
+                    payload = bytes(buf[off:off + ln])
+                    op = buf[0] & 0x0F; del buf[:off + ln]
+                    if op == 1 and b'"ready"' in payload:
+                        got_ready = True
+                        if not sent_init:
+                            s.sendall(masked(bytes([1]))); sent_init = True
+                    elif op == 2:
+                        total_bin += ln
+                        if ln >= 24 and not sent_req:
+                            got_init = True; sent_req = True
+                            s.sendall(masked(bytes(
+                                [0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255,
+                                 0, 255, 16, 8, 0, 0, 0, 0])))
+                            s.sendall(masked(bytes([2, 0, 0, 3]) +
+                                             _st.pack(">iii", 0, 1, -223)))
+                            s.sendall(masked(bytes([3, 0]) +
+                                             _st.pack(">HHHH", 0, 0, 64, 48)))
+                if total_bin >= 64 * 48 * 4:
+                    break
+                chunk = s.recv(262144)
+                assert chunk, "EOF mid-console-session"
+                buf += chunk
+            check("134 ws ready+init relayed", got_ready and got_init)
+            check("134 ws framebuffer relayed",
+                  total_bin >= 64 * 48 * 4, str(total_bin))
+            s.sendall(masked(_st.pack(">H", 1000) + b"done", opcode=8))
+            s.close()
+            # Audit disconnect carries reason + bytes.
+            detail = ""
+            for _ in range(50):
+                with app.connect() as c:
+                    row = c.execute(
+                        "SELECT detail FROM audit WHERE "
+                        "action='vm.console.disconnect' ORDER BY id DESC "
+                        "LIMIT 1").fetchone()
+                if row:
+                    detail = row[0]; break
+                time.sleep(0.1)
+            check("134 disconnect audit reason",
+                  "browser closed WebSocket (code 1000: done)" in detail
+                  and "bytes to browser" in detail, detail)
+        finally:
+            server.shutdown()
+    finally:
+        app.ssh_connect = orig_ssh
+        app.DB_PATH = old_db
+        app.init_db()
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -1738,7 +1904,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

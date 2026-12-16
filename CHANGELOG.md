@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.4 — 2026-12-16
+
+- **Console disconnects immediately after connecting**: the WebSocket
+  upgrade answered `HTTP/1.0 101` (the stdlib handler default), which
+  browsers abort right after the handshake — connect was audited, then
+  the socket closed within a second, even though VNC was listening and
+  RFB auth had succeeded. The upgrade now answers `HTTP/1.1 101`.
+  Disconnects are also diagnosable now: the audit/log record the actual
+  reason (browser close code, VNC server close, or error), duration and
+  byte counts, the server sends a close reason, and the UI message says
+  what actually happened instead of always suggesting a power cycle.
+
 ## 1.3.3 — 2026-12-16
 
 - **Console VNC keys stripped on shutdown**: Workstation rewrites

@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -6421,18 +6421,34 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             return self.error(502, msg)
-        # Upgrade only after tunnel + RFB auth succeeded.
-        self.send_response(101, "Switching Protocols")
-        self.send_header("Upgrade", "websocket")
-        self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", ws_accept_key(key))
-        self.end_headers()
+        # Upgrade only after tunnel + RFB auth succeeded. The 101
+        # response MUST be HTTP/1.1: BaseHTTPRequestHandler defaults to
+        # HTTP/1.0, and browsers reject/abort a WebSocket handshake that
+        # answers "HTTP/1.0 101" (connect audit, then instant close).
         self.close_connection = True
         sock = self.connection
         sock.settimeout(None)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
         channel.settimeout(None)
         decoder = WSFrameDecoder()
+        started = time.time()
+        to_browser = to_vnc = 0
+        reason = "session ended"
+        client_closed = False
         try:
+            try:
+                self.wfile.flush()
+            except Exception:
+                pass
+            sock.sendall(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\n"
+                b"Connection: Upgrade\r\n"
+                b"Sec-WebSocket-Accept: "
+                + ws_accept_key(key).encode() + b"\r\n\r\n")
             with connect() as c:
                 audit(c, username, "vm.console.connect", vm_name,
                       f"RFB {banner}, security {security}, "
@@ -6442,33 +6458,67 @@ class Handler(BaseHTTPRequestHandler):
                 {"type": "ready", "banner": banner, "security": security}),
                 opcode=1))
             while True:
-                readable, _, _ = select.select([sock, channel], [], [], 30)
+                # SSLSocket may hold decrypted bytes select() cannot see.
+                tls_pending = False
+                try:
+                    tls_pending = bool(getattr(sock, "pending", lambda: 0)())
+                except Exception:
+                    tls_pending = False
+                readable, _, _ = select.select(
+                    [channel] if tls_pending else [sock, channel],
+                    [], [], 0 if tls_pending else 30)
+                if tls_pending:
+                    readable = list(readable) + [sock]
                 if not readable:
                     sock.sendall(ws_encode_frame(b"", opcode=9))
                     continue
                 if channel in readable:
                     data = channel.recv(65536)
                     if not data:
+                        reason = "VNC server closed the connection"
                         break
+                    to_browser += len(data)
                     sock.sendall(ws_encode_frame(data, opcode=2))
                 if sock in readable:
                     data = sock.recv(65536)
                     if not data:
+                        reason = "browser closed the connection"
+                        client_closed = True
                         break
                     for opcode, payload in decoder.feed(data):
                         if opcode == 8:
-                            raise ConnectionResetError("client closed")
+                            client_closed = True
+                            code = struct.unpack(">H", payload[:2])[0] \
+                                if len(payload) >= 2 else 1005
+                            text = payload[2:].decode(
+                                "utf-8", "replace") if len(payload) > 2 else ""
+                            reason = (f"browser closed WebSocket "
+                                      f"(code {code}"
+                                      + (f": {text}" if text else "") + ")")
+                            raise ConnectionResetError(reason)
                         elif opcode == 9:
                             sock.sendall(ws_encode_frame(payload, opcode=10))
                         elif opcode in (1, 2):
+                            to_vnc += len(payload)
                             channel.sendall(payload)
-        except Exception:
-            pass
+        except ConnectionResetError as exc:
+            reason = str(exc) or reason
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
         finally:
-            try:
-                sock.sendall(ws_encode_frame(b"", opcode=8))
-            except Exception:
-                pass
+            duration = time.time() - started
+            detail = (f"{reason}; {duration:.1f}s, "
+                      f"{to_browser} bytes to browser, "
+                      f"{to_vnc} bytes to VNC")
+            print(f"MosVM console disconnect {vm_name}: {detail}",
+                  flush=True)
+            if not client_closed:
+                try:
+                    close_payload = struct.pack(">H", 1011) + \
+                        reason.encode("utf-8", "replace")[:120]
+                    sock.sendall(ws_encode_frame(close_payload, opcode=8))
+                except Exception:
+                    pass
             for obj in (channel, client):
                 try:
                     if obj: obj.close()
@@ -6477,7 +6527,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with connect() as c:
                     audit(c, username, "vm.console.disconnect", vm_name,
-                          "", self.client_ip())
+                          detail, self.client_ip())
                     c.commit()
             except Exception:
                 pass
