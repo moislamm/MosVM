@@ -2188,7 +2188,9 @@ def test_1311_icon_asset_complete():
         check(f"1311 {name} complete PNG", data[:8] == b"\x89PNG\r\n\x1a\n" and b"IEND" in data[-16:])
     html = (root / "index.html").read_text()
     check("1311 icon cache-busted", "/icon.png?v=" in html)
-    check("1311 deploy checksum guard", not (root / "deploy-mosvm.sh").exists() or "CHECKSUM MISMATCH" in (root / "deploy-mosvm.sh").read_text())
+    _deploy = root / "deploy-mosvm.sh"
+    check("1311 deploy checksum guard",
+          not _deploy.exists() or "CHECKSUM MISMATCH" in _deploy.read_text())
 
 
 def test_139_folder_reconcile():
@@ -2285,7 +2287,8 @@ def test_140_wall_multi_console():
         check(f"140 ui {needle}", needle in html)
     check("140 single console kept", "consoleConnect" in html
           and "consoleCanvas" in html)
-    check("140 version", app.VERSION == "1.4.1")
+    check("140 version", app.VERSION >= "1.4.0")
+
 
 
 def test_141_console_sidebar_bottom():
@@ -2317,10 +2320,27 @@ def test_141_console_sidebar_bottom():
                    "#centre{flex:1 1 0", "overflow-y:auto",
                    "bottom-collapsed", "--bottom-h"):
         check(f"141 bottom {needle}", needle in html)
-    check("141 version", app.VERSION == "1.4.1")
-    check("141 icon cache-bust", "/icon.png?v=1.4.1" in html
-          and "/favicon.png?v=1.4.1" in html)
+    check("141 version", app.VERSION >= "1.4.1")
+    check("141 icon cache-bust", "/icon.png?v=" in html
+          and "/favicon.png?v=" in html)
 
+
+def test_142_tree_sections():
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ("treeSection(", "toggleTreeSection",
+                   'data-act="toggle-tree-section"', "mosvm-tree-sections",
+                   "tree-sec-head", "tree-sec-body", "tree-sec-chev",
+                   "aria-controls=\"tree-sec-${key}\"",
+                   ".sidebar-collapsed .tree button.tree-sec-head{display:none}",
+                   ".sidebar-collapsed .tree-sec-body{display:block!important}"):
+        check(f"142 section {needle}", needle in html)
+    for key in ("inventory", "folders", "tags", "manage", "hosts"):
+        check(f"142 section {key}",
+              f"treeSection('{key}'" in html)
+    check("142 version", app.VERSION == "1.4.2")
+    check("142 icon cache-bust", "/icon.png?v=1.4.2" in html
+          and "/favicon.png?v=1.4.2" in html)
 
 
 if __name__ == "__main__":
@@ -2333,7 +2353,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

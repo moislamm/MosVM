@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.1">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.2">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -168,6 +168,17 @@ font-size:9.5px;font-weight:800;line-height:1.5}
 padding:15px 13px;font-size:13px;height:100%;min-height:0;overflow-y:auto}
 html[data-theme="daylight"] .tree{background:#f8fafc}
 .tree h4{margin:16px 0 5px;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em}
+.tree button.tree-sec-head{display:flex;align-items:center;justify-content:flex-start;gap:5px;width:100%;margin:16px 0 5px;
+padding:3px 9px;border:0;background:transparent;color:var(--muted);font-size:10.5px;
+font-weight:700;text-transform:uppercase;letter-spacing:.07em;text-align:left;border-radius:6px}
+.tree button.tree-sec-head:hover{color:var(--accent);background:rgba(20,184,166,.10)}
+.tree button.tree-sec-head:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:2px}
+.tree-sec-chev{flex:0 0 auto;width:12px;text-align:center;font-size:10px;line-height:1}
+.tree-sec-body[hidden]{display:none}
+/* Icon rail: section headers hidden, bodies always shown so every
+   destination stays reachable; section state applies again on expand. */
+.sidebar-collapsed .tree button.tree-sec-head{display:none}
+.sidebar-collapsed .tree-sec-body{display:block!important}
 .tree button{display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;
 border:0;background:transparent;color:inherit;text-align:left;padding:6px 9px;border-radius:8px;
 font-size:13px;line-height:1.35}
@@ -304,7 +315,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.2" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -334,6 +345,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  bottomH:(()=>{try{const n=parseInt(localStorage.getItem('mosvm-bottom-h')||'',10);
   return n>=90&&n<=900?n:220}catch(e){return 220}})(),
  sidebarCollapsed:(()=>{try{return localStorage.getItem('mosvm-sidebar')==='collapsed'}catch(e){return false}})(),
+ treeSections:(()=>{try{return JSON.parse(localStorage.getItem('mosvm-tree-sections')||'{}')}catch(e){return {}}})(),
  menuFor:null,colMenu:false,
  provMode:'clone',provSource:'',hostAuth:{},hostTest:{},approvalsStatus:'pending',
  tasksStatus:'',tasksQ:'',auditQ:'',auditAction:'',auditUser:'',auditRows:null,
@@ -571,7 +583,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.2" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -579,7 +591,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.2" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -608,7 +620,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.1" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.2" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -709,7 +721,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.1" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.4.2" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -810,33 +822,50 @@ function treeBtn(attrs,icon,label,count,sel,extra='',ariaLabel=''){
  const aria=(ariaLabel||label)+(count!==''&&count!=null?' ('+count+')':'');
  return `<button ${attrs} class="${sel?'sel':''}" title="${esc(aria)}"
   aria-label="${esc(aria)}"><span class="tree-ico" aria-hidden="true">${icon}</span><span class="tree-label">${extra}${esc(label)}</span>${count!==''&&count!=null?`<span class="cnt">${esc(count)}</span>`:''}</button>`;}
+function treeSection(key,label,body){
+ const collapsed=!!S.treeSections[key];
+ return `<button type="button" class="tree-sec-head" data-act="toggle-tree-section"
+  data-section="${key}" aria-expanded="${collapsed?'false':'true'}"
+  aria-controls="tree-sec-${key}"
+  aria-label="${collapsed?'Expand':'Collapse'} ${esc(label)} section"
+  title="${collapsed?'Expand':'Collapse'} ${esc(label)}"><span class="tree-sec-chev" aria-hidden="true">${collapsed?'\u25B8':'\u25BE'}</span><span>${esc(label)}</span></button>
+  <div class="tree-sec-body" id="tree-sec-${key}"${collapsed?' hidden':''}>${body}</div>`;}
+function toggleTreeSection(key){
+ S.treeSections[key]=!S.treeSections[key];
+ try{localStorage.setItem('mosvm-tree-sections',
+  JSON.stringify(S.treeSections));}catch(e){}
+ renderTree();
+ const head=document.querySelector(
+  '[data-act="toggle-tree-section"][data-section="'+key+'"]');
+ if(head)head.focus();}
 function renderTree(){const el=$('#tree');if(!el)return;const c=counts();
  el.setAttribute('aria-label','Inventory sidebar');
- el.innerHTML=`<b class="tree-label" style="padding:0 9px">Inventory</b>
-  ${treeBtn('data-act="tree-all"','\u25A6','All VMs',c.total??vms().length,
-   S.page==='vms'&&!S.filters.folder&&!S.filters.tag)}
-  <h4>Folders</h4>
-  ${folders().map(([f,n])=>treeBtn(
-   `data-act="tree-folder" data-folder="${esc(f)}"`,'\u25B8',f,n,
-   S.filters.folder===f)).join('')}
-  <h4>Tags</h4>
-  ${allTags().map(([t,n])=>treeBtn(
-   `data-act="tree-tag" data-tag="${esc(t)}"`,'#','',n,
-   S.filters.tag===t,tagChip(t),t)).join('')}
-  <h4>Manage</h4>
-  ${PAGES.filter(([p])=>pageVisible(p)).map(([p,label])=>{
-   const badge=p==='approvals'&&c.pending_approvals?c.pending_approvals:
-    p==='tasks'&&c.running_tasks?c.running_tasks:'';
-   return `<button data-act="goto" data-page="${p}" class="${S.page===p?'sel':''}"
-    title="${esc(label)}" aria-label="${esc(label)}"><span class="tree-ico" aria-hidden="true">${esc(PAGE_ICONS[p]||'\u2022')}</span><span class="tree-label">${esc(label)}</span>${badge!==''?`<span class="badge">${esc(badge)}</span>`:''}</button>`;}).join('')}
-  <h4>Hosts</h4>
-  ${hosts().length>1?treeBtn('data-act="tree-host" data-id="all"','\u25A5',
-    'All hosts (fleet)',allVms().length,S.hostFilter==='all'):''}
-  ${hosts().map(h=>treeBtn(`data-act="tree-host" data-id="${esc(h.id)}"`,
-    `<span class="dot ${h.configured?(h.state==='disconnected'?'bad':''):'grey'}" style="margin:0"></span>`,
-    (h.name||h.address||'Not configured')+(h.is_primary?' \u2605':''),
-    h.vm_count??'',String(S.hostFilter)===String(h.id))).join('')}
-  <div class="small tree-note" style="line-height:1.7;padding:0 9px">
+ el.innerHTML=`
+  ${treeSection('inventory','Inventory',
+   treeBtn('data-act="tree-all"','\u25A6','All VMs',c.total??vms().length,
+    S.page==='vms'&&!S.filters.folder&&!S.filters.tag))}
+  ${treeSection('folders','Folders',
+   folders().map(([f,n])=>treeBtn(
+    `data-act="tree-folder" data-folder="${esc(f)}"`,'\u25B8',f,n,
+    S.filters.folder===f)).join(''))}
+  ${treeSection('tags','Tags',
+   allTags().map(([t,n])=>treeBtn(
+    `data-act="tree-tag" data-tag="${esc(t)}"`,'#','',n,
+    S.filters.tag===t,tagChip(t),t)).join(''))}
+  ${treeSection('manage','Manage',
+   PAGES.filter(([p])=>pageVisible(p)).map(([p,label])=>{
+    const badge=p==='approvals'&&c.pending_approvals?c.pending_approvals:
+     p==='tasks'&&c.running_tasks?c.running_tasks:'';
+    return `<button data-act="goto" data-page="${p}" class="${S.page===p?'sel':''}"
+     title="${esc(label)}" aria-label="${esc(label)}"><span class="tree-ico" aria-hidden="true">${esc(PAGE_ICONS[p]||'\u2022')}</span><span class="tree-label">${esc(label)}</span>${badge!==''?`<span class="badge">${esc(badge)}</span>`:''}</button>`;}).join(''))}
+  ${treeSection('hosts','Hosts',`
+   ${hosts().length>1?treeBtn('data-act="tree-host" data-id="all"','\u25A5',
+     'All hosts (fleet)',allVms().length,S.hostFilter==='all'):''}
+   ${hosts().map(h=>treeBtn(`data-act="tree-host" data-id="${esc(h.id)}"`,
+     `<span class="dot ${h.configured?(h.state==='disconnected'?'bad':''):'grey'}" style="margin:0"></span>`,
+     (h.name||h.address||'Not configured')+(h.is_primary?' \u2605':''),
+     h.vm_count??'',String(S.hostFilter)===String(h.id))).join('')}`)}
+  <div class="small tree-note" style="line-height:1.7;padding:0 9px;margin-top:14px">
    <span class="muted">Agentless SSH/vmrun — nothing installed on hosts.</span></div>`;}
 function gotoPage(p){S.page=p;S.menuFor=null;S.colMenu=false;
  renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
@@ -2644,6 +2673,7 @@ document.addEventListener('click',async e=>{
   closePortal();
  const act=el.dataset.act;
  if(act==='toggle-sidebar')toggleSidebar();
+ else if(act==='toggle-tree-section')toggleTreeSection(el.dataset.section);
  else if(act==='goto')gotoPage(el.dataset.page);
  else if(act==='logout'){try{await post('/api/logout',{});}catch(err){}
   S.user=null;S.overview=null;S.status=await api('/api/status').catch(()=>S.status);
@@ -4158,14 +4188,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <input name="dest_path" required placeholder="/home/you/exports/vm.ova"></div>
+      <input name="dest_path" required placeholder="/mnt/vmdata/Share/exports/vm.ova"></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <input name="source_path" required placeholder="/home/you/exports/vm.ova"></div>
+      <input name="source_path" required placeholder="/mnt/vmdata/Share/exports/vm.ova"></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)

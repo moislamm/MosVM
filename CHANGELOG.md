@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.2 — 2026-12-16
+- **Collapsible sidebar sections**: each left-menu section
+  (Inventory, Folders, Tags, Manage, Hosts) now has its own chevron
+  header to collapse/expand independently, on top of the whole-sidebar
+  icon-rail collapse from 1.4.1. Per-section state persists in
+  `localStorage` (`mosvm-tree-sections`); headers are native buttons
+  (`aria-expanded`/`aria-controls`, visible focus, focus restored
+  after toggling). In the collapsed icon rail, section headers hide
+  and all section bodies stay shown so every destination remains
+  reachable; section state applies again when the sidebar expands.
+
 ## 1.4.1 — 2026-12-16
 - **Fix: console tab would not accept clicks/keys.** Root causes:
   (a) the 30s auto-refresh re-rendered the inspector, destroying

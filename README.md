@@ -5,17 +5,7 @@ and monitor VMs from the browser, agentlessly. MosVM runs in Docker (on the
 NetBox VM, 192.168.1.20) and drives the Mint host remotely over SSH using the
 already-installed `vmrun`. **Nothing is installed on the Mint host.**
 
-Version **1.4.1**. GUI: Option B1 — Enterprise Ops.
-
-## Screenshots (dark theme, demo data)
-
-![Sidebar expanded](docs/screenshots/sidebar-expanded-dark.png)
-![Sidebar collapsed](docs/screenshots/sidebar-collapsed-dark.png)
-![Pinned logs panel](docs/screenshots/bottom-panel-scrolled-dark.png)
-![Screen wall](docs/screenshots/screen-wall-dark.png)
-![Multi-console](docs/screenshots/multi-console-dark.png)
-![Console](docs/screenshots/console-dark.png)
-![Login](docs/screenshots/login-dark.png)
+Version **1.4.2**. GUI: Option B1 — Enterprise Ops.
 
 ## Run
 
@@ -28,7 +18,7 @@ docker compose up -d --build
   start in the data volume; browsers will warn until trusted)
 - First visit creates the local Super Admin. There are no default credentials.
 - Then the host setup wizard connects MosVM to the Mint host. Prefilled for
-  your host: `192.168.1.10`, SSH user `youruser`, VM + ISO folder
+  Mo's host: `192.168.1.10`, SSH user `youruser`, VM + ISO folder
   `/home/you/VMWare`, Workstation 16.2.5. Enter the SSH password
   **or** paste a private key, Test connection, then Save & connect.
 
@@ -83,6 +73,10 @@ persists in the `mosvm_mosvm-data` volume.
 - **Health alerts (1.1.0)**: thresholds (disk 90/95), unreachable,
   refresh failures, missing/unexpectedly-stopped VMs; alerts centre
   with ack/snooze; SMTP + webhook only once configured and enabled.
+- **Collapsible sidebar sections (1.4.2)**: Inventory, Folders, Tags,
+  Manage and Hosts each collapse/expand independently via chevron
+  headers, persisted per section; the icon rail keeps every
+  destination reachable.
 - **Console input fix + collapsible sidebar + pinned logs (1.4.1)**:
   console clicks/keys survive the 30s auto-refresh and reconnects
   (canvas listeners delegate to the current session; the inspector is
@@ -164,5 +158,3 @@ persists in the `mosvm_mosvm-data` volume.
 ```bash
 python3 -m pytest tests/ -q   # or: python3 tests/test_mosvm.py
 ```
-
-#vmware #vmwareworkstation #virtualization #vmmanagement #homelab #selfhosted #docker #vspherealternative #vcenteralternative #hypervisor #virtualmachines #rbac #auditlog #novnc #vnc #ssh #python #sqlite #enterprise #sysadmin #screenwall #multiconsole
