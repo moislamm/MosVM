@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -66,7 +66,7 @@ VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
 HELP = {
     "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Workstation host over SSH (vmrun + .vmx files).",
     "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
-    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation 16+); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
+    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
     "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
     "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Workstation host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab. Open console in new window (Actions menu, Console tab, Screen wall tile or a Multi-console pane) pops the same console into its own standalone window at /console/<vm-id> with minimal chrome, auto-connect, fullscreen and Ctrl+Alt+Del; it needs the same operate permission, counts toward the same console session limits (4 per user, 8 total) and its connect/disconnect are audited as a pop-out.",
     "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
@@ -91,7 +91,8 @@ HELP = {
     "API & webhooks": "Scoped API tokens (read / operate / admin) are shown once, stored hashed, can expire and be revoked; the REST API is documented on the API & webhooks page. Outbound webhooks for VM power, snapshot, alert and backup events are signed (HMAC-SHA256), have a test button and delivery history, and are disabled until you configure and enable an endpoint.",
     "SSO / LDAP & TOTP": "Optional LDAP bind authentication (server, base DN, bind DN/password encrypted, user filter, group-to-role mapping, test bind, just-in-time user creation). The local admin login always remains as a fallback. Any user can enrol TOTP two-factor (otpauth URI + manual key, recovery codes shown once and stored hashed); once enrolled, login requires a code. LDAP is off by default and has not been proven against a live directory in this deployment — test the bind before relying on it.",
     "OVF/OVA & cross-host clone": "Export a VM to OVF/OVA and import OVF/OVA as a new VM using ovftool on the host when present; if ovftool is missing MosVM shows detection results and install guidance instead of failing obscurely. Clone-to-another-host copies the VM folder host-to-host through MosVM (SFTP relay) with a dry-run size estimate, name-collision guard and post-copy verification.",
-    "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at rsyslog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
+    "Host actions": "Hosts page (host.manage): browser SSH terminal to the host (PTY over the saved SSH credentials, pop-out window, resize, session limits and idle timeout; session start/end audited, transcript recording OFF — metadata only), one-click diagnostics bundle (vmrun/Workstation, processes, CPU/RAM/disk, network, SSH service, journal tail, VM lock files, inventory, datastore usage) with filterable sections, run history and txt/JSON export, service actions (restart VMware services, restart SSH, clear demonstrably stale VM locks), and host reboot/shutdown with safeguards: running VMs listed, optional clean VM shutdown first, typed host-name confirmation, approval flow, maintenance flag set, audit + Telegram/syslog events. Nothing is installed on the host; everything runs over the existing SSH connection. Service/power commands use sudo -n and fail honestly when passwordless sudo is not available.",
+    "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at MosLog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
 
@@ -331,7 +332,7 @@ def build_vmx(name, vcpus=2, ram_mb=4096, guest_os="ubuntu-64",
               network="nat", vmnet="", iso_path="", firmware="bios",
               vnc_enabled=False, vnc_port=None, vnc_password="",
               disk_file=None):
-    """Pure: .vmx text for a blank VM (conservative for Workstation 16+)."""
+    """Pure: .vmx text for a blank VM (conservative for Workstation)."""
     conn = {"bridged": "bridged", "nat": "nat", "hostonly": "hostonly",
             "host-only": "hostonly", "custom": "custom"}.get(str(network or "nat").lower(), "nat")
     lines = [
@@ -1405,6 +1406,17 @@ CREATE TABLE IF NOT EXISTS report_runs(id INTEGER PRIMARY KEY, definition_id INT
   template TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'success',
   rows INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS host_diagnostics(id INTEGER PRIMARY KEY,
+  host_id INTEGER NOT NULL, host_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'success', summary TEXT NOT NULL DEFAULT '',
+  sections_json TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS host_terminal_sessions(id INTEGER PRIMARY KEY,
+  host_id INTEGER NOT NULL, host_name TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL DEFAULT '',
+  ended_at TEXT NOT NULL DEFAULT '', duration_s REAL NOT NULL DEFAULT 0,
+  bytes_in INTEGER NOT NULL DEFAULT 0, bytes_out INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS hosts(id INTEGER PRIMARY KEY,
   name TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '',
   port INTEGER NOT NULL DEFAULT 22, ssh_user TEXT NOT NULL DEFAULT '',
@@ -2027,7 +2039,7 @@ def finish_task(c, task_id, ok, message, output=""):
 # Tasks run in-process (request/scheduler threads), so a task still
 # 'running' after a restart, or far beyond its sane duration, is
 # orphaned and must never block the VM forever (11:23 snapshot-create
-# orphaned by the 1.3.1 deploy blocked a power cycle).
+# orphaned by the 1.3.1 deploy blocked Mo's power cycle).
 TASK_TIMEOUTS_S = {"power": 1800, "snapshot": 3600, "clone": 14400,
                    "delete": 1800, "hardware": 3600, "guest": 1800,
                    "backup": 14400, "restore": 14400, "ovf": 14400,
@@ -2093,7 +2105,8 @@ def create_approval(c, user, kind, vm, action, payload, ip=""):
     cur = c.execute(
         "INSERT INTO approvals(kind,vm_id,vm_name,action,payload_json,status,"
         "requested_by,created_at) VALUES(?,?,?,?,?,'pending',?,?)",
-        (kind, vm["id"] if vm else None, vm["name"] if vm else "", action,
+        (kind, vm["id"] if vm else None,
+         vm["name"] if vm else str(payload.get("host_name") or ""), action,
          json.dumps(payload, sort_keys=True), user["username"], now_iso()))
     audit(c, user["username"], "approval.request", vm["name"] if vm else "",
           f"{kind}: {action} awaiting approval", ip)
@@ -2420,6 +2433,8 @@ def _telegram_event_from_audit(c, username, action, obj, detail):
         trigger = "backup"
     elif action.startswith("policy."):
         trigger = "policy"
+    elif action.startswith("host."):
+        trigger = "host"
     else:
         trigger = "audit_match"
     return {"trigger": trigger, "title": f"{action} {obj}".strip(),
@@ -2429,12 +2444,14 @@ def _telegram_event_from_audit(c, username, action, obj, detail):
             "folder": vm["folder"] if vm else "",
             "owner": vm["owner"] if vm else "",
             "host_id": vm["host_id"] if vm else None,
-            "severity": "info", "event_key": f"{action}:{obj}"}
+            "severity": ("critical" if action in
+                         ("host.reboot", "host.shutdown") else "info"),
+            "event_key": f"{action}:{obj}"}
 
 
 # ------------------------------------------------- Syslog streaming (1.5.0)
 # Stream audit / task / alert / host-VM events OUT to syslog
-# collectors (rsyslog, rsyslog, syslog-ng, Splunk, Wazuh...).
+# collectors (MosLog, rsyslog, syslog-ng, Splunk, Wazuh...).
 # Defaults OFF: no destinations exist until an admin (settings.manage)
 # adds and enables one. Events are formatted (RFC 5424 with structured
 # data, or CEF), queued persistently per destination and delivered by
@@ -2706,8 +2723,9 @@ def _syslog_event_from_audit(c, username, action, obj, detail):
                       (vm["host_id"],)).fetchone()
         host_name = h["name"] if h else ""
     low = (action + " " + str(detail or "")).lower()
-    severity = "warning" if any(x in low for x in
-                                ("fail", "error", "denied", "delete")) \
+    severity = "critical" if action in ("host.reboot", "host.shutdown") \
+        else "warning" if any(x in low for x in
+                              ("fail", "error", "denied", "delete")) \
         else "info"
     tags = ["audit"]
     if action.startswith(("vm.", "host.", "snapshot.", "backup.")):
@@ -2782,7 +2800,7 @@ def syslog_worker():
         except Exception:
             time.sleep(5)
 
-# ------------------------------------------------- suite-style filters
+# ------------------------------------------------- MosNIC-style filters
 FILTER_KEYS = ("q", "from", "to", "vm", "owner", "user", "username",
                "action", "status", "severity", "host_id", "folder", "tag")
 
@@ -3448,7 +3466,7 @@ def refresh_host(c, user, ip="", host_id=None):
                 if state in ("running", "paused"):
                     resolve_alert(c, f"vm_down:{old['id']}")
                 # Folder reconciliation: the Workstation inventory
-                # wins on refresh (you reorganising in the GUI must
+                # wins on refresh (Mo reorganising in the GUI must
                 # show up), unless the folder was explicitly edited
                 # in MosVM metadata (folder_edited). VMs absent from
                 # the inventory keep their folder unless unset.
@@ -4916,6 +4934,352 @@ def execute_guest_op(c, user, vm, op, body, ip=""):
                 pass
 
 
+
+# ------------------------------------------------- host actions (1.7.0)
+# Browser SSH terminal, diagnostics bundle, service actions and
+# safeguarded host reboot/shutdown. Everything runs over the existing
+# SSH connection with the saved credentials server-side; nothing is
+# installed on the host. Terminal transcript recording is OFF: only
+# session metadata (who/host/when/duration/bytes) is audited/stored.
+HOST_TERMINAL_MAX_PER_USER = 2
+HOST_TERMINAL_MAX_TOTAL = 4
+HOST_TERMINAL_IDLE_S = 900          # 15 min idle timeout
+HOST_TERMINAL_MAX_S = 4 * 3600      # 4 h hard cap
+_host_term_tokens = {}
+_host_term_tokens_lock = threading.Lock()
+_host_term_sessions = {}
+_host_term_sessions_lock = threading.Lock()
+
+def issue_host_terminal_token(user_id, host_id):
+    token = secrets.token_urlsafe(32)
+    with _host_term_tokens_lock:
+        now = time.time()
+        for k in [k for k, v in _host_term_tokens.items() if v[2] < now]:
+            del _host_term_tokens[k]
+        _host_term_tokens[token] = (user_id, host_id, now + 60)
+    return token
+
+def consume_host_terminal_token(token, user_id, host_id):
+    with _host_term_tokens_lock:
+        entry = _host_term_tokens.pop(token or "", None)
+    return bool(entry and entry[0] == user_id and entry[1] == host_id
+                and entry[2] >= time.time())
+
+def host_terminal_acquire(user_id, host_id):
+    with _host_term_sessions_lock:
+        mine = sum(1 for (u, _h) in _host_term_sessions.values()
+                   if u == user_id)
+        if mine >= HOST_TERMINAL_MAX_PER_USER or \
+                len(_host_term_sessions) >= HOST_TERMINAL_MAX_TOTAL:
+            return None
+        sid = secrets.token_hex(8)
+        _host_term_sessions[sid] = (user_id, host_id)
+        return sid
+
+def host_terminal_release(sid):
+    if sid:
+        with _host_term_sessions_lock:
+            _host_term_sessions.pop(sid, None)
+
+def host_display_name(row):
+    return (row["name"] or row["address"] or f"host {row['id']}") if row else ""
+
+def host_diagnostic_commands(cfg):
+    """(id, title, command, timeout) sections; read-only commands."""
+    vm_folder = cfg.get("vm_folder") or "/"
+    vmrun = cfg.get("vmrun_path") or "vmrun"
+    q_folder, q_vmrun = shlex.quote(vm_folder), shlex.quote(vmrun)
+    return [
+        ("identity", "Host identity & uptime",
+         "hostname; uname -a; uptime; who; date -Is", 15),
+        ("vmrun", "VMware Workstation / vmrun",
+         f"command -v {q_vmrun} || true; {q_vmrun} -T ws list 2>&1; "
+         "vmware --version 2>&1 || true", 30),
+        ("processes", "Workstation processes",
+         "ps -eo pid,etime,%cpu,%mem,comm,args --sort=-%cpu | "
+         "grep -iE 'vmware|vmrun|vmx' | grep -v grep | head -40", 15),
+        ("resources", "CPU / memory",
+         "cat /proc/loadavg; nproc; free -h; "
+         "ps -eo pid,%cpu,%mem,comm --sort=-%cpu | head -12", 15),
+        ("disks", "Disks & datastore usage",
+         f"df -h; echo ---; du -sh {q_folder} 2>/dev/null; "
+         f"du -sh {q_folder}/*/ 2>/dev/null | sort -rh | head -20", 60),
+        ("network", "Network interfaces & routes",
+         "ip -brief addr; echo ---; ip route; echo ---; "
+         "ss -tlnp 2>/dev/null | head -40 || ss -tln | head -40", 15),
+        ("ssh", "SSH service",
+         "systemctl status ssh sshd --no-pager -l 2>&1 | head -30; "
+         "ss -tln | grep -E ':22\\s' || true", 15),
+        ("services", "VMware services",
+         "systemctl status vmware vmware-USBArbitrator --no-pager -l "
+         "2>&1 | head -40; lsmod | grep -i vmmon || true", 15),
+        ("journal", "Recent host log (journal tail)",
+         "journalctl -n 100 --no-pager 2>&1 | tail -100", 20),
+        ("locks", "VM lock files (.lck)",
+         f"find {q_folder} -maxdepth 3 -name '*.lck' -print 2>/dev/null "
+         "| head -60; echo \"(end of lock list)\"", 30),
+        ("inventory", "Workstation inventory",
+         "ls -l ~/.vmware/inventory.vmls 2>&1; "
+         "grep -c 'vmlist[0-9]*\\.config' ~/.vmware/inventory.vmls "
+         "2>/dev/null || true; "
+         "grep -E 'displayName|\\.config =' ~/.vmware/inventory.vmls "
+         "2>/dev/null | head -60", 15),
+    ]
+
+def run_host_diagnostics(c, user, host_id, ip="", client_factory=None):
+    row, cfg = require_host(c, host_id)
+    factory = client_factory or ssh_connect
+    sections, client = [], None
+    try:
+        client, fingerprint = factory(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        for sid, title, command, timeout in host_diagnostic_commands(cfg):
+            try:
+                rc, out, err = ssh_exec(client, command, timeout=timeout)
+                output = redact_text((out or "") +
+                                     (("\n[stderr] " + err) if err.strip()
+                                      else ""))[:12000]
+                status = "ok" if rc == 0 else "warning"
+            except Exception as exc:
+                rc, output, status = -1, redact_text(str(exc))[:2000], "error"
+            sections.append({"id": sid, "title": title, "command": command,
+                             "status": status, "exit_code": rc,
+                             "output": output})
+    except Exception as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        sections.append({"id": "ssh", "title": "SSH connection",
+                         "command": "", "status": "error", "exit_code": -1,
+                         "output": redact_text(msg)[:2000]})
+    finally:
+        if client:
+            try: client.close()
+            except Exception: pass
+    bad = [x for x in sections if x["status"] != "ok"]
+    status = "success" if not bad else "warning"
+    summary = (f"{len(sections)} section(s), {len(bad)} with warnings"
+               if bad else f"{len(sections)} section(s), all OK")
+    cur = c.execute(
+        "INSERT INTO host_diagnostics(host_id,host_name,status,summary,"
+        "sections_json,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+        (host_id, host_display_name(row), status, summary,
+         json.dumps(sections), user["username"], now_iso()))
+    audit(c, user["username"], "host.diagnostics", host_display_name(row),
+          summary, ip)
+    c.commit()
+    return {"ok": True, "run": host_diagnostic_public(
+        c.execute("SELECT * FROM host_diagnostics WHERE id=?",
+                  (cur.lastrowid,)).fetchone(), full=True),
+        "message": f"Diagnostics complete: {summary}"}
+
+def host_diagnostic_public(row, full=False):
+    d = dict(row)
+    out = {k: d[k] for k in ("id", "host_id", "host_name", "status",
+                             "summary", "created_by", "created_at")}
+    if full:
+        out["sections"] = _json_list(d.get("sections_json"))
+    return out
+
+def diagnostics_export_text(run):
+    lines = [f"MosVM host diagnostics — {run['host_name']}",
+             f"Run {run['id']} · {run['created_at']} · by "
+             f"{run['created_by']} · {run['status']}: {run['summary']}", ""]
+    for sec in run.get("sections") or []:
+        lines += [f"===== {sec['title']} [{sec['status']}] =====",
+                  f"$ {sec.get('command','')}", sec.get("output", ""), ""]
+    return "\n".join(lines)
+
+HOST_SERVICE_ACTIONS = ("restart_vmware", "restart_ssh", "clear_stale_locks")
+
+def execute_host_service_action(c, user, host_id, action, ip="",
+                                client_factory=None):
+    if action not in HOST_SERVICE_ACTIONS:
+        raise ApiError(400, "action must be one of "
+                            + ", ".join(HOST_SERVICE_ACTIONS))
+    row, cfg = require_host(c, host_id)
+    name = host_display_name(row)
+    factory = client_factory or ssh_connect
+    client = None
+    task_id = create_task(c, "host", None, action, user["username"],
+                          f"{action} on {name}")
+    # create_task stores vm_name=''; label it with the host for the UI.
+    c.execute("UPDATE tasks SET vm_name=? WHERE id=?", (name, task_id))
+    c.commit()
+    try:
+        client, fingerprint = factory(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        if action == "restart_vmware":
+            cmd = ("sudo -n systemctl restart vmware "
+                   "vmware-USBArbitrator 2>&1; echo exit:$?")
+            rc, out, err = ssh_exec(client, cmd, timeout=90)
+            if "exit:0" not in out:
+                raise SSHError("Restarting VMware services failed "
+                               "(passwordless sudo may be required): "
+                               + redact_text((out + err).strip())[:400])
+            message = f"VMware services restarted on {name}"
+            detail = out.strip()[:400]
+        elif action == "restart_ssh":
+            # Delayed + detached so this SSH session can finish first.
+            cmd = ("nohup sh -c 'sleep 2; sudo -n systemctl restart ssh "
+                   "2>/dev/null || sudo -n systemctl restart sshd' "
+                   ">/dev/null 2>&1 & echo scheduled")
+            rc, out, err = ssh_exec(client, cmd, timeout=20)
+            if rc != 0 or "scheduled" not in out:
+                raise SSHError("Could not schedule SSH restart: "
+                               + redact_text((out + err).strip())[:400])
+            message = (f"SSH restart scheduled on {name} (in ~2s; "
+                       "passwordless sudo required on the host)")
+            detail = "delayed detached systemctl restart ssh/sshd"
+        else:  # clear_stale_locks
+            vmrun = resolve_vmrun(client, cfg)
+            running = set(running_vmx_paths(client, vmrun))
+            folder = cfg.get("vm_folder") or "/"
+            rc, out, _e = ssh_exec(
+                client,
+                f"find {shlex.quote(folder)} -maxdepth 3 -name '*.lck' "
+                "-print 2>/dev/null | head -100", timeout=30)
+            locks = [x.strip() for x in out.splitlines() if x.strip()]
+            removed, kept = [], []
+            for lock in locks:
+                vm_dir = posixpath.dirname(lock)
+                # Demonstrably stale only when no running VM lives in
+                # the same folder as the lock.
+                if any(posixpath.dirname(v) == vm_dir for v in running):
+                    kept.append(lock)
+                    continue
+                rc2, _o, err2 = ssh_exec(
+                    client, f"rm -rf {shlex.quote(lock)}", timeout=20)
+                (removed if rc2 == 0 else kept).append(lock)
+            message = (f"Cleared {len(removed)} stale lock(s) on {name}; "
+                       f"{len(kept)} kept (VM running or removal failed)")
+            detail = ("removed: " + (", ".join(removed) or "none")
+                      + "; kept: " + (", ".join(kept) or "none"))
+        finish_task(c, task_id, True, message, detail)
+        audit(c, user["username"], f"host.service.{action}", name,
+              message + " — " + detail[:400], ip)
+        c.commit()
+        return {"ok": True, "task_id": task_id, "message": message}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], f"host.service.{action}", name,
+              f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(502, msg, task_id=task_id)
+    finally:
+        if client:
+            try: client.close()
+            except Exception: pass
+
+def host_running_vms(c, host_id):
+    return [dict(r) for r in c.execute(
+        "SELECT * FROM vms WHERE host_id=? AND state IN "
+        "('running','paused') ORDER BY name COLLATE NOCASE",
+        (host_id,)).fetchall()]
+
+def validate_host_power(c, host_id, body):
+    """Typed-confirmation validation; returns (row, action, clean, reason)."""
+    action = str(body.get("action") or "")
+    if action not in ("reboot", "shutdown"):
+        raise ApiError(400, "action must be reboot or shutdown")
+    row = get_host(c, host_id)
+    if not row or not row["configured"]:
+        raise ApiError(400, "Host is not configured yet")
+    typed = str(body.get("confirm_name") or "").strip()
+    accepted = {str(row["name"] or "").strip(), str(row["address"] or "").strip()}
+    if not typed or typed not in accepted:
+        raise ApiError(400, "Type the host name exactly to confirm "
+                            f"({host_display_name(row)})")
+    return row, action, bool(body.get("clean_shutdown_vms")), \
+        str(body.get("reason") or "").strip()[:300]
+
+def execute_host_power(c, user, host_id, action, clean_shutdown_vms=False,
+                       reason="", ip="", dry_run=False,
+                       client_factory=None, wait_s=120):
+    """Reboot/shutdown a host. NEVER called by tests against a real
+    host: dry_run validates + reports and executes nothing."""
+    row, cfg = require_host(c, host_id)
+    name = host_display_name(row)
+    running = host_running_vms(c, host_id)
+    if dry_run:
+        return {"ok": True, "dry_run": True,
+                "message": (f"Dry run only — {action} of {name} NOT "
+                            f"executed. {len(running)} running VM(s) "
+                            "would be affected"
+                            + ("; they would be cleanly shut down first."
+                               if clean_shutdown_vms else ".")),
+                "running_vms": [v["name"] for v in running]}
+    # Maintenance flag first, so automations/alerts know this is planned.
+    c.execute("UPDATE hosts SET maintenance=1,maintenance_reason=? "
+              "WHERE id=?",
+              (reason or f"host {action} via MosVM", host_id))
+    audit(c, user["username"], f"host.{action}.requested", name,
+          f"{action} starting; {len(running)} running VM(s)"
+          + ("; clean VM shutdown first" if clean_shutdown_vms else "")
+          + (f"; reason: {reason}" if reason else ""), ip)
+    c.commit()
+    factory = client_factory or ssh_connect
+    client = None
+    task_id = create_task(c, "host", None, action, user["username"],
+                          f"{action} {name}")
+    c.execute("UPDATE tasks SET vm_name=? WHERE id=?", (name, task_id))
+    c.commit()
+    try:
+        client, fingerprint = factory(cfg)
+        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
+        stopped = []
+        if clean_shutdown_vms and running:
+            vmrun = resolve_vmrun(client, cfg)
+            for vm in running:
+                cmd = " ".join(shlex.quote(x) for x in
+                               [vmrun, "-T", "ws", "stop",
+                                vm["vmx_path"], "soft"])
+                rc, out, err = ssh_exec(client, cmd, timeout=120)
+                if rc == 0:
+                    stopped.append(vm["name"])
+            deadline = time.time() + wait_s
+            while time.time() < deadline:
+                if not running_vmx_paths(client, vmrun):
+                    break
+                time.sleep(3)
+            still = running_vmx_paths(client, vmrun)
+            if still:
+                raise SSHError(
+                    f"{len(still)} VM(s) still running after clean "
+                    f"shutdown wait — host {action} NOT executed")
+        verb = "reboot" if action == "reboot" else "poweroff"
+        # Delayed + detached: response/audit complete before it fires.
+        cmd = (f"nohup sh -c 'sleep 3; sudo -n systemctl {verb} "
+               f"2>/dev/null || sudo -n {verb}' >/dev/null 2>&1 & "
+               "echo scheduled")
+        rc, out, err = ssh_exec(client, cmd, timeout=20)
+        if rc != 0 or "scheduled" not in out:
+            raise SSHError(f"Could not schedule host {action}: "
+                           + redact_text((out + err).strip())[:400])
+        message = (f"Host {action} scheduled on {name} (in ~3s; "
+                   "passwordless sudo required on the host)"
+                   + (f"; cleanly stopped: {', '.join(stopped)}"
+                      if stopped else ""))
+        finish_task(c, task_id, True, message)
+        audit(c, user["username"], f"host.{action}", name,
+              message + (f"; reason: {reason}" if reason else ""), ip)
+        c.commit()
+        emit_webhook_event(c, f"host.{action}",
+                           {"host": name, "host_id": host_id,
+                            "action": action, "by": user["username"]})
+        return {"ok": True, "task_id": task_id, "message": message,
+                "running_vms": [v["name"] for v in running]}
+    except (SSHError, ApiError) as exc:
+        msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        finish_task(c, task_id, False, msg)
+        audit(c, user["username"], f"host.{action}", name,
+              f"failed: {msg}", ip)
+        c.commit()
+        raise ApiError(502, msg, task_id=task_id)
+    finally:
+        if client:
+            try: client.close()
+            except Exception: pass
+
 # ------------------------------------------------------- console (VNC/WS)
 # Browser console: MosVM session + one-time token -> WebSocket -> paramiko
 # direct-tcpip tunnel to 127.0.0.1:<vnc_port> on the Workstation host. RFB
@@ -5334,9 +5698,9 @@ def vnc_thumbnail_png(c, vm):
 
 # ------------------------------------------------- automation (1.1.0)
 # Multi-host helpers, autostart, cron schedules, snapshot policies and
-# health alerts. Safety defaults: nothing here runs until you creates and
+# health alerts. Safety defaults: nothing here runs until Mo creates and
 # enables it; host-boot autostart is OFF per host; alert email/webhook
-# delivery only happens for channels you configured and enabled.
+# delivery only happens for channels Mo configured and enabled.
 
 SCHEDULE_ACTIONS = ("start", "shutdown", "restart", "hard_off", "snapshot")
 DESTRUCTIVE_SCHEDULE_ACTIONS = ("shutdown", "restart", "hard_off")
@@ -5508,7 +5872,7 @@ def send_alert_webhook(c, alert):
 def dispatch_alert_notification(alert_id):
     """Deliver an alert on configured channels (own DB connection).
 
-    No-op unless you configured AND enabled SMTP and/or webhook.
+    No-op unless Mo configured AND enabled SMTP and/or webhook.
     """
     try:
         with connect() as c:
@@ -6096,7 +6460,7 @@ def automation_scheduler():
 # Backup jobs, maintenance/change windows, chargeback, API tokens,
 # webhooks, LDAP/TOTP, OVF/OVA and cross-host clone. Safety defaults:
 # no backup jobs, maintenance blocking OFF, no API tokens, LDAP off,
-# webhooks disabled until you configures them. Nothing here touches a
+# webhooks disabled until Mo configures them. Nothing here touches a
 # live VM; execution layers below are guarded and audited.
 
 BACKUP_EXCLUDES_ALWAYS = ("*.lck", "*.vmem.lck", "*.vmsn.lck")
@@ -7909,6 +8273,198 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, f"Permission required: {perm}")
         return user
 
+
+    def host_terminal_ws(self, host_id, params):
+        """Authenticated WebSocket <-> SSH PTY (host CLI terminal)."""
+        origin = self.headers.get("Origin", "")
+        if origin:
+            origin_host = urlparse(origin).netloc
+            if origin_host and origin_host != self.headers.get("Host", ""):
+                return self.error(403, "Origin check failed")
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if not key or "websocket" not in \
+                self.headers.get("Upgrade", "").lower():
+            return self.error(400, "WebSocket upgrade required")
+        with connect() as c:
+            user = self.current_user(c)
+            if not user:
+                return self.error(401, "Sign in required")
+            if "host.manage" not in role_permissions(user["role"]):
+                return self.error(403, "host.manage permission required "
+                                       "for the host terminal")
+            if not consume_host_terminal_token(params.get("token", ""),
+                                               user["id"], host_id):
+                return self.error(403, "Terminal token invalid or "
+                                       "expired — click Connect again")
+            row, cfg = require_host(c, host_id)
+            host_name = host_display_name(row)
+            username, user_id = user["username"], user["id"]
+        session_id = host_terminal_acquire(user_id, host_id)
+        if session_id is None:
+            return self.error(429, "Host terminal session limit reached "
+                                   "(max 2 per user) — disconnect one first")
+        client = channel = None
+        try:
+            client, _fp = ssh_connect(cfg)
+            channel = client.invoke_shell(term="xterm-256color",
+                                          width=120, height=36)
+            channel.settimeout(None)
+        except Exception as exc:
+            for obj in (channel, client):
+                try:
+                    if obj: obj.close()
+                except Exception:
+                    pass
+            host_terminal_release(session_id)
+            msg = str(exc) if isinstance(exc, SSHError) else \
+                f"Could not open host terminal: {exc}"
+            try:
+                with connect() as c:
+                    audit(c, username, "host.terminal.connect_failed",
+                          host_name, msg, self.client_ip())
+                    c.commit()
+            except Exception:
+                pass
+            return self.error(502, msg)
+        self.close_connection = True
+        sock = self.connection
+        sock.settimeout(None)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+        decoder = WSFrameDecoder()
+        started = last_activity = time.time()
+        bytes_in = bytes_out = 0
+        reason = "session ended"
+        client_closed = False
+        try:
+            try: self.wfile.flush()
+            except Exception: pass
+            # HTTP/1.1 101 is mandatory (see console_ws note).
+            sock.sendall(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Accept: "
+                + ws_accept_key(key).encode() + b"\r\n\r\n")
+            with connect() as c:
+                audit(c, username, "host.terminal.connect", host_name,
+                      "SSH PTY session opened (transcript recording off)",
+                      self.client_ip())
+                c.commit()
+            sock.sendall(ws_encode_frame(json.dumps(
+                {"type": "ready", "host": host_name}), opcode=1))
+            while True:
+                now = time.time()
+                if now - last_activity > HOST_TERMINAL_IDLE_S:
+                    reason = "idle timeout (15 min)"
+                    break
+                if now - started > HOST_TERMINAL_MAX_S:
+                    reason = "maximum session length (4 h)"
+                    break
+                tls_pending = False
+                try:
+                    tls_pending = bool(getattr(sock, "pending",
+                                               lambda: 0)())
+                except Exception:
+                    pass
+                readable, _, _ = select.select(
+                    [channel] if tls_pending else [sock, channel],
+                    [], [], 0 if tls_pending else 20)
+                if tls_pending:
+                    readable = list(readable) + [sock]
+                if not readable:
+                    sock.sendall(ws_encode_frame(b"", opcode=9))
+                    continue
+                if channel in readable:
+                    data = channel.recv(65536)
+                    if not data:
+                        reason = "host shell closed the connection"
+                        break
+                    bytes_out += len(data)
+                    sock.sendall(ws_encode_frame(data, opcode=2))
+                if sock in readable:
+                    data = sock.recv(65536)
+                    if not data:
+                        reason = "browser closed the connection"
+                        client_closed = True
+                        break
+                    for opcode, payload in decoder.feed(data):
+                        if opcode == 8:
+                            client_closed = True
+                            reason = "browser closed WebSocket"
+                            raise ConnectionResetError(reason)
+                        elif opcode == 9:
+                            sock.sendall(ws_encode_frame(payload, opcode=10))
+                        elif opcode in (1, 2):
+                            last_activity = time.time()
+                            if opcode == 1:
+                                try:
+                                    msg = json.loads(payload.decode(
+                                        "utf-8", "replace"))
+                                except ValueError:
+                                    msg = {}
+                                if msg.get("type") == "resize":
+                                    cols = max(20, min(400, int(
+                                        msg.get("cols") or 120)))
+                                    rows = max(5, min(200, int(
+                                        msg.get("rows") or 36)))
+                                    try:
+                                        channel.resize_pty(width=cols,
+                                                           height=rows)
+                                    except Exception:
+                                        pass
+                                    continue
+                                if msg.get("type") == "input":
+                                    payload = str(msg.get("data") or "")\
+                                        .encode("utf-8", "replace")
+                                elif msg.get("type") == "ping":
+                                    continue
+                                else:
+                                    continue
+                            if payload:
+                                bytes_in += len(payload)
+                                channel.sendall(payload)
+        except ConnectionResetError as exc:
+            reason = str(exc) or reason
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+        finally:
+            duration = time.time() - started
+            host_terminal_release(session_id)
+            if not client_closed:
+                try:
+                    close_payload = struct.pack(">H", 1011) + \
+                        reason.encode("utf-8", "replace")[:120]
+                    sock.sendall(ws_encode_frame(close_payload, opcode=8))
+                except Exception:
+                    pass
+            for obj in (channel, client):
+                try:
+                    if obj: obj.close()
+                except Exception:
+                    pass
+            try:
+                with connect() as c:
+                    c.execute(
+                        "INSERT INTO host_terminal_sessions(host_id,"
+                        "host_name,username,started_at,ended_at,"
+                        "duration_s,bytes_in,bytes_out,reason) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                        (host_id, host_name, username,
+                         datetime.fromtimestamp(
+                             started, timezone.utc).isoformat(),
+                         now_iso(), round(duration, 1), bytes_in,
+                         bytes_out, reason))
+                    audit(c, username, "host.terminal.disconnect",
+                          host_name,
+                          f"{reason}; {duration:.1f}s, {bytes_in} bytes "
+                          f"in, {bytes_out} bytes out (transcript off)",
+                          self.client_ip())
+                    c.commit()
+            except Exception:
+                pass
+
     def console_ws(self, vm_id, params):
         """Authenticated WebSocket <-> SSH-tunnelled VNC bridge."""
         origin = self.headers.get("Origin", "")
@@ -8162,6 +8718,27 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_bytes(200, data, "image/png",
                                     {"Cache-Control": "public, max-age=86400, must-revalidate"})
                 return
+            term_pop = re.match(r"^/host-terminal/(\d+)$", path)
+            if self.command == "GET" and term_pop:
+                with connect() as c:
+                    authed = bool(self.current_user(c))
+                    setup = setup_required(c)
+                if setup or not authed:
+                    nxt = urllib.parse.quote(
+                        f"/host-terminal/{term_pop.group(1)}", safe="")
+                    self.send_bytes(302, b"", "text/html", {
+                        "Location": f"/?next={nxt}"})
+                    return
+                data = static_file("index.html")
+                if data is None:
+                    return self.error(404, "Frontend not installed yet")
+                self.send_bytes(200, data, "text/html; charset=utf-8",
+                                {"Cache-Control": "no-cache"})
+                return
+            term_ws = re.match(r"^/api/hosts/(\d+)/terminal/ws$", path)
+            if self.command == "GET" and term_ws:
+                self.host_terminal_ws(int(term_ws.group(1)), params)
+                return
             ws_match = re.match(r"^/api/vms/(\d+)/console/ws$", path)
             if self.command == "GET" and ws_match:
                 self.console_ws(int(ws_match.group(1)), params)
@@ -8327,6 +8904,98 @@ class Handler(BaseHTTPRequestHandler):
                     "samples": history_series(c, host_id=hid, hours=hours),
                     "trend": host_trends(c).get(hid),
                     "trend_text": trend_text(host_trends(c).get(hid))})
+            # ---- host actions (1.7.0): terminal/diagnostics/power
+            if rest == "/terminal/token" and m == "POST":
+                self.require_perm(c, "host.manage")
+                row, _cfg = require_host(c, hid)
+                return self.send_json(200, {"ok": True,
+                    "token": issue_host_terminal_token(user["id"], hid),
+                    "host_name": host_display_name(row),
+                    "idle_timeout_s": HOST_TERMINAL_IDLE_S})
+            if rest == "/diagnostics" and m == "POST":
+                self.require_perm(c, "host.manage")
+                return self.send_json(200, run_host_diagnostics(
+                    c, user, hid, self.client_ip()))
+            if rest == "/diagnostics" and m == "GET":
+                self.require_perm(c, "host.manage")
+                rows = c.execute(
+                    "SELECT * FROM host_diagnostics WHERE host_id=? "
+                    "ORDER BY id DESC LIMIT 50", (hid,)).fetchall()
+                return self.send_json(200, {"runs": [
+                    host_diagnostic_public(r) for r in rows]})
+            diag = re.match(r"^/diagnostics/(\d+)(/export)?$", rest)
+            if diag and m == "GET":
+                self.require_perm(c, "host.manage")
+                row = c.execute(
+                    "SELECT * FROM host_diagnostics WHERE id=? AND "
+                    "host_id=?", (int(diag.group(1)), hid)).fetchone()
+                if not row:
+                    raise ApiError(404, "Diagnostics run not found")
+                run = host_diagnostic_public(row, full=True)
+                if diag.group(2):
+                    fmt = params.get("format", "txt")
+                    stamp = datetime.now(timezone.utc).strftime(
+                        "%Y%m%d-%H%M%S")
+                    if fmt == "json":
+                        return self.send_bytes(
+                            200, json.dumps(run, indent=2),
+                            "application/json", {"Content-Disposition":
+                            f'attachment; filename="mosvm-diagnostics-'
+                            f'{hid}-{stamp}.json"'})
+                    return self.send_bytes(
+                        200, diagnostics_export_text(run), "text/plain",
+                        {"Content-Disposition":
+                         f'attachment; filename="mosvm-diagnostics-'
+                         f'{hid}-{stamp}.txt"'})
+                return self.send_json(200, {"run": run})
+            if rest == "/terminal/sessions" and m == "GET":
+                self.require_perm(c, "host.manage")
+                rows = c.execute(
+                    "SELECT * FROM host_terminal_sessions WHERE host_id=? "
+                    "ORDER BY id DESC LIMIT 50", (hid,)).fetchall()
+                return self.send_json(200, {"sessions": [dict(r)
+                                                          for r in rows]})
+            if rest == "/service-action" and m == "POST":
+                self.require_perm(c, "host.manage")
+                if not body.get("confirm"):
+                    raise ApiError(400, "Service actions need "
+                                        "confirm=true")
+                return self.send_json(200, execute_host_service_action(
+                    c, user, hid, str(body.get("action") or ""),
+                    self.client_ip()))
+            if rest == "/power" and m == "POST":
+                self.require_perm(c, "host.manage")
+                row, action, clean, reason = validate_host_power(
+                    c, hid, body)
+                running = [v["name"] for v in host_running_vms(c, hid)]
+                if body.get("dry_run"):
+                    return self.send_json(200, execute_host_power(
+                        c, user, hid, action, clean, reason,
+                        self.client_ip(), dry_run=True))
+                if body.get("require_approval", True):
+                    payload = {"host_id": hid,
+                               "host_name": host_display_name(row),
+                               "action": action,
+                               "clean_shutdown_vms": clean,
+                               "reason": reason}
+                    approval_id, created = create_approval(
+                        c, user, "host_power", None, action, payload,
+                        self.client_ip())
+                    audit(c, user["username"], "host.power.request",
+                          host_display_name(row),
+                          f"{action} requested, approval {approval_id}"
+                          + (" (already pending)" if not created else ""),
+                          self.client_ip())
+                    c.commit()
+                    return self.send_json(200, {
+                        "ok": True, "approval_required": True,
+                        "approval_id": approval_id,
+                        "running_vms": running,
+                        "message": f"Host {action} sent to Approvals — "
+                                   "nothing has been executed yet"})
+                return self.send_json(200, execute_host_power(
+                    c, user, hid, action, clean, reason,
+                    self.client_ip()))
             raise ApiError(404, "Not found")
         # ---- 1.2.0: templates / history / networks
         if path == "/api/templates" and m == "GET":
@@ -11457,7 +12126,13 @@ class Handler(BaseHTTPRequestHandler):
                        (row["vm_id"],)).fetchone()
         result, task_id = None, None
         try:
-            if row["kind"] == "backup_restore":
+            if row["kind"] == "host_power":
+                result = execute_host_power(
+                    c, user, int(payload.get("host_id") or 0),
+                    payload.get("action", ""),
+                    bool(payload.get("clean_shutdown_vms")),
+                    payload.get("reason", ""), ip=self.client_ip())
+            elif row["kind"] == "backup_restore":
                 backup = c.execute("SELECT * FROM backups WHERE id=?",
                                    (payload.get("backup_id"),)).fetchone()
                 if not backup:
@@ -11466,9 +12141,12 @@ class Handler(BaseHTTPRequestHandler):
                     c, user, backup, payload.get("name", ""),
                     payload.get("dest_folder", ""), overwrite_live=True,
                     confirm=True, ip=self.client_ip())
-            elif not vm:
+            elif row["kind"] not in ("backup_restore", "host_power") \
+                    and not vm:
                 raise ApiError(404, "VM no longer exists")
-            if row["kind"] == "delete":
+            if row["kind"] in ("backup_restore", "host_power"):
+                pass
+            elif row["kind"] == "delete":
                 result = execute_delete_vm(c, user, vm, self.client_ip())
             elif row["kind"] == "hard_off":
                 result = execute_vm_action(c, user, vm, "hard_off",

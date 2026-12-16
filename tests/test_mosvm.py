@@ -2035,16 +2035,16 @@ def test_136_inventory_registration():
         'vmlist2.ItemID = "11"\n'
         'vmlist2.SeqID = "2"\n')
     new, added = app.add_inventory_entry(
-        fixture, "/vm/demo-vm-02/demo-vm-02.vmx", "demo-vm-02", folder="Active",
+        fixture, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active",
         is_clone=True)
     check("136 entry added", added)
     inv = app.parse_inventory_vmls(new)
-    check("136 clone in Active folder", inv.get("/vm/demo-vm-02/demo-vm-02.vmx")
+    check("136 clone in Active folder", inv.get("/vm/mosvm1/mosvm1.vmx")
           == "Active", str(inv))
     check("136 existing entries preserved",
           inv.get("/vm/Ubuntu/Ubuntu.vmx") == "Active")
     again, added2 = app.add_inventory_entry(
-        new, "/vm/demo-vm-02/demo-vm-02.vmx", "demo-vm-02", folder="Active")
+        new, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active")
     check("136 idempotent", not added2 and again == new)
     root_new, _ = app.add_inventory_entry(
         fixture, "/vm/Loose/Loose.vmx", "Loose", folder="VMWare")
@@ -2101,10 +2101,10 @@ def test_136_inventory_registration():
     try:
         with app.connect() as c:
             c.execute("INSERT INTO vms(host_id,vmx_path,name,folder,state) "
-                      "VALUES(1,'/vm/demo-vm-02/demo-vm-02.vmx','demo-vm-02',"
+                      "VALUES(1,'/vm/mosvm1/mosvm1.vmx','mosvm1',"
                       "'Active','stopped')")
             c.commit()
-            vm = c.execute("SELECT * FROM vms WHERE name='demo-vm-02'"
+            vm = c.execute("SELECT * FROM vms WHERE name='mosvm1'"
                            ).fetchone()
             cfg = {"ssh_user": "u", "vm_folder": "/vm", "host_id": 1}
             user = {"username": "mo"}
@@ -2115,22 +2115,22 @@ def test_136_inventory_registration():
             check("136 inventory untouched while gui running",
                   files["/home/u/.vmware/inventory.vmls"] == fixture)
             row = c.execute("SELECT inventory_pending FROM vms "
-                            "WHERE name='demo-vm-02'").fetchone()
+                            "WHERE name='mosvm1'").fetchone()
             check("136 pending flag set", row[0] == 1)
             gui["running"] = False
             done = app.apply_pending_inventory(c, 1, _Client(), cfg)
             check("136 queue applied when gui closed",
-                  done == ["demo-vm-02"], str(done))
+                  done == ["mosvm1"], str(done))
             check("136 inventory now contains clone",
-                  "/vm/demo-vm-02/demo-vm-02.vmx" in app.parse_inventory_vmls(
+                  "/vm/mosvm1/mosvm1.vmx" in app.parse_inventory_vmls(
                       files["/home/u/.vmware/inventory.vmls"]))
             row = c.execute("SELECT inventory_registered,"
                             "inventory_pending FROM vms "
-                            "WHERE name='demo-vm-02'").fetchone()
+                            "WHERE name='mosvm1'").fetchone()
             check("136 registered flags", tuple(row) == (1, 0), str(row))
             r2 = app.register_vm_in_workstation(
                 c, user, c.execute("SELECT * FROM vms WHERE "
-                                   "name='demo-vm-02'").fetchone(),
+                                   "name='mosvm1'").fetchone(),
                 client=_Client(), cfg=cfg)
             check("136 already registered", r2["status"] == "already")
     finally:
@@ -2354,16 +2354,16 @@ def test_143_clone_display_name():
     rsrc = _inspect.getsource(app.refresh_host)
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
-    inv = ('vmlist7.config = "/vm/demo-vm-01/demo-vm-01.vmx"\n'
-           'vmlist7.DisplayName = "Clone of demo-template"\n'
+    inv = ('vmlist7.config = "/vm/demo-clone/demo-clone.vmx"\n'
+           'vmlist7.DisplayName = "Clone of Ubuntu Server Clone"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
-        inv, "/vm/demo-vm-01/demo-vm-01.vmx", "demo-vm-01")
+        inv, "/vm/demo-clone/demo-clone.vmx", "demo-clone")
     check("143 inventory rename", changed
-          and 'DisplayName = "demo-vm-01"' in new)
+          and 'DisplayName = "demo-clone"' in new)
     # set_vm_display_name against a fake SFTP client.
-    store = {"/vm/demo-vm-01/demo-vm-01.vmx":
-             'displayName = "Clone of demo-template"\n'
+    store = {"/vm/demo-clone/demo-clone.vmx":
+             'displayName = "Clone of Ubuntu Server Clone"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
         def __init__(self, path, mode):
@@ -2387,14 +2387,14 @@ def test_143_clone_display_name():
     orig_exec = app.ssh_exec
     app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
     try:
-        backup = app.set_vm_display_name(_Client(), "/vm/demo-vm-01/demo-vm-01.vmx",
-                                         "demo-vm-01")
+        backup = app.set_vm_display_name(_Client(), "/vm/demo-clone/demo-clone.vmx",
+                                         "demo-clone")
     finally:
         app.ssh_exec = orig_exec
     check("143 vmx displayName repaired",
-          app.parse_vmx(store["/vm/demo-vm-01/demo-vm-01.vmx"]).get("displayname")
-          == "demo-vm-01" and bool(backup))
-    check("143 version", app.VERSION == "1.6.1")
+          app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
+          == "demo-clone" and bool(backup))
+    check("143 version", app.VERSION == "1.7.0")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.6.1")
+    check("144 version", app.VERSION == "1.7.0")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.6.1")
+    check("145 version", app.VERSION == "1.7.0")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION=="1.6.1")
+    check("146 version",app.VERSION == "1.7.0")
 
 
 def test_147_filters():
@@ -2542,9 +2542,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.6.1"]:
+                   "Export filtered CSV","v=1.7.0"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION=="1.6.1")
+    check("147 version", app.VERSION == "1.7.0")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2573,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.6.1"]:
+                   "Send test message","Preview template","v=1.7.0"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION=="1.6.1")
+    check("148 version", app.VERSION == "1.7.0")
 
 
 def test_149_popout_console():
@@ -2679,9 +2679,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.6.1"):
+                   "Operate permission required", "v=1.7.0"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.6.1")
+    check("149 version", app.VERSION == "1.7.0")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2733,7 +2733,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.6.1")
+    check("1410 version", app.VERSION == "1.7.0")
 
 
 def test_150_syslog():
@@ -2881,9 +2881,9 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.6.1"):
+                   "Delivery history", "v=1.7.0"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.6.1")
+    check("150 version", app.VERSION == "1.7.0")
 
 
 def test_160_palette_shortcuts_clipboard():
@@ -2902,7 +2902,7 @@ def test_160_palette_shortcuts_clipboard():
                    "ServerCutText", "ClientCutText",
                    "Paste to guest", "Type text", "Copy guest clipboard",
                    "pane-paste", "popout-paste", "console-paste",
-                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.6.1"):
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.7.0"):
         check(f"160 ui {needle}", needle in html)
     # Palette commands are RBAC-filtered with the same checks as menus
     for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
@@ -2917,7 +2917,7 @@ def test_160_palette_shortcuts_clipboard():
     check("160 shortcut typing guard",
           "const typing=inConsole" in html
           and "if(typing||S.modalOpen||PALETTE.open" in html)
-    check("160 version", app.VERSION == "1.6.1")
+    check("160 version", app.VERSION == "1.7.0")
     node = shutil.which("node")
     if node:
         script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
@@ -2967,7 +2967,7 @@ def test_161_ctrl_v_paste_cli():
                    "works in CLI guests",
                    "sendCutText(t,{quiet:true})",
                    "typeText(t,{quiet:true})",
-                   "v=1.6.1"):
+                   "v=1.7.0"):
         check(f"161 ui {needle}", needle in html)
     # Plain Ctrl+V intercepted only when setting on; Ctrl+Shift+V/C
     # always; no blanket Ctrl interception (Ctrl+C reaches guest)
@@ -2979,8 +2979,135 @@ def test_161_ctrl_v_paste_cli():
     check("161 paste box uses smart paste",
           "return this.pasteSmart(entered)" in html
           and "return this.pasteSmart(text)" in html)
-    check("161 version", app.VERSION == "1.6.1")
+    check("161 version", app.VERSION == "1.7.0")
 
+
+def test_170_host_actions():
+    """1.7.0: host CLI terminal tokens/limits, diagnostics bundle with
+    fake SSH, service actions (stale locks only), reboot/shutdown
+    safeguards (typed confirm, approval, dry-run never executes)."""
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ("hostActionsCard", "hostTermConnect", "termFeed",
+                   "host-terminal", "Run diagnostics", "Export txt",
+                   "Clear stale VM locks", "Reboot host",
+                   "Type host name exactly", "transcript recording is",
+                   "host-power", "diagQ", "v=1.7.0"):
+        check(f"170 ui {needle}", needle in html)
+    check("170 rbac host.manage vm-admin",
+          "host.manage" in app.role_permissions("VM Admin")
+          and "host.manage" not in app.role_permissions("Operator"))
+    # terminal token one-time + session limits
+    tok = app.issue_host_terminal_token(7, 3)
+    check("170 term token ok", app.consume_host_terminal_token(tok, 7, 3))
+    check("170 term token one-time",
+          not app.consume_host_terminal_token(tok, 7, 3))
+    sids = [app.host_terminal_acquire(99, 1) for _ in range(3)]
+    check("170 term limit per user", sids[0] and sids[1] and sids[2] is None)
+    for sid in sids: app.host_terminal_release(sid)
+    # DB fixtures: configured host + one running VM
+    with app.connect() as c:
+        app.init_db()
+        cur = c.execute(
+            "INSERT INTO hosts(name,address,port,ssh_user,auth_method,"
+            "vm_folder,iso_folder,vmrun_path,configured,is_primary) "
+            "VALUES('demo-host','192.0.2.10',22,'demo','password',"
+            "'/home/demo/vmware','/home/demo/vmware','/usr/bin/vmrun',1,0)")
+        hid = cur.lastrowid
+        c.execute("INSERT INTO vms(name,vmx_path,state,host_id) "
+                  "VALUES('web-01','/home/demo/vmware/web-01/web-01.vmx',"
+                  "'running',?)", (hid,))
+        c.commit()
+        user = {"id": 1, "username": "admin", "role": "Super Admin"}
+        # diagnostics with fake SSH
+        orig_exec = app.ssh_exec
+        def fake_exec(client, command, timeout=30):
+            if "journalctl" in command:
+                return 1, "", "no journal access"
+            if "list" in command and "vmrun" in command:
+                return 0, "Total running VMs: 1\n/home/demo/vmware/web-01/web-01.vmx\n", ""
+            return 0, "demo output for: " + command[:40], ""
+        app.ssh_exec = fake_exec
+        try:
+            class FakeClient:
+                def close(self): pass
+            r = app.run_host_diagnostics(
+                c, user, hid, client_factory=lambda cfg: (FakeClient(), ""))
+            check("170 diag sections", len(r["run"]["sections"]) >= 10)
+            check("170 diag warning section",
+                  any(x["status"] == "warning" for x in r["run"]["sections"]))
+            check("170 diag stored", c.execute(
+                "SELECT COUNT(*) FROM host_diagnostics WHERE host_id=?",
+                (hid,)).fetchone()[0] == 1)
+            txt = app.diagnostics_export_text(r["run"])
+            check("170 diag export txt", "Host identity" in txt
+                  and "demo-host" in txt)
+            # stale locks: running VM lock kept, orphan removed
+            removed = []
+            def lock_exec(client, command, timeout=30):
+                if "command -v" in command:
+                    return 0, "/usr/bin/vmrun\n", ""
+                if command.endswith("list") or " list" in command:
+                    return 0, ("Total running VMs: 1\n"
+                               "/home/demo/vmware/web-01/web-01.vmx\n"), ""
+                if "find" in command and ".lck" in command:
+                    return 0, ("/home/demo/vmware/web-01/web-01.vmx.lck\n"
+                               "/home/demo/vmware/old-01/old-01.vmx.lck\n"), ""
+                if command.startswith("rm -rf"):
+                    removed.append(command); return 0, "", ""
+                return 0, "", ""
+            app.ssh_exec = lock_exec
+            r2 = app.execute_host_service_action(
+                c, user, hid, "clear_stale_locks",
+                client_factory=lambda cfg: (FakeClient(), ""))
+            check("170 stale lock removed only orphan",
+                  len(removed) == 1 and "old-01" in removed[0]
+                  and "Cleared 1" in r2["message"])
+            # typed confirmation enforced
+            try:
+                app.validate_host_power(c, hid, {"action": "reboot",
+                                                 "confirm_name": "wrong"})
+                check("170 typed confirm enforced", False)
+            except app.ApiError:
+                check("170 typed confirm enforced", True)
+            row, action, clean, reason = app.validate_host_power(
+                c, hid, {"action": "reboot", "confirm_name": "demo-host",
+                         "clean_shutdown_vms": True, "reason": "patch"})
+            check("170 typed confirm ok", action == "reboot" and clean)
+            # dry-run NEVER touches SSH / executes
+            def boom(cfg):
+                raise AssertionError("dry-run must not connect")
+            r3 = app.execute_host_power(c, user, hid, "reboot", True,
+                                        "patch", dry_run=True,
+                                        client_factory=boom)
+            check("170 dry-run no execute", r3["dry_run"]
+                  and "NOT executed" in r3["message"]
+                  and r3["running_vms"] == ["web-01"])
+            # approval flow payload/display name
+            aid, created = app.create_approval(
+                c, user, "host_power", None, "reboot",
+                {"host_id": hid, "host_name": "demo-host",
+                 "action": "reboot", "clean_shutdown_vms": True,
+                 "reason": "patch"})
+            arow = c.execute("SELECT * FROM approvals WHERE id=?",
+                             (aid,)).fetchone()
+            check("170 approval created", created
+                  and arow["kind"] == "host_power"
+                  and arow["vm_name"] == "demo-host"
+                  and arow["status"] == "pending")
+            # telegram/syslog mapping for host power
+            c.execute("INSERT INTO telegram_settings(user_id,enabled) "
+                      "VALUES(4242,1) ON CONFLICT(user_id) DO UPDATE "
+                      "SET enabled=1")
+            c.commit()
+            ev = app._telegram_event_from_audit(
+                c, "admin", "host.reboot", "demo-host", "scheduled")
+            check("170 telegram host trigger", ev
+                  and ev["trigger"] == "host"
+                  and ev["severity"] == "critical")
+        finally:
+            app.ssh_exec = orig_exec
+    check("170 version", app.VERSION == "1.7.0")
 
 
 if __name__ == "__main__":
@@ -2993,7 +3120,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

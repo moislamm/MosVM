@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.7.0 — Host actions: CLI terminal, diagnostics, reboot/shutdown
+
+- **Host actions card on the Hosts page** (`host.manage` only).
+- **Browser SSH terminal**: full PTY shell on the host over the
+  saved SSH credentials (server-side), xterm-style rendering,
+  resize, paste, pop-out window at `/host-terminal/<host-id>`,
+  max 2 sessions per user / 4 total, 15-minute idle timeout and
+  4-hour cap. Session start/end audited with duration/byte counts;
+  **transcript recording is off** (metadata only, stored in
+  `host_terminal_sessions`).
+- **Diagnostics bundle**: one click runs read-only checks over SSH
+  — host identity/uptime, vmrun + running VMs, Workstation
+  processes, CPU/RAM, disks + datastore usage, network
+  interfaces/routes/listening sockets, SSH and VMware services,
+  journal tail, VM `.lck` lock files and Workstation inventory.
+  Sections are filterable (text + status), runs are stored with
+  history, and any run exports as txt or JSON. Output is redacted
+  and truncated per section.
+- **Service actions** (confirm first, audited, tasks): restart
+  VMware services, restart SSH (delayed/detached so the session
+  can finish), and clear stale VM locks — locks are only removed
+  when no running VM lives in that folder.
+- **Host reboot/shutdown with safeguards**: running VMs are
+  listed, optional clean VM shutdown first (waits up to 2 min and
+  aborts if any VM remains), typed host-name confirmation,
+  approval flow by default (Approvals page; two-person rule
+  applies), host maintenance flag set, audit plus Telegram
+  (host trigger, critical) and syslog events, and a Dry run
+  button that validates and reports without executing anything.
+  Power/service commands use `sudo -n systemctl …` scheduled
+  detached, and fail honestly when passwordless sudo is missing.
+- Nothing is installed on the host; everything runs over the
+  existing SSH connection.
+
 ## 1.6.1 — Ctrl+V paste works in CLI guests
 
 - Plain **Ctrl+V** in a console (single, multi-console panes and
@@ -69,7 +103,6 @@
   enables one. Secrets are redacted before formatting and never
   streamed; destination changes are audited (and not themselves
   streamed).
-
 
 ## 1.4.10 — VM list / connection display fix
 
@@ -244,7 +277,7 @@
 
 ## 1.3.10 — 2026-12-16
 
-- **App icon fully visible with breathing room**: the portrait artwork
+- **app icon fully visible with breathing room**: the portrait artwork
   runs edge-to-edge (cap at the top, shoulders in the bottom
   corners), so the rounded tile corners still clipped it. The icon
   now sits in a padded light tile (52px header / 42px narrow / 96px
@@ -253,7 +286,7 @@
 
 ## 1.3.9 — 2026-12-16
 
-- **App icon shows in full in the header and on login/setup**: the
+- **app icon shows in full in the header and on login/setup**: the
   square icon was forced into a circle with `object-fit:cover`,
   cropping the cap and shoulders. It now renders as a larger
   rounded square with `object-fit:contain` (46px header, 36px
@@ -564,9 +597,9 @@ opt-in or read-only until used.
 ## 1.0.0 — 2026-12-15
 
 - First release. B1 Enterprise Ops GUI (MosSuite themes, login, app icon).
-- Agentless SSH/`vmrun -T ws` engine for VMware your Workstation version on Linux
-  Linux host; SSH password and private-key auth, encrypted secrets, host-key
-  fingerprint pinning. Wizard example values 192.168.1.10 / youruser /
+- Agentless SSH/`vmrun -T ws` engine for VMware Workstation  on Linux
+  Linux; SSH password and private-key auth, encrypted secrets, host-key
+  fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
   `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
   provisioning (clone full/linked, blank + ISO), snapshots, hardware edits
@@ -577,4 +610,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.10: HTTP 8092, HTTPS 8446.

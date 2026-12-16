@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.6.1**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.7.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -62,6 +62,8 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 | Syslog streaming | Telegram notifications (per user) |
 |---|---|
 | ![Syslog streaming](docs/screenshots/syslog-dark.png) | ![Telegram](docs/screenshots/telegram-dark.png) |
+| Host actions — CLI terminal & diagnostics | Host reboot/shutdown safeguards |
+| ![Host actions](docs/screenshots/host-actions-dark.png) | ![Host power](docs/screenshots/host-power-dark.png) |
 
 | MosNIC-style filters (audit) | Remote path browser |
 |---|---|
@@ -156,6 +158,20 @@ persists in the `mosvm_mosvm-data` volume.
   (ServerCutText, Ctrl+Shift+C) and a Type text… fallback. Text-only,
   Latin-1; clipboard sync alone needs VMware Tools/a VNC agent.
   A "Ctrl+V pastes here" toggle restores raw Ctrl+V to the guest.
+- **Host actions (1.7.0)**: Hosts page (`host.manage`) — browser
+  SSH CLI terminal (PTY over the saved credentials, pop-out
+  window, resize, session limits + idle timeout; start/end
+  audited, transcript recording off), one-click diagnostics
+  bundle (vmrun/Workstation, processes, CPU/RAM/disk, network,
+  SSH + VMware services, journal tail, VM lock files, inventory,
+  datastore usage) with filterable sections, run history and
+  txt/JSON export, service actions (restart VMware services,
+  restart SSH, clear demonstrably stale VM locks), and host
+  reboot/shutdown with safeguards: running VMs listed, optional
+  clean VM shutdown first, typed host-name confirmation,
+  approval flow, maintenance flag, audit + Telegram/syslog
+  events, and a dry-run that executes nothing. Nothing is
+  installed on the host.
 - **Syslog streaming out (1.5.0)**: stream audit, task, alert and
   host/VM events to multiple syslog destinations — UDP, TCP or TLS,
   RFC 5424 with structured data (source, action, user, VM, host,
@@ -291,5 +307,5 @@ python3 -m pytest tests/ -q   # or: python3 tests/test_mosvm.py
 #selfhosted #docker #vspherealternative #vcenteralternative #hypervisor
 #virtualmachines #rbac #auditlog #vnc #ssh #python #sqlite #enterprise
 #sysadmin #devops #lab #networklab #proxmoxalternative #webconsole
-#syslog #siem #cef #rfc5424 #telegram #notifications #logstreaming
+#syslog #hostterminal #diagnostics #siem #cef #rfc5424 #telegram #notifications #logstreaming
 #commandpalette #keyboardshortcuts #clipboard
