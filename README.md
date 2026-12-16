@@ -5,7 +5,7 @@ and monitor VMs from the browser, agentlessly. MosVM runs in Docker (on the
 NetBox VM, 192.168.1.17) and drives the Mint host remotely over SSH using the
 already-installed `vmrun`. **Nothing is installed on the Mint host.**
 
-Version **1.4.3**. GUI: Option B1 — Enterprise Ops.
+Version **1.4.4**. GUI: Option B1 — Enterprise Ops.
 
 ## Run
 
@@ -73,7 +73,7 @@ persists in the `mosvm_mosvm-data` volume.
 - **Health alerts (1.1.0)**: thresholds (disk 90/95), unreachable,
   refresh failures, missing/unexpectedly-stopped VMs; alerts centre
   with ack/snooze; SMTP + webhook only once configured and enabled.
-- **Collapsible sidebar sections (1.4.3)**: Inventory, Folders, Tags,
+- **Collapsible sidebar sections (1.4.4)**: Inventory, Folders, Tags,
   Manage and Hosts each collapse/expand independently via chevron
   headers, persisted per section; the icon rail keeps every
   destination reachable.

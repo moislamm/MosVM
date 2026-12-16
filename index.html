@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.3">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.4">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -315,7 +315,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.3" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -583,7 +583,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.3" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -591,7 +591,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.3" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -620,7 +620,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.3" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.4" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -721,7 +721,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.3" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.4.4" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -1847,6 +1847,7 @@ function viewProvision(){if(!can('vms.provision'))
     <div><label>Firmware</label><select name="firmware">
       <option value="bios">BIOS</option><option value="efi">EFI</option></select></div>
     <div><label>Network</label><select name="network" id="provNetwork">
+      ${mode==='clone'?'<option value="" selected>Keep source network</option>':''}
       <option value="bridged">Bridged</option><option value="nat">NAT</option>
       <option value="host-only">Host-only</option><option value="custom">Custom VMnet</option>
      </select></div>

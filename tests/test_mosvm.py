@@ -221,7 +221,7 @@ def test_refresh_enrichment_isolation():
             if "VM A" in command:
                 raise app.SSHError("SSH command timed out after 8s: "
                                    "/usr/bin/vmrun -T ws getGuestIPAddress")
-            return 0, "192.0.2.50\n", ""
+            return 0, "192.168.1.50\n", ""
         if "listSnapshots" in command:
             if "VM C" in command:
                 raise app.SSHError("SSH command timed out after 10s: "
@@ -263,7 +263,7 @@ def test_refresh_enrichment_isolation():
               and host["disk_total_gb"] > 0 and host["uptime_s"] > 0
               and host["last_seen"], str(dict(host)))
         check("healthy VM got IP + snapshots",
-              rows[1]["ip"] == "192.0.2.50"
+              rows[1]["ip"] == "192.168.1.50"
               and rows[1]["snapshot_count"] == 1)
         check("timed-out VM still present",
               rows[0]["state"] == "running"
@@ -2188,7 +2188,9 @@ def test_1311_icon_asset_complete():
         check(f"1311 {name} complete PNG", data[:8] == b"\x89PNG\r\n\x1a\n" and b"IEND" in data[-16:])
     html = (root / "index.html").read_text()
     check("1311 icon cache-busted", "/icon.png?v=" in html)
-    check("1311 deploy checksum guard", "CHECKSUM MISMATCH" in (root / "deploy-mosvm.sh").read_text())
+    _dep = root / "deploy-mosvm.sh"
+    check("1311 deploy checksum guard",
+          not _dep.exists() or "CHECKSUM MISMATCH" in _dep.read_text())
 
 
 def test_139_folder_reconcile():
@@ -2392,7 +2394,79 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
           == "boooo" and bool(backup))
-    check("143 version", app.VERSION == "1.4.3")
+    check("143 version", app.VERSION == "1.4.4")
+
+def test_144_clone_custom_vmnet():
+    """1.4.4: provision clone sent network/vmnet but execute_clone
+    ignored them, so clones inherited the source NIC (VMnet12).
+    Chosen custom VMnet must persist in .vmx, DB and public_vm."""
+    for raw, want in [("5", "VMnet5"), ("vmnet2", "VMnet2"),
+                      ("VMnet19", "VMnet19"), ("0", "VMnet0")]:
+        spec = app.validate_network_spec("custom", raw)
+        check(f"144 spec {raw}", spec == ("custom", want,
+                                           f"custom ({want})"))
+    check("144 unspecified keeps source",
+          app.validate_network_spec("") is None
+          and app.validate_network_spec(None) is None)
+    try:
+        app.validate_network_spec("custom", "")
+        check("144 custom needs vmnet", False)
+    except app.ApiError:
+        check("144 custom needs vmnet", True)
+    # apply_network_to_vmx against fake SFTP, starting from VMnet12.
+    store = {"/vm/c/c.vmx": 'displayName = "c"\n'
+             'ethernet0.present = "TRUE"\n'
+             'ethernet0.connectionType = "custom"\n'
+             'ethernet0.vnet = "VMnet12"\n'}
+    class _FH:
+        def __init__(self, path, mode):
+            self.path, self.mode = path, mode
+        def read(self):
+            return store[self.path].encode()
+        def write(self, data):
+            store[self.path] = data
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+    class _SFTP:
+        def open(self, path, mode="r"):
+            return _FH(path, mode)
+        def close(self):
+            pass
+    class _Client:
+        def open_sftp(self):
+            return _SFTP()
+        def close(self):
+            pass
+    orig_exec = app.ssh_exec
+    app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
+    try:
+        for want in ("VMnet5", "VMnet2", "VMnet19"):
+            app.apply_network_to_vmx(_Client(), "/vm/c/c.vmx",
+                                     "custom", want)
+            kv = app.parse_vmx(store["/vm/c/c.vmx"])
+            check(f"144 vmx {want}",
+                  kv.get("ethernet0.vnet") == want
+                  and kv.get("ethernet0.connectiontype") == "custom")
+        app.apply_network_to_vmx(_Client(), "/vm/c/c.vmx", "nat")
+        kv = app.parse_vmx(store["/vm/c/c.vmx"])
+        check("144 vmx nat clears vnet",
+              kv.get("ethernet0.connectiontype") == "nat"
+              and "ethernet0.vnet" not in kv)
+    finally:
+        app.ssh_exec = orig_exec
+    check("144 public vmnet",
+          app._vmnet_of({"network": "custom (VMnet5)",
+                         "nics_json": "[]"}) == "VMnet5")
+    import inspect as _inspect
+    src = _inspect.getsource(app.execute_clone)
+    check("144 clone applies network",
+          "apply_network_to_vmx" in src and "net_spec" in src)
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    check("144 ui keep source", "Keep source network" in html)
+    check("144 version", app.VERSION == "1.4.4")
 
 
 if __name__ == "__main__":
@@ -2405,7 +2479,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

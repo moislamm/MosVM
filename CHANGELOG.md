@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.4 — 2026-12-16
+- **Fix: custom VMnet on clone always defaulted to the source's
+  (e.g. VMnet12).** The provision form sent network/vmnet, but
+  `execute_clone` ignored them and the clone inherited the source
+  NIC. Clone/template/snapshot-clone now honour an explicit network:
+  `ethernet0.connectionType`/`ethernet0.vnet` are rewritten in the
+  destination `.vmx` (backup first, validated) and recorded in
+  MosVM. Provision clone defaults to "Keep source network" so an
+  unspecified network never rewrites the NIC. `public_vm` now
+  exposes `vmnet` so the hardware form shows the current value.
+
 ## 1.4.3 — 2026-12-16
 - **Fix: cloned VMs renamed to "Clone of <source>".** `vmrun clone`
   sets `displayName` to "Clone of <source>" regardless of the name
@@ -409,4 +420,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.20: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.

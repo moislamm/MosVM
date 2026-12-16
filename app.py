@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -274,6 +274,57 @@ def normalise_vmnet(vmnet):
     if not m or not 0 <= int(m.group(1)) <= 19:
         raise ApiError(400, "vmnet must be a VMnet number between 0 and 19")
     return f"VMnet{int(m.group(1))}"
+
+def validate_network_spec(network, vmnet=""):
+    """(connectionType, vmnet, display) or None when network not given.
+
+    Empty/None network means "keep whatever the source/.vmx has" —
+    used by clone paths so an unspecified network never silently
+    rewrites the NIC, while an explicit custom VMnet is honoured.
+    """
+    if network is None or str(network).strip() == "":
+        return None
+    conn = str(network).strip().lower()
+    if conn not in ("bridged", "nat", "hostonly", "host-only", "custom"):
+        raise ApiError(400, "network must be bridged, nat, hostonly or custom")
+    conn = "hostonly" if conn == "host-only" else conn
+    net = normalise_vmnet(vmnet) if conn == "custom" else ""
+    if conn == "custom" and not net:
+        raise ApiError(400, "vmnet is required for custom networking")
+    display = f"custom ({net})" if conn == "custom" else conn
+    return conn, net, display
+
+def apply_network_to_vmx(client, vmx_path, conn, vmnet=""):
+    """Rewrite ethernet0 connection in a stopped VM's .vmx (backup first).
+
+    Returns backup path or "" if already correct. Raises SSHError and
+    restores the original if validation fails.
+    """
+    text = sftp_read(client, vmx_path)
+    kv = parse_vmx(text)
+    want_vnet = normalise_vmnet(vmnet) if conn == "custom" else ""
+    if (kv.get("ethernet0.connectiontype", "").lower() == conn
+            and kv.get("ethernet0.vnet", "") == want_vnet):
+        return ""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    backup = f"{vmx_path}.mosvm-backup-{stamp}"
+    rc, _o, err = ssh_exec(client, f"cp -a {shlex.quote(vmx_path)} "
+                           f"{shlex.quote(backup)}")
+    if rc != 0:
+        raise SSHError("Could not back up .vmx before network change: "
+                       + (err or "").strip()[:200])
+    updates = {"ethernet0.present": "TRUE",
+               "ethernet0.connectionType": conn,
+               "ethernet0.vnet": want_vnet or None}
+    sftp_write(client, vmx_path, set_vmx_keys(text, updates))
+    kv2 = parse_vmx(sftp_read(client, vmx_path))
+    if (kv2.get("ethernet0.connectiontype", "").lower() != conn
+            or kv2.get("ethernet0.vnet", "") != want_vnet):
+        ssh_exec(client, f"cp -a {shlex.quote(backup)} "
+                         f"{shlex.quote(vmx_path)}")
+        raise SSHError("network rewrite failed validation; "
+                       "original .vmx restored from backup")
+    return backup
 
 def build_vmx(name, vcpus=2, ram_mb=4096, guest_os="ubuntu-64",
               network="nat", vmnet="", iso_path="", firmware="bios",
@@ -707,7 +758,10 @@ def validate_template_deploy(body, source):
     notes = str(body.get("customisation_notes")
                 or body.get("customization_notes")
                 or body.get("deploy_notes") or "")[:2000]
+    net = validate_network_spec(body.get("network"), body.get("vmnet"))
     return {"name": name, "mode": mode,
+            "network": net[0] if net else None,
+            "vmnet": net[1] if net else "",
             "folder": str(body.get("folder") or source.get("folder") or ""),
             "tags": [str(t)[:40] for t in tags][:20],
             "deploy_notes": notes,
@@ -1745,6 +1799,14 @@ def vm_perms(c, user, vm_id):
             delete = delete and bool(row["delete_perm"])
     return {"operate": operate, "delete": delete}
 
+def _vmnet_of(d):
+    nics = _json_list(d.get("nics_json"))
+    for n in nics:
+        if n.get("index") == 0 and n.get("vnet"):
+            return n["vnet"]
+    m = re.search(r"\((VMnet\d+)\)", str(d.get("network") or ""))
+    return m.group(1) if m else ""
+
 def public_vm(c, user, row):
     d = dict(row)
     return {
@@ -1752,6 +1814,7 @@ def public_vm(c, user, row):
         "guest_os": d["guest_os"], "state": d["state"], "ip": d["ip"],
         "ip_state": d["ip_state"], "vcpus": d["vcpus"], "ram_mb": d["ram_mb"],
         "disk_gb": d["disk_gb"], "network": d["network"],
+        "vmnet": _vmnet_of(d),
         "firmware": d["firmware"], "folder": d["folder"],
         "folder_edited": bool(d.get("folder_edited")),
         "tags": _json_list(d["tags"]), "owner": d["owner"],
@@ -3179,13 +3242,15 @@ def allocate_vnc_port(c):
     return max(5901, (row[0] or 5900) + 1)
 
 def execute_clone(c, user, source, name, mode="full", snapshot=None,
-                  folder=None, tags=None, ip="", deploy_notes=""):
+                  folder=None, tags=None, ip="", deploy_notes="",
+                  network=None, vmnet=""):
     if not valid_vm_name(name or ""):
         raise ApiError(400, "Invalid VM name")
     if mode not in ("full", "linked"):
         raise ApiError(400, "Clone mode must be full or linked")
     if snapshot and not valid_snapshot_name(snapshot):
         raise ApiError(400, "Invalid snapshot name")
+    net_spec = validate_network_spec(network, vmnet)
     row, cfg = require_host(c, vm_host_id(source))
     check_vmx_path(cfg, source["vmx_path"])
     dest_dir = posixpath.join(cfg["vm_folder"], name)
@@ -3256,13 +3321,25 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
         except Exception as exc:
             rename_note = (f" Warning: could not set displayName "
                            f"({exc}); Refresh will repair it.")
+        net_note = ""
+        clone_network = source["network"]
+        if net_spec:
+            try:
+                apply_network_to_vmx(client, dest_vmx,
+                                     net_spec[0], net_spec[1])
+                clone_network = net_spec[2]
+                net_note = f" Network set to {net_spec[2]}."
+            except Exception as exc:
+                net_note = (f" Warning: could not set network to "
+                            f"{net_spec[2]} ({exc}); clone kept the "
+                            f"source network — edit it in the Network tab.")
         cur = c.execute(
             "INSERT INTO vms(host_id,vmx_path,name,name_edited,guest_os,"
             "state,vcpus,ram_mb,disk_gb,network,firmware,folder,tags,"
             "owner,health,last_seen,deploy_notes,notes) "
             "VALUES(?,?,?,1,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?)",
             (row["id"], dest_vmx, name, source["guest_os"], source["vcpus"],
-             source["ram_mb"], source["disk_gb"], source["network"],
+             source["ram_mb"], source["disk_gb"], clone_network,
              source["firmware"],
              folder if folder is not None else source["folder"],
              json.dumps(tags) if tags is not None else source["tags"],
@@ -3276,7 +3353,7 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
                                          cfg=cfg, ip=ip, is_clone=True)
         message = f"Cloned {source['name']} to {name} ({mode})" + (
             f" from auto-snapshot {snapshot}" if auto_snapshot else "")
-        message += ". " + reg["message"] + rename_note
+        message += ". " + reg["message"] + rename_note + net_note
         finish_task(c, task_id, True, message, out)
         audit(c, user["username"], "vm.clone", name,
               f"cloned from {source['name']} ({mode})", ip)
@@ -7357,7 +7434,8 @@ class Handler(BaseHTTPRequestHandler):
             result = execute_clone(
                 c, user, source, spec["name"], spec["mode"], None,
                 folder=spec["folder"], tags=spec["tags"],
-                ip=self.client_ip(), deploy_notes=spec["deploy_notes"])
+                ip=self.client_ip(), deploy_notes=spec["deploy_notes"],
+                network=spec.get("network"), vmnet=spec.get("vmnet", ""))
             audit(c, user["username"], "template.deploy", spec["name"],
                   f"deployed from template {source['name']} "
                   f"({spec['mode']})"
@@ -8098,11 +8176,11 @@ class Handler(BaseHTTPRequestHandler):
                      "scope": "admin"}],
                 "examples": [
                     "curl -H 'Authorization: Bearer mosvm_…' "
-                    "http://192.168.1.20:8092/api/v1/vms",
+                    "http://192.168.1.100:8092/api/v1/vms",
                     "curl -X POST -H 'Authorization: Bearer mosvm_…' "
                     "-H 'Content-Type: application/json' "
                     "-d '{\"action\":\"start\"}' "
-                    "http://192.168.1.20:8092/api/v1/vms/1/action"]}) or True
+                    "http://192.168.1.100:8092/api/v1/vms/1/action"]}) or True
         # ---- webhooks
         if path == "/api/webhooks" and m == "GET":
             self.require_perm(c, "api.manage")
@@ -9079,7 +9157,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, execute_clone(
                     c, user, vm, str(body.get("name") or ""),
                     str(body.get("mode") or body.get("clone_type") or "full"),
-                    snap, ip=self.client_ip()))
+                    snap, ip=self.client_ip(),
+                    network=body.get("network"),
+                    vmnet=body.get("vmnet", "")))
             if sub is None and m == "DELETE":
                 if vm["critical"]:
                     approval_id, _new = create_approval(
@@ -9127,7 +9207,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, execute_clone(
                 c, user, vm, str(body.get("name") or ""),
                 str(body.get("mode") or body.get("clone_type") or "full"),
-                body.get("snapshot") or None, ip=self.client_ip()))
+                body.get("snapshot") or None, ip=self.client_ip(),
+                network=body.get("network"),
+                vmnet=body.get("vmnet", "")))
         if rest == "/hardware" and m == "PATCH":
             self.require_perm(c, "vms.manage")
             return self.api_vm_hardware(c, user, vm_id, body)
@@ -9542,7 +9624,9 @@ class Handler(BaseHTTPRequestHandler):
                 str(body.get("clone_mode") or body.get("clone_type") or "full"),
                 body.get("snapshot") or None,
                 folder=str(body.get("folder") or source["folder"]),
-                tags=[str(t) for t in tags], ip=self.client_ip())
+                tags=[str(t) for t in tags], ip=self.client_ip(),
+                network=body.get("network"),
+                vmnet=body.get("vmnet", ""))
             if body.get("start_after") or body.get("start_after_create"):
                 fresh = self.get_vm(c, result["vm"]["id"])
                 execute_vm_action(c, user, fresh, "start", self.client_ip())
@@ -10396,7 +10480,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("192.168.1.20"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())
