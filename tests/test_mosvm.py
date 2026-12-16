@@ -2161,6 +2161,78 @@ def test_138_disk_label():
     check("138 VM disk mount labelled", "VM disk" in html and "h.disk_mount" in html)
     check("138 collect parses mount", 'stats["disk_mount"]' in (Path(__file__).resolve().parent.parent / "app.py").read_text())
 
+def test_139_icon_full():
+    html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    check("139 header icon contain", ".topbar .brand img{width:46px;height:46px;flex:0 0 auto;border-radius:12px;object-fit:contain" in html)
+    check("139 narrow icon contain", ".topbar .brand img{width:36px;height:36px;border-radius:10px}" in html)
+    check("139 login icon contain", ".authcard .logo{width:88px;height:88px;border-radius:22px;object-fit:contain" in html)
+    check("139 no circular crop", "border-radius:9999px;object-fit:cover" not in html)
+
+
+def test_139_folder_reconcile():
+    old_db = app.DB_PATH
+    app.DB_PATH = Path(tempfile.mkdtemp(prefix="mosvm-folders-")) / "mosvm.db"
+    folder = "/vm/VMWare"
+    stale = f"{folder}/Stale/Stale.vmx"
+    edited = f"{folder}/Edited/Edited.vmx"
+    outside = "/elsewhere/Outside/Outside.vmx"
+    inv = "\n".join([
+        'vmlist1.config = "folder10"', 'vmlist1.DisplayName = "Active"',
+        'vmlist1.ParentID = "0"', 'vmlist1.ItemID = "10"',
+        f'vmlist2.config = "{stale}"', 'vmlist2.DisplayName = "Stale"',
+        'vmlist2.ParentID = "10"', 'vmlist2.ItemID = "2"',
+        f'vmlist3.config = "{edited}"', 'vmlist3.DisplayName = "Edited"',
+        'vmlist3.ParentID = "10"', 'vmlist3.ItemID = "3"',
+        f'vmlist4.config = "{outside}"', 'vmlist4.DisplayName = "Outside"',
+        'vmlist4.ParentID = "10"', 'vmlist4.ItemID = "4"', ""])
+    def fake_exec(client, command, timeout=30):
+        if "command -v vmrun" in command:
+            return 0, "/usr/bin/vmrun\n", ""
+        if "-iname '*.vmx'" in command:
+            return 0, stale + "\n" + edited + "\n", ""
+        if command.startswith("test -f"):
+            return (0 if "Outside" in command else 1), "", ""
+        if command.strip().endswith("list"):
+            return 0, "Total running VMs: 0\n", ""
+        if "/proc/loadavg" in command:
+            return 0, ("0.1 0.1 0.1 1/1 1\n2\nMemTotal: 8192000 kB\n"
+                       "MemAvailable: 4096000 kB\n"
+                       "/dev/sda1 100000000 1 99999999 1% /vm\n"
+                       "100.0 1.0\n"), ""
+        return 0, "Total snapshots: 0\n", ""
+    orig = (app.ssh_connect, app.ssh_exec, app.sftp_read)
+    try:
+        app.init_db()
+        with app.connect() as c:
+            c.execute("UPDATE host_config SET configured=1,vm_folder=?,"
+                      "ssh_user='demo',password_enc=? WHERE id=1",
+                      (folder, app.encrypt_secret("x")))
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state,folder) "
+                      "VALUES(1,?,'Stale','stopped','Templates')", (stale,))
+            c.execute("INSERT INTO vms(host_id,vmx_path,name,state,folder,"
+                      "folder_edited) VALUES(1,?,'Edited','stopped',"
+                      "'MyFolder',1)", (edited,))
+            c.commit()
+            app.ssh_connect = lambda cfg: (object(), "")
+            app.ssh_exec = fake_exec
+            app.sftp_read = lambda client, path: (
+                inv if path.endswith("inventory.vmls") else VMX)
+            result = app.refresh_host(c, {"username": "admin"})
+            rows = {r["vmx_path"]: r for r in
+                    c.execute("SELECT * FROM vms").fetchall()}
+        check("139 refresh ok", result["ok"], str(result))
+        check("139 inventory folder wins over stale",
+              rows[stale]["folder"] == "Active", rows[stale]["folder"])
+        check("139 MosVM-edited folder preserved",
+              rows[edited]["folder"] == "MyFolder", rows[edited]["folder"])
+        check("139 outside library VM imported",
+              outside in rows and rows[outside]["folder"] == "Active",
+              str(list(rows)))
+    finally:
+        app.ssh_connect, app.ssh_exec, app.sftp_read = orig
+        app.DB_PATH = old_db
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -2171,7 +2243,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_139_folder_reconcile(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

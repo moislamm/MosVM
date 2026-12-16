@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.8"
+VERSION = "1.3.9"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -530,6 +530,8 @@ def derive_vm_folder(vmx_path, vm_folder, inventory=None):
         if posixpath.normpath(vmx_path) in inventory:
             return root_name
     rel = posixpath.relpath(posixpath.dirname(vmx_path), vm_folder)
+    if rel == ".." or rel.startswith("../"):
+        return root_name
     parts = [p for p in rel.split("/") if p and p != "."]
     if len(parts) >= 2:
         return "/".join(parts[:-1])
@@ -1195,7 +1197,8 @@ CREATE TABLE IF NOT EXISTS vms(id INTEGER PRIMARY KEY, vmx_path TEXT NOT NULL,
   maintenance INTEGER NOT NULL DEFAULT 0,
   maintenance_reason TEXT NOT NULL DEFAULT '',
   inventory_registered INTEGER NOT NULL DEFAULT 0,
-  inventory_pending INTEGER NOT NULL DEFAULT 0);
+  inventory_pending INTEGER NOT NULL DEFAULT 0,
+  folder_edited INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS vm_permissions(vm_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
   operate INTEGER NOT NULL DEFAULT 1, delete_perm INTEGER NOT NULL DEFAULT 0,
@@ -1497,7 +1500,8 @@ def migrate_db(c):
             ("vms", (("maintenance", "INTEGER NOT NULL DEFAULT 0"),
                      ("maintenance_reason", "TEXT NOT NULL DEFAULT ''"),
                      ("inventory_registered", "INTEGER NOT NULL DEFAULT 0"),
-                     ("inventory_pending", "INTEGER NOT NULL DEFAULT 0"))),
+                     ("inventory_pending", "INTEGER NOT NULL DEFAULT 0"),
+                     ("folder_edited", "INTEGER NOT NULL DEFAULT 0"))),
             ("hosts", (("maintenance", "INTEGER NOT NULL DEFAULT 0"),
                        ("maintenance_reason", "TEXT NOT NULL DEFAULT ''"))),
             ("metric_samples", (("state", "TEXT NOT NULL DEFAULT ''"),))):
@@ -1691,6 +1695,7 @@ def public_vm(c, user, row):
         "ip_state": d["ip_state"], "vcpus": d["vcpus"], "ram_mb": d["ram_mb"],
         "disk_gb": d["disk_gb"], "network": d["network"],
         "firmware": d["firmware"], "folder": d["folder"],
+        "folder_edited": bool(d.get("folder_edited")),
         "tags": _json_list(d["tags"]), "owner": d["owner"],
         "critical": bool(d["critical"]), "template": bool(d["template"]),
         "health": d["health"], "snapshot_count": d["snapshot_count"],
@@ -2355,6 +2360,16 @@ def refresh_host(c, user, ip="", host_id=None):
                 break
             except Exception:
                 continue
+        # Also import Workstation-library VMs that live outside the
+        # configured VM folder (inventory is the GUI's own list);
+        # otherwise they are invisible in MosVM entirely.
+        for inv_vmx in sorted(inventory):
+            if inv_vmx.lower().endswith(".vmx") and \
+                    inv_vmx not in vmx_paths:
+                rc, _o, _e = ssh_exec(
+                    client, "test -f " + shlex.quote(inv_vmx), timeout=15)
+                if rc == 0:
+                    vmx_paths.append(inv_vmx)
         existing = {r["vmx_path"]: r for r in
                     c.execute("SELECT * FROM vms WHERE host_id=?",
                               (host_id,)).fetchall()}
@@ -2465,9 +2480,17 @@ def refresh_host(c, user, ip="", host_id=None):
                                 vm_id=old["id"])
                 if state in ("running", "paused"):
                     resolve_alert(c, f"vm_down:{old['id']}")
-                # Backfill folder only when unset/Unfiled; never clobber
-                # a folder Mo edited himself.
-                if not (old["folder"] or "").strip() or \
+                # Folder reconciliation: the Workstation inventory
+                # wins on refresh (Mo reorganising in the GUI must
+                # show up), unless the folder was explicitly edited
+                # in MosVM metadata (folder_edited). VMs absent from
+                # the inventory keep their folder unless unset.
+                old_keys = old.keys()
+                if "folder_edited" in old_keys and old["folder_edited"]:
+                    pass
+                elif posixpath.normpath(vmx_path) in inventory:
+                    fields["folder"] = derived_folder
+                elif not (old["folder"] or "").strip() or \
                         old["folder"].strip().lower() == "unfiled":
                     fields["folder"] = derived_folder
                 fields["health"] = health_for(state, old["critical"], False)
@@ -8662,11 +8685,15 @@ class Handler(BaseHTTPRequestHandler):
             tags = body.get("tags", _json_list(vm["tags"]))
             if isinstance(tags, str):
                 tags = [t.strip() for t in tags.split(",") if t.strip()]
+            new_folder = str(body.get("folder", vm["folder"]))
             c.execute(
-                "UPDATE vms SET folder=?,tags=?,owner=?,critical=?,template=?,"
-                "notes=?,health=?,autostart=?,boot_order=?,boot_delay_s=? "
-                "WHERE id=?",
-                (str(body.get("folder", vm["folder"])),
+                "UPDATE vms SET folder=?,folder_edited=?,tags=?,owner=?,"
+                "critical=?,template=?,notes=?,health=?,autostart=?,"
+                "boot_order=?,boot_delay_s=? WHERE id=?",
+                (new_folder,
+                 1 if new_folder != vm["folder"] else
+                 (vm["folder_edited"] if "folder_edited" in vm.keys()
+                  else 0),
                  json.dumps([str(t) for t in tags]),
                  str(body.get("owner", vm["owner"])),
                  1 if body.get("critical", vm["critical"]) else 0,

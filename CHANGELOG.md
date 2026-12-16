@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.9 — 2026-12-16
+
+- **Mo-icon shows in full in the header and on login/setup**: the
+  square icon was forced into a circle with `object-fit:cover`,
+  cropping the cap and shoulders. It now renders as a larger
+  rounded square with `object-fit:contain` (46px header, 36px
+  narrow, 88px login) so nothing is clipped.
+- **Folder counts reconcile with Workstation on refresh**: refresh
+  previously only backfilled empty/Unfiled folders, so reorganising
+  VMs in the Workstation GUI never showed in MosVM. The inventory
+  folder now wins on refresh unless the folder was explicitly edited
+  in MosVM metadata (`folder_edited`). Library VMs living outside
+  the configured VM folder are now imported too instead of being
+  invisible.
+
 ## 1.3.8 — 2026-12-16
 
 - **Header stats labelled unambiguously**: RAM figures now say "RAM",
