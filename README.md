@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.4.5**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.4.6**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -49,9 +49,14 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Inspector collapsed](docs/screenshots/inspector-collapsed-dark.png) | ![Inspector expanded](docs/screenshots/inspector-expanded-dark.png) |
 
-| Pinned logs panel | Login |
+| Remote path browser | Pinned logs panel |
 |---|---|
-| ![Pinned logs](docs/screenshots/bottom-panel-scrolled-dark.png) | ![Login](docs/screenshots/login-dark.png) |
+| ![Path browser](docs/screenshots/path-browser-dark.png) | ![Pinned logs](docs/screenshots/bottom-panel-scrolled-dark.png) |
+
+| Login | |
+|---|---|
+| ![Login](docs/screenshots/login-dark.png) | |
+
 
 ## Run
 

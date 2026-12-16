@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.5">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.6">
 <style>
 /* MosSuite design tokens — shared across the suite. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -217,7 +217,7 @@ font-size:16px;line-height:1;cursor:pointer}
 .insp-rail-label{display:none;color:var(--muted);font-size:10.5px;font-weight:700;
 text-transform:uppercase;letter-spacing:.12em;writing-mode:vertical-rl;margin:10px auto 0}
 /* Collapsed inspector: slim rail; content hidden, not destroyed, so a
-   live console session/canvas survives collapse + expand (1.4.5). */
+   live console session/canvas survives collapse + expand (1.4.6). */
 .inspector-collapsed .insp{padding:10px 5px;overflow:hidden}
 .inspector-collapsed .insp-head{flex-direction:column;justify-content:flex-start;margin-bottom:0}
 .inspector-collapsed .insp-title{display:none}
@@ -252,6 +252,14 @@ display:flex;align-items:center;justify-content:center;padding:18px}
 .modal{width:min(460px,94vw);background:var(--card);border:1px solid var(--line);
 border-radius:16px;padding:22px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
 .modal h3{margin:0 0 8px;font-size:16px}
+.modal.wide{width:min(720px,96vw)}
+.pathrow{display:flex;gap:7px;align-items:stretch}.pathrow input{flex:1;min-width:0}
+.browse-list{max-height:46vh;overflow-y:auto;border:1px solid var(--line);border-radius:10px;margin-top:10px}
+.browse-list button{display:flex;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);
+background:transparent;color:var(--ink);padding:8px 11px;font-size:13px;align-items:center}
+.browse-list button:hover{background:rgba(20,184,166,.12)}
+.browse-list button:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px}
+.browse-list .sz{margin-left:auto;color:var(--muted);font-size:11.5px;white-space:nowrap}
 .modal p{color:var(--muted);line-height:1.6;font-size:13px;margin:0 0 6px}
 #toasts{position:fixed;right:16px;bottom:16px;z-index:90;display:flex;flex-direction:column;gap:8px}
 .toast{background:var(--card);border:1px solid var(--accent);border-left:5px solid var(--accent);
@@ -338,7 +346,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.6" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -458,6 +466,72 @@ function confirmModal({title,body,confirmLabel='Confirm',danger=false,inputLabel
   if(inputRequired&&!v){toast(inputLabel+' is required.','err');return;}
   done(inputLabel?v:true);};
  const inp=$('#modalInput');if(inp)inp.focus();else $('#modalOk').focus();});}
+
+
+/* ---------- remote path browser (1.4.6) ---------- */
+function browseBtn(kind,label='Browse…'){
+ return can('host.manage')?` <button type="button" class="btn sm" data-act="browse-path"
+  data-kind="${kind}" title="Browse the host filesystem">${label}</button>`:'';}
+let PICKER={input:null,kind:'dir',path:'/',hostId:null};
+async function openPathPicker(input,kind){
+ PICKER={input,kind,path:'/',hostId:host().id||null};
+ const cur=(input.value||'').trim();
+ let start=cur.startsWith('/')?cur:(host().vm_folder||'/');
+ if(kind!=='dir'&&/\.[a-z0-9]+$/i.test(start))
+  start=start.slice(0,start.lastIndexOf('/'))||'/';
+ S.modalOpen=true;
+ $('#modalRoot').innerHTML=`<div class="modalback"><div class="modal wide" role="dialog"
+  aria-modal="true" aria-label="Browse host path">
+  <h3>Browse host — ${esc(kind==='dir'?'choose a folder':'choose a '+kind.toUpperCase()+' file')}</h3>
+  <div class="row"><button class="btn sm" id="pickUp">↑ Parent</button>
+   <span class="mono small" id="pickPath" style="word-break:break-all"></span></div>
+  <div class="browse-list" id="pickList"><p class="small muted" style="padding:10px">Loading…</p></div>
+  <div class="row" style="margin-top:10px">
+   <input id="pickNew" placeholder="New folder name" style="flex:1" aria-label="New folder name">
+   <button class="btn sm" id="pickMkdir">Create folder</button></div>
+  <div class="actions" style="justify-content:flex-end;margin-top:12px">
+   <button class="btn" id="pickCancel">Cancel</button>
+   ${kind==='dir'?'<button class="btn primary" id="pickUse">Use this folder</button>':''}
+  </div></div></div>`;
+ const close=()=>{$('#modalRoot').innerHTML='';S.modalOpen=false;
+  if(PICKER.input)PICKER.input.focus();};
+ $('#pickCancel').onclick=close;
+ $('.modalback').onclick=e=>{if(e.target.classList.contains('modalback'))close();};
+ const useBtn=$('#pickUse');
+ if(useBtn)useBtn.onclick=()=>{input.value=PICKER.path;
+  input.dispatchEvent(new Event('input',{bubbles:true}));close();
+  toast('Path set to '+PICKER.path);};
+ $('#pickMkdir').onclick=async()=>{const name=$('#pickNew').value.trim();
+  if(!name)return toast('Enter a folder name.','err');
+  try{const r=await post('/api/host/browse/mkdir',
+    {host_id:PICKER.hostId,path:PICKER.path,name});
+   toast(r.message);loadPick(r.path);}catch(e){toast(e.message,'err');}};
+ async function loadPick(path){
+  $('#pickList').innerHTML='<p class="small muted" style="padding:10px"><span class="spin"></span> Listing…</p>';
+  try{const q=new URLSearchParams({path,kind});
+   if(PICKER.hostId)q.set('host_id',PICKER.hostId);
+   const d=await api('/api/host/browse?'+q);
+   PICKER.path=d.path;$('#pickPath').textContent=d.path;
+   const up=$('#pickUp');up.disabled=!d.parent;
+   up.onclick=()=>d.parent&&loadPick(d.parent);
+   $('#pickList').innerHTML=d.entries.length?d.entries.map(e=>
+    `<button type="button" data-pick="${esc(e.path)}" data-dir="${e.is_dir?1:0}">
+     <span aria-hidden="true">${e.is_dir?'📁':'📄'}</span>
+     <span style="word-break:break-all">${esc(e.name)}</span>
+     <span class="sz">${e.is_dir?'folder':esc(fmtBytes(e.size_bytes))} · ${esc(fmtDate(e.mtime*1000))}</span>
+    </button>`).join('')
+    :'<p class="small muted" style="padding:10px">Nothing matching here.</p>';
+   $$('#pickList [data-pick]').forEach(b=>b.onclick=()=>{
+    if(b.dataset.dir==='1')loadPick(b.dataset.pick);
+    else{input.value=b.dataset.pick;
+     input.dispatchEvent(new Event('input',{bubbles:true}));close();
+     toast('Path set to '+b.dataset.pick);}});
+  }catch(e){$('#pickList').innerHTML=`<p class="error" style="margin:10px">${esc(e.message)}</p>`;}}
+ loadPick(start);
+ const first=$('#pickUp');if(first)first.focus();}
+function fmtBytes(n){n=+n||0;if(n>=1073741824)return (n/1073741824).toFixed(1)+' GB';
+ if(n>=1048576)return (n/1048576).toFixed(1)+' MB';
+ if(n>=1024)return (n/1024).toFixed(1)+' KB';return n+' B';}
 
 function fmtRam(mb){const n=+mb;if(!n)return '—';
  return n>=1024?((n/1024)%1?(n/1024).toFixed(1):(n/1024))+' GB':n+' MB';}
@@ -607,7 +681,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.6" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -615,7 +689,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.6" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -644,7 +718,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.5" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.6" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -745,7 +819,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.5" alt="MosVM">
+  <div class="brand"><img src="/icon.png?v=1.4.6" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -952,10 +1026,10 @@ function hostForm(prefix){const h={...host(),...(S.hostDraft[prefix]||{})};
     placeholder="Leave blank if none / to keep saved" ${ro?'disabled':''}>`}
   <div class="formgrid">
    <div><label>VM folder</label>
-    <input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/VMWare')}" ${ro?'disabled':''}></div>
+    <span class="pathrow"><input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/VMWare')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>ISO folder</label>
-    <input name="iso_folder" value="${esc(h.iso_folder||'/home/you/VMWare')}"
-     placeholder="/home/you/VMWare" ${ro?'disabled':''}></div>
+    <span class="pathrow"><input name="iso_folder" value="${esc(h.iso_folder||'/home/you/VMWare')}"
+     placeholder="/home/you/VMWare" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>vmrun path</label>
     <input name="vmrun_path" value="${esc(h.vmrun_path||'')}" placeholder="Auto-detect" ${ro?'disabled':''}></div>
    <div><label>Saved host key fingerprint</label>
@@ -1877,7 +1951,7 @@ function viewProvision(){if(!can('vms.provision'))
       </select></div>
     </div>`
    :`<label>ISO path on the host</label>
-     <input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/VMWare')+'/ubuntu-24.04.iso')}">
+     <span class="pathrow"><input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/VMWare')+'/ubuntu-24.04.iso')}">${browseBtn('iso')}</span>
      <datalist id="isoList">${(S.isos||[]).map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
      <p class="small muted">Path as seen on the Workstation host${host().iso_folder?' (ISO folder: <span class="mono">'+esc(host().iso_folder)+'</span>)':''}. Leave blank for a truly blank VM.</p>
      <label>Guest OS hint</label><input name="guest_os" placeholder="e.g. Ubuntu 64-bit">`}
@@ -2271,10 +2345,10 @@ function hostAdminForm(h){
   <label>Key passphrase</label>
   <input name="passphrase" type="password" autocomplete="new-password" ${ro?'disabled':''}>
   <div class="formgrid">
-   <div><label>VM folder</label><input name="vm_folder" required
-     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}></div>
-   <div><label>ISO folder</label><input name="iso_folder"
-     value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}></div>
+   <div><label>VM folder</label><span class="pathrow"><input name="vm_folder" required
+     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+   <div><label>ISO folder</label><span class="pathrow"><input name="iso_folder"
+     value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>vmrun path</label><input name="vmrun_path"
      value="${esc(h?.vmrun_path||'')}" placeholder="Auto-detect" ${ro?'disabled':''}></div>
   </div>
@@ -2718,7 +2792,10 @@ document.addEventListener('click',async e=>{
     &&el.dataset.act!=='vm-menu'&&el.dataset.act!=='col-menu')
   closePortal();
  const act=el.dataset.act;
- if(act==='toggle-sidebar')toggleSidebar();
+ if(act==='browse-path'){const wrap=el.closest('div,form');
+  const input=wrap?wrap.querySelector('input:not([type=hidden])'):null;
+  if(input)openPathPicker(input,el.dataset.kind||'dir');}
+ else if(act==='toggle-sidebar')toggleSidebar();
  else if(act==='toggle-inspector')toggleInspector();
  else if(act==='toggle-tree-section')toggleTreeSection(el.dataset.section);
  else if(act==='goto')gotoPage(el.dataset.page);
@@ -3649,7 +3726,7 @@ function disksHtml(v){
      :'none recorded'}</p>
   ${can('vms.manage')?`<form id="cdForm" data-id="${esc(v.id)}">
     <div class="row"><input name="iso_path" list="isoList2" style="flex:1;min-width:180px"
-      placeholder="ISO path on host (see ISO library)">
+      placeholder="ISO path on host (see ISO library)">${browseBtn('iso')}
      <datalist id="isoList2">${(S.isos||[]).map(i=>
        `<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
      <button class="btn sm" type="submit">Attach ISO</button>
@@ -3932,7 +4009,7 @@ function viewBackups(){
      <div><label>VM (for VM target)</label><select name="vm_id">${vmOptions(edit?.vm_id)}</select></div>
      <div><label>Folder / tag value</label><input name="target_value" value="${esc(edit?.target_value||'')}" placeholder="Folder name or TAG"></div>
      <div><label>Backup target path (on host / NAS mount)</label>
-      <input name="dest_path" required value="${esc(edit?.dest_path||'')}" placeholder="/mnt/nas/mosvm-backups"></div>
+      <span class="pathrow"><input name="dest_path" required value="${esc(edit?.dest_path||'')}" placeholder="/mnt/nas/mosvm-backups">${browseBtn('dir')}</span></div>
      <div><label>Destination host</label><select name="dest_host_id">${hostOptions(edit?.dest_host_id,'Same host as VM')}</select></div>
      <div><label>Schedule preset</label><select name="preset">
       ${[['','Manual only'],['daily','Daily'],['weekdays','Weekdays'],['weekly','Weekly'],['custom','Custom cron']]
@@ -4235,14 +4312,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <input name="dest_path" required placeholder="/home/you/exports/vm.ova"></div>
+      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <input name="source_path" required placeholder="/home/you/exports/vm.ova"></div>
+      <span class="pathrow"><input name="source_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)

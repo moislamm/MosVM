@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.6 — 2026-12-16
+- **Remote path browser**: Browse buttons beside VM folder, ISO
+  folder, ISO attach/provision paths, backup target and OVF
+  import/export paths open a modal folder/file picker over SSH/SFTP
+  on the host. Server-side listing (`GET /api/host/browse`,
+  `host.manage` only) filters by context (folders only, .iso, .vmx,
+  .ova/.ovf), shows sizes/dates, parent navigation and a
+  create-folder option (`POST /api/host/browse/mkdir`, audited);
+  paths must be absolute and normalised, folder names are single
+  components, and mkdir refuses system directories.
+
 ## 1.4.5 — 2026-12-16
 - **Collapsible inspector (right panel)**: like the left sidebar, the
   VM inspector now collapses to a slim rail with a vertical

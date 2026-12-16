@@ -16,7 +16,7 @@ Secrets are encrypted at rest and never logged, audited or returned.
 """
 import base64, csv, hashlib, hmac, io, ipaddress, json, os, posixpath, re
 import urllib.parse
-import secrets, select, shlex, smtplib, socket, sqlite3, ssl, struct, zlib
+import secrets, select, shlex, stat as statmod, smtplib, socket, sqlite3, ssl, struct, zlib
 import threading, time, urllib.request
 from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -2137,6 +2137,87 @@ def sftp_write(client, path, text):
     finally:
         sftp.close()
 
+# ---- remote path browser (1.4.6) ----
+BROWSE_KINDS = {
+    "dir": None, "iso": (".iso",), "vmx": (".vmx",),
+    "ova": (".ova", ".ovf"), "file": None,
+}
+def validate_browse_path(path):
+    """Absolute, normalised host path for browsing (no NUL, no ..)."""
+    p = str(path or "/").strip() or "/"
+    if "\x00" in p or not posixpath.isabs(p):
+        raise ApiError(400, "Browse path must be an absolute path on the host")
+    return posixpath.normpath(p)
+def browse_entries(path, attrs, kind="dir"):
+    """Pure: SFTP attrs -> sorted picker entries for kind."""
+    if kind not in BROWSE_KINDS:
+        raise ApiError(400, f"Unknown browse kind {kind!r}")
+    exts = BROWSE_KINDS[kind]
+    out = []
+    for a in attrs:
+        name = a.filename
+        if name in (".", ".."):
+            continue
+        is_dir = statmod.S_ISDIR(a.st_mode or 0)
+        if not is_dir:
+            if kind == "dir":
+                continue
+            if exts and not name.lower().endswith(exts):
+                continue
+        out.append({"name": name,
+                    "path": posixpath.join(path, name),
+                    "is_dir": is_dir,
+                    "size_bytes": int(a.st_size or 0),
+                    "mtime": int(a.st_mtime or 0),
+                    "selectable": is_dir if kind == "dir" else not is_dir})
+    out.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+    return out[:500]
+def browse_host_path(c, host_id, path, kind="dir"):
+    row, cfg = require_host(c, host_id)
+    path = validate_browse_path(path or cfg.get("vm_folder") or "/")
+    client, fp = ssh_connect(cfg)
+    try:
+        note_fingerprint(c, cfg, fp, row["id"])
+        sftp = client.open_sftp()
+        try:
+            try:
+                attrs = sftp.listdir_attr(path)
+            except (IOError, OSError) as exc:
+                raise ApiError(400, f"Cannot list {path}: {exc}")
+        finally:
+            sftp.close()
+    finally:
+        client.close()
+    parent = posixpath.dirname(path) if path != "/" else None
+    return {"host_id": row["id"], "path": path, "parent": parent,
+            "kind": kind, "entries": browse_entries(path, attrs, kind)}
+def browse_mkdir(c, user, host_id, path, name, ip=""):
+    row, cfg = require_host(c, host_id)
+    parent = validate_browse_path(path)
+    name = str(name or "").strip()
+    if not name or "/" in name or name in (".", "..") or "\x00" in name:
+        raise ApiError(400, "Folder name must be a single name, no slashes")
+    dest = valid_abs_path(posixpath.join(parent, name), "new folder")
+    client, fp = ssh_connect(cfg)
+    try:
+        note_fingerprint(c, cfg, fp, row["id"])
+        sftp = client.open_sftp()
+        try:
+            try:
+                sftp.mkdir(dest)
+            except (IOError, OSError) as exc:
+                raise ApiError(400, f"Cannot create {dest}: {exc}")
+        finally:
+            sftp.close()
+    finally:
+        client.close()
+    audit(c, user["username"], "host.browse.mkdir", dest,
+          f"created folder on host {row['id']}", ip)
+    c.commit()
+    return {"ok": True, "path": dest,
+            "message": f"Folder created: {dest}"}
+
+
 def note_fingerprint(c, cfg, fingerprint, host_id=None):
     """Record fingerprint if none stored; return True if it changed."""
     stored = cfg.get("stored_fingerprint") or ""
@@ -2624,7 +2705,7 @@ def refresh_host(c, user, ip="", host_id=None):
                 if state in ("running", "paused"):
                     resolve_alert(c, f"vm_down:{old['id']}")
                 # Folder reconciliation: the Workstation inventory
-                # wins on refresh (the operator reorganising in the GUI must
+                # wins on refresh (Mo reorganising in the GUI must
                 # show up), unless the folder was explicitly edited
                 # in MosVM metadata (folder_edited). VMs absent from
                 # the inventory keep their folder unless unset.
@@ -4499,9 +4580,9 @@ def vnc_thumbnail_png(c, vm):
 
 # ------------------------------------------------- automation (1.1.0)
 # Multi-host helpers, autostart, cron schedules, snapshot policies and
-# health alerts. Safety defaults: nothing here runs until the operator creates and
+# health alerts. Safety defaults: nothing here runs until Mo creates and
 # enables it; host-boot autostart is OFF per host; alert email/webhook
-# delivery only happens for channels the operator configured and enabled.
+# delivery only happens for channels Mo configured and enabled.
 
 SCHEDULE_ACTIONS = ("start", "shutdown", "restart", "hard_off", "snapshot")
 DESTRUCTIVE_SCHEDULE_ACTIONS = ("shutdown", "restart", "hard_off")
@@ -4673,7 +4754,7 @@ def send_alert_webhook(c, alert):
 def dispatch_alert_notification(alert_id):
     """Deliver an alert on configured channels (own DB connection).
 
-    No-op unless the operator configured AND enabled SMTP and/or webhook.
+    No-op unless Mo configured AND enabled SMTP and/or webhook.
     """
     try:
         with connect() as c:
@@ -5233,7 +5314,7 @@ def automation_scheduler():
 # Backup jobs, maintenance/change windows, chargeback, API tokens,
 # webhooks, LDAP/TOTP, OVF/OVA and cross-host clone. Safety defaults:
 # no backup jobs, maintenance blocking OFF, no API tokens, LDAP off,
-# webhooks disabled until the operator configures them. Nothing here touches a
+# webhooks disabled until Mo configures them. Nothing here touches a
 # live VM; execution layers below are guarded and audited.
 
 BACKUP_EXCLUDES_ALWAYS = ("*.lck", "*.vmem.lck", "*.vmsn.lck")
@@ -7367,6 +7448,16 @@ class Handler(BaseHTTPRequestHandler):
                                  "size_bytes": int(parts[0]) if parts[0].isdigit() else 0})
             isos.sort(key=lambda x: x["name"].lower())
             return self.send_json(200, {"ok": True, "folder": folder, "isos": isos})
+        if path == "/api/host/browse" and m == "GET":
+            self.require_perm(c, "host.manage")
+            return self.send_json(200, browse_host_path(
+                c, int(params["host_id"]) if params.get("host_id") else None,
+                params.get("path", ""), params.get("kind", "dir")))
+        if path == "/api/host/browse/mkdir" and m == "POST":
+            self.require_perm(c, "host.manage")
+            return self.send_json(200, browse_mkdir(
+                c, user, body.get("host_id"), body.get("path", ""),
+                body.get("name", ""), self.client_ip()))
         if path == "/api/host/refresh" and m == "POST":
             self.require_perm(c, "vms.view")
             return self.send_json(200, refresh_host(

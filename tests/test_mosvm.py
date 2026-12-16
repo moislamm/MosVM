@@ -977,22 +977,22 @@ def test_iso_safety():
           and listing[0]["modified_at"].startswith("2023-"))
 
 def test_guest_ops():
-    cmd = app.guest_op_command("/usr/bin/vmrun", "/vm/a/a.vmx", "demo",
+    cmd = app.guest_op_command("/usr/bin/vmrun", "/vm/a/a.vmx", "mo",
                                "s3cret-pw", "run", program="/bin/echo",
                                args=["hello world"])
     check("guest run cmd", "runProgramInGuest" in cmd
-          and "'hello world'" in cmd and "-gu demo" in cmd)
-    cmd2 = app.guest_op_command("vmrun", "/vm/a/a.vmx", "demo", "pw",
+          and "'hello world'" in cmd and "-gu mo" in cmd)
+    cmd2 = app.guest_op_command("vmrun", "/vm/a/a.vmx", "mo", "pw",
                                 "copy_in", host_path="/tmp/x",
-                                guest_path="/home/demo/x")
+                                guest_path="/home/mo/x")
     check("guest copy-in cmd", "copyFileFromHostToGuest" in cmd2)
-    detail = app.guest_audit_detail("run", "/usr/bin/id", ["-u"], username="demo")
+    detail = app.guest_audit_detail("run", "/usr/bin/id", ["-u"], username="mo")
     check("guest audit no password", "s3cret" not in detail
           and "/usr/bin/id" in detail)
     long_detail = app.guest_audit_detail("run", "/bin/x", ["y" * 500])
     check("guest audit truncated", len(long_detail) <= 340)
-    check("guest path posix", app.valid_guest_path("/home/demo/f"))
-    check("guest path windows", app.valid_guest_path("C:\\Users\\demo\\f"))
+    check("guest path posix", app.valid_guest_path("/home/mo/f"))
+    check("guest path windows", app.valid_guest_path("C:\\Users\\mo\\f"))
     check("guest path relative rejected", not app.valid_guest_path("etc/passwd"))
     # Credential non-storage: per-op creds without remember stay unstored.
     old_db = _fresh_db("mosvm-guest-")
@@ -1002,11 +1002,11 @@ def test_guest_ops():
                       "VALUES(1,'/vm/G/G.vmx','G','running')")
             vm = c.execute("SELECT * FROM vms").fetchone()
             user, _pw = app._guest_credentials(
-                c, vm, {"username": "demo", "password": "per-op-pw"})
+                c, vm, {"username": "mo", "password": "per-op-pw"})
             fresh = c.execute("SELECT * FROM vms").fetchone()
             check("guest creds not stored by default",
-                  user == "demo" and not fresh["guest_pass_enc"])
-            app._guest_credentials(c, fresh, {"username": "demo",
+                  user == "mo" and not fresh["guest_pass_enc"])
+            app._guest_credentials(c, fresh, {"username": "mo",
                 "password": "vault-pw", "remember": True})
             fresh = c.execute("SELECT * FROM vms").fetchone()
             check("guest vault opt-in encrypted",
@@ -1146,11 +1146,11 @@ def test_api_120():
         check("api disk remove needs approval", s == 202
               and b["approval_required"], str(b))
         s, b, _ = req("POST", f"/api/vms/{vm_id}/guest/run",
-                      {"username": "demo", "password": "pw",
+                      {"username": "mo", "password": "pw",
                        "program": "/bin/id"}, cookie=cookie)
         check("api guest run stopped vm 409", s == 409, str(b))
         s, b, _ = req("POST", f"/api/vms/{vm_id}/guest/vault",
-                      {"username": "demo", "password": "vault-pw-123"},
+                      {"username": "mo", "password": "vault-pw-123"},
                       cookie=cookie)
         check("api guest vault save", s == 200
               and "vault-pw-123" not in json.dumps(b))
@@ -1290,16 +1290,16 @@ def test_enterprise_pure():
           app.maintenance_decision("block", True, override_reason="fix")
           ["allowed"])
     # Chargeback.
-    vms = [{"id": 1, "owner": "demo", "folder": "Lab", "host_id": 1,
+    vms = [{"id": 1, "owner": "Mo", "folder": "Lab", "host_id": 1,
             "vcpus": 2, "ram_mb": 4096, "disk_gb": 40, "state": "running"},
-           {"id": 2, "owner": "demo", "folder": "Prod", "host_id": 1,
+           {"id": 2, "owner": "Mo", "folder": "Prod", "host_id": 1,
             "vcpus": 4, "ram_mb": 8192, "disk_gb": 80, "state": "stopped"},
            {"id": 3, "owner": "", "folder": "Lab", "host_id": 2,
             "vcpus": 1, "ram_mb": 1024, "disk_gb": 10, "state": "running"}]
     rates = {"vcpu": 10, "ram_gb": 5, "disk_gb": 0.5}
     check("vm monthly cost", app.vm_monthly_cost(vms[0], rates) == 60.0)
     grouped = app.chargeback_rows(vms, rates, "owner", {1: 100.0, 2: 0})
-    mo = [g for g in grouped if g["group"] == "demo"][0]
+    mo = [g for g in grouped if g["group"] == "Mo"][0]
     check("chargeback group totals", mo["vms"] == 2
           and mo["monthly_cost"] == 180.0
           and mo["powered_on_hours_est"] == 100.0)
@@ -1347,8 +1347,8 @@ def test_enterprise_pure():
     check("totp verify window",
           app.verify_totp(secret, app.totp_code(secret, 100000), 100000)
           and not app.verify_totp(secret, "000000", 100000))
-    check("otpauth uri", app.otpauth_uri("demo", secret).startswith(
-        "otpauth://totp/MosVM%3Ademo?secret="))
+    check("otpauth uri", app.otpauth_uri("mo", secret).startswith(
+        "otpauth://totp/MosVM%3Amo?secret="))
     codes = app.generate_recovery_codes(3)
     hashed = [app.hash_recovery_code(c) for c in codes]
     ok, remaining = app.check_recovery_code(codes[0].lower(), hashed)
@@ -1446,7 +1446,7 @@ def test_api_130():
         with app.connect() as c:
             c.execute("INSERT INTO vms(host_id,vmx_path,name,state,owner,"
                       "vcpus,ram_mb,disk_gb,folder) VALUES(1,"
-                      "'/vm/Lab1/Lab1.vmx','Lab1','stopped','demo',2,4096,"
+                      "'/vm/Lab1/Lab1.vmx','Lab1','stopped','Mo',2,4096,"
                       "40,'Lab')")
             vm_id = c.execute("SELECT id FROM vms").fetchone()[0]
             now = app.now_ts()
@@ -1740,7 +1740,7 @@ def test_134_console_ws_http11():
     try:
         with app.connect() as c:
             c.execute("INSERT INTO users(id,username,password_hash,role,"
-                      "active) VALUES(1,'demo','x','Super Admin',1)")
+                      "active) VALUES(1,'mo','x','Super Admin',1)")
             tok = "test-session-token"
             c.execute("INSERT INTO sessions(token_hash,user_id,expires_at,"
                       "created_at) VALUES(?,?,?,?)",
@@ -1971,7 +1971,7 @@ def test_135_insert_alignment_and_linked_clone():
                       "state,vcpus,ram_mb,disk_gb,network,firmware,folder,"
                       "tags,owner) VALUES(1,1,'/vm/src/src.vmx','src',"
                       "'ubuntu-64','stopped',2,4096,20,'nat','efi','Labs',"
-                      "'[]','demo')")
+                      "'[]','mo')")
             c.commit()
             source = c.execute("SELECT * FROM vms WHERE id=1").fetchone()
             app.ssh_connect = lambda cfg: (_FakeClient(), "fp")
@@ -1979,7 +1979,7 @@ def test_135_insert_alignment_and_linked_clone():
             app.resolve_vmrun = lambda client, cfg: "/usr/bin/vmrun"
             app.running_vmx_paths = lambda client, vmrun: set()
             app.note_fingerprint = lambda *a, **k: None
-            user = {"id": 1, "username": "demo", "role": "Super Admin"}
+            user = {"id": 1, "username": "mo", "role": "Super Admin"}
             result = app.execute_clone(c, user, source, "src-linked",
                                        mode="linked", snapshot="base")
             row = c.execute("SELECT * FROM vms WHERE name='src-linked'"
@@ -1989,7 +1989,7 @@ def test_135_insert_alignment_and_linked_clone():
                   any("clone" in x and "linked" in x
                       and "-snapshot=base" in x for x in cmds), str(cmds))
             check("135 linked clone fields", row["state"] == "stopped"
-                  and row["folder"] == "Labs" and row["owner"] == "demo"
+                  and row["folder"] == "Labs" and row["owner"] == "mo"
                   and row["health"] == "ok")
             task = c.execute("SELECT status FROM tasks ORDER BY id DESC "
                              "LIMIT 1").fetchone()
@@ -2035,16 +2035,16 @@ def test_136_inventory_registration():
         'vmlist2.ItemID = "11"\n'
         'vmlist2.SeqID = "2"\n')
     new, added = app.add_inventory_entry(
-        fixture, "/vm/demo-clone/demo-clone.vmx", "demo-clone", folder="Active",
+        fixture, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active",
         is_clone=True)
     check("136 entry added", added)
     inv = app.parse_inventory_vmls(new)
-    check("136 clone in Active folder", inv.get("/vm/demo-clone/demo-clone.vmx")
+    check("136 clone in Active folder", inv.get("/vm/mosvm1/mosvm1.vmx")
           == "Active", str(inv))
     check("136 existing entries preserved",
           inv.get("/vm/Ubuntu/Ubuntu.vmx") == "Active")
     again, added2 = app.add_inventory_entry(
-        new, "/vm/demo-clone/demo-clone.vmx", "demo-clone", folder="Active")
+        new, "/vm/mosvm1/mosvm1.vmx", "mosvm1", folder="Active")
     check("136 idempotent", not added2 and again == new)
     root_new, _ = app.add_inventory_entry(
         fixture, "/vm/Loose/Loose.vmx", "Loose", folder="VMWare")
@@ -2101,13 +2101,13 @@ def test_136_inventory_registration():
     try:
         with app.connect() as c:
             c.execute("INSERT INTO vms(host_id,vmx_path,name,folder,state) "
-                      "VALUES(1,'/vm/demo-clone/demo-clone.vmx','demo-clone',"
+                      "VALUES(1,'/vm/mosvm1/mosvm1.vmx','mosvm1',"
                       "'Active','stopped')")
             c.commit()
-            vm = c.execute("SELECT * FROM vms WHERE name='demo-clone'"
+            vm = c.execute("SELECT * FROM vms WHERE name='mosvm1'"
                            ).fetchone()
             cfg = {"ssh_user": "u", "vm_folder": "/vm", "host_id": 1}
-            user = {"username": "demo-admin"}
+            user = {"username": "mo"}
             r = app.register_vm_in_workstation(
                 c, user, vm, client=_Client(), cfg=cfg, is_clone=True)
             check("136 queued while gui running",
@@ -2115,22 +2115,22 @@ def test_136_inventory_registration():
             check("136 inventory untouched while gui running",
                   files["/home/u/.vmware/inventory.vmls"] == fixture)
             row = c.execute("SELECT inventory_pending FROM vms "
-                            "WHERE name='demo-clone'").fetchone()
+                            "WHERE name='mosvm1'").fetchone()
             check("136 pending flag set", row[0] == 1)
             gui["running"] = False
             done = app.apply_pending_inventory(c, 1, _Client(), cfg)
             check("136 queue applied when gui closed",
-                  done == ["demo-clone"], str(done))
+                  done == ["mosvm1"], str(done))
             check("136 inventory now contains clone",
-                  "/vm/demo-clone/demo-clone.vmx" in app.parse_inventory_vmls(
+                  "/vm/mosvm1/mosvm1.vmx" in app.parse_inventory_vmls(
                       files["/home/u/.vmware/inventory.vmls"]))
             row = c.execute("SELECT inventory_registered,"
                             "inventory_pending FROM vms "
-                            "WHERE name='demo-clone'").fetchone()
+                            "WHERE name='mosvm1'").fetchone()
             check("136 registered flags", tuple(row) == (1, 0), str(row))
             r2 = app.register_vm_in_workstation(
                 c, user, c.execute("SELECT * FROM vms WHERE "
-                                   "name='demo-clone'").fetchone(),
+                                   "name='mosvm1'").fetchone(),
                 client=_Client(), cfg=cfg)
             check("136 already registered", r2["status"] == "already")
     finally:
@@ -2355,7 +2355,7 @@ def test_143_clone_display_name():
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
     inv = ('vmlist7.config = "/vm/demo-clone/demo-clone.vmx"\n'
-           'vmlist7.DisplayName = "Clone of demo-template"\n'
+           'vmlist7.DisplayName = "Clone of Ubuntu Server Clone"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
         inv, "/vm/demo-clone/demo-clone.vmx", "demo-clone")
@@ -2363,7 +2363,7 @@ def test_143_clone_display_name():
           and 'DisplayName = "demo-clone"' in new)
     # set_vm_display_name against a fake SFTP client.
     store = {"/vm/demo-clone/demo-clone.vmx":
-             'displayName = "Clone of demo-template"\n'
+             'displayName = "Clone of Ubuntu Server Clone"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
         def __init__(self, path, mode):
@@ -2394,7 +2394,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
           == "demo-clone" and bool(backup))
-    check("143 version", app.VERSION == "1.4.5")
+    check("143 version", app.VERSION == "1.4.6")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.4.5")
+    check("144 version", app.VERSION == "1.4.6")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,8 +2482,31 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.4.5")
+    check("145 version", app.VERSION == "1.4.6")
 
+def test_146_path_browser():
+    """1.4.6: remote path browser listing/filter/mkdir safety."""
+    import stat as _stat
+    class A:
+        def __init__(self,n,mode,size=0,mtime=1700000000):
+            self.filename=n;self.st_mode=mode;self.st_size=size;self.st_mtime=mtime
+    attrs=[A("b.iso",_stat.S_IFREG|0o644,2048),A("sub",_stat.S_IFDIR|0o755),
+           A("a.txt",_stat.S_IFREG|0o644,10),A("c.vmx",_stat.S_IFREG|0o644,5),
+           A("d.ova",_stat.S_IFREG|0o644,99),A("..",_stat.S_IFDIR|0o755)]
+    check("146 iso filter",[e["name"] for e in app.browse_entries("/x",attrs,"iso")]==["sub","b.iso"])
+    check("146 dir only",[e["name"] for e in app.browse_entries("/x",attrs,"dir")]==["sub"])
+    check("146 ova filter",[e["name"] for e in app.browse_entries("/x",attrs,"ova")]==["sub","d.ova"])
+    check("146 vmx selectable",app.browse_entries("/x",attrs,"vmx")[1]["selectable"] is True)
+    check("146 path norm",app.validate_browse_path("/a/b/../c")=="/a/c")
+    for bad in ["relative/path","/a\x00b"]:
+        try:
+            app.validate_browse_path(bad);check("146 bad path",False)
+        except app.ApiError:
+            check("146 bad path",True)
+    html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
+    for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
+        check(f"146 ui {needle}",needle in html)
+    check("146 version",app.VERSION=="1.4.6")
 
 
 if __name__ == "__main__":
@@ -2496,7 +2519,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
