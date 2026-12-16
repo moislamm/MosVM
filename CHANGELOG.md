@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.5 — 2026-12-16
+
+- **Linked clone died with `OperationalError: 18 values for 17
+  columns`**: the clone INSERT had one placeholder too many, so the
+  clone succeeded on the host then failed to record in MosVM. Fixed;
+  a full audit of every static INSERT in the app also found and fixed
+  the same class of bug in OVF export (8 values for 9 columns). A
+  regression test now audits all INSERTs and runs a linked clone
+  end-to-end against a fake vmrun. Clone DB errors now finish the
+  task with a plain message instead of leaking raw SQL errors.
+- **Linked clone from "Current state"**: selecting current state no
+  longer demands a snapshot. Workstation requires one for linked
+  clones, so MosVM auto-creates a `mosvm-linked-<timestamp>`
+  snapshot first (audited), then clones from it — labelled in the UI
+  as "Current state (MosVM will snapshot first for linked clones)".
+  Template linked deploy uses the same flow.
+
 ## 1.3.4 — 2026-12-16
 
 - **Console disconnects immediately after connecting**: the WebSocket

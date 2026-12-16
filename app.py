@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -2733,9 +2733,9 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
     if c.execute("SELECT id FROM vms WHERE host_id=? AND vmx_path=?",
                  (row["id"], dest_vmx)).fetchone():
         raise ApiError(409, f"A VM already exists at {dest_vmx}")
-    if mode == "linked" and not snapshot:
-        raise ApiError(400, "Linked clones need a snapshot: pick a "
-                       "snapshot to clone from, or use a full clone.")
+    # Linked clone from "current state" (no snapshot picked): Workstation
+    # requires a snapshot, so MosVM auto-creates one first (below).
+    auto_snapshot = (mode == "linked" and not snapshot)
     ensure_no_running_task(c, source, "power/clone operation")
     task_id = create_task(c, "clone", source, "clone", user["username"],
                           f"clone {source['name']} -> {name} ({mode})")
@@ -2747,16 +2747,32 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
         if source["vmx_path"] in running_vmx_paths(client, vmrun):
             raise SSHError(
                 f"{source['name']} is running — Workstation cannot clone "
-                "a running VM (its files are locked). Shut it down first"
-                + (", or clone from a snapshot with the VM stopped."
-                   if mode == "linked" else
-                   ", or take a snapshot and use a linked clone from it "
-                   "with the VM stopped."))
+                "a running VM (its files are locked). Shut it down first, "
+                "then clone"
+                + (" (current state is fine: MosVM will snapshot first)."
+                   if auto_snapshot else "."))
         rc, _o, _e = ssh_exec(client, f"test -e {shlex.quote(dest_dir)}")
         if rc == 0:
             raise SSHError(f"Destination already exists on the host: "
                            f"{dest_dir} — choose another name or remove "
                            "that folder first.")
+        if auto_snapshot:
+            snapshot = ("mosvm-linked-"
+                        + datetime.now(timezone.utc).strftime(
+                            "%Y%m%d-%H%M%S"))
+            rc, out, err = ssh_exec(
+                client, " ".join(shlex.quote(x) for x in
+                                 [vmrun, "-T", "ws", "snapshot",
+                                  source["vmx_path"], snapshot]),
+                timeout=900)
+            if rc != 0:
+                raise SSHError(
+                    "Could not snapshot the current state for the linked "
+                    "clone: " + friendly_vmrun_error(err or out,
+                                                     "snapshot"))
+            audit(c, user["username"], "vm.snapshot", source["name"],
+                  f"auto-snapshot {snapshot} for linked clone {name}", ip)
+            c.commit()
         ssh_exec(client, f"mkdir -p {shlex.quote(dest_dir)}")
         created_dest = True
         parts = [vmrun, "-T", "ws", "clone", source["vmx_path"], dest_vmx, mode]
@@ -2775,7 +2791,7 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
             "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,vcpus,"
             "ram_mb,disk_gb,network,firmware,folder,tags,owner,health,"
             "last_seen,deploy_notes,notes) "
-            "VALUES(?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES(?,?,?,?,'stopped',?,?,?,?,?,?,?,?,?,?,?,?)",
             (row["id"], dest_vmx, name, source["guest_os"], source["vcpus"],
              source["ram_mb"], source["disk_gb"], source["network"],
              source["firmware"],
@@ -2787,7 +2803,8 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
         fresh = c.execute("SELECT * FROM vms WHERE id=?",
                           (cur.lastrowid,)).fetchone()
         refresh_snapshots(c, client, vmrun, fresh)
-        message = f"Cloned {source['name']} to {name} ({mode})"
+        message = f"Cloned {source['name']} to {name} ({mode})" + (
+            f" from auto-snapshot {snapshot}" if auto_snapshot else "")
         finish_task(c, task_id, True, message, out)
         audit(c, user["username"], "vm.clone", name,
               f"cloned from {source['name']} ({mode})", ip)
@@ -2796,8 +2813,11 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
                           (cur.lastrowid,)).fetchone()
         return {"ok": True, "task_id": task_id, "message": message,
                 "vm": public_vm(c, user, fresh)}
-    except (SSHError, ApiError) as exc:
+    except (SSHError, ApiError, sqlite3.Error) as exc:
         msg = exc.message if isinstance(exc, ApiError) else str(exc)
+        if isinstance(exc, sqlite3.Error):
+            msg = ("Clone created on the host but MosVM could not record "
+                   f"it ({exc}). Refresh to import it.")
         finish_task(c, task_id, False, msg)
         audit(c, user["username"], "vm.clone", name, f"failed: {msg}", ip)
         c.commit()
@@ -6005,7 +6025,7 @@ def execute_ovf_export(c, user, vm, dest_path, ip=""):
                           f"export {vm['name']} -> {dest}")
     cur = c.execute(
         "INSERT INTO ovf_jobs(kind,vm_id,vm_name,host_id,source_path,"
-        "dest_path,status,created_by,created_at) VALUES('export',?,?,?,?,"
+        "dest_path,status,created_by,created_at) VALUES('export',?,?,?,?,?,"
         "'running',?,?)", (vm["id"], vm["name"], row["id"],
                            vm["vmx_path"], dest, user["username"],
                            now_iso()))

@@ -1401,10 +1401,10 @@ function viewProvision(){if(!can('vms.provision'))
       </select></div>
      <div><label>Clone type</label><select name="clone_type">
        <option value="full">Full clone (independent copy)</option>
-       <option value="linked">Linked clone (needs snapshot, shares base disk)</option>
+       <option value="linked">Linked clone (shares base disk)</option>
       </select></div>
-     <div><label>From snapshot (optional)</label><select name="snapshot">
-       <option value="">Current state</option>
+     <div><label>From snapshot</label><select name="snapshot">
+       <option value="">Current state (MosVM will snapshot first for linked clones)</option>
        ${srcSnaps.map(s=>{const n=typeof s==='string'?s:s.name;
         return `<option value="${esc(n)}">${esc(n)}</option>`;}).join('')}
       </select></div>
@@ -2912,7 +2912,7 @@ function viewTemplates(){
      <div><label>New VM name</label><input name="name" required placeholder="e.g. web-01"></div>
      <div><label>Clone type</label><select name="mode">
       <option value="full">Full clone (independent)</option>
-      <option value="linked">Linked clone (shares base disk)</option></select></div>
+      <option value="linked">Linked clone (shares base disk; MosVM snapshots current state first)</option></select></div>
      <div><label>Folder</label><input name="folder" list="provFolders"
        placeholder="Production / Lab"></div>
      <div><label>Tags (comma separated)</label><input name="tags" placeholder="LAB"></div>

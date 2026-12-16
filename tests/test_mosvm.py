@@ -1894,6 +1894,129 @@ def test_134_console_ws_http11():
         app.init_db()
 
 
+def test_135_insert_alignment_and_linked_clone():
+    """1.3.5: clone INSERT had 18 values for 17 columns (linked clone
+    died with OperationalError after vmrun succeeded); OVF export INSERT
+    had 8 values for 9 columns. Audit every static INSERT in app.py for
+    columns == values == placeholders/params, then run a linked clone
+    end-to-end with a fake SSH/vmrun."""
+    import ast as _ast, re as _re
+    src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+    tree = _ast.parse(src)
+    def _const(node):
+        if isinstance(node, _ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, _ast.BinOp) and isinstance(node.op, _ast.Add):
+            a, b = _const(node.left), _const(node.right)
+            if a is not None and b is not None:
+                return a + b
+        return None
+    bad = []
+    for node in _ast.walk(tree):
+        if not (isinstance(node, _ast.Call) and node.args):
+            continue
+        s = _const(node.args[0])
+        if not s or "INSERT INTO" not in s:
+            continue
+        m = _re.search(r"INSERT INTO\s+(\w+)\(([^)]*)\)\s*(.*)", s, _re.S)
+        if not m:
+            continue
+        cols = [x for x in m.group(2).split(",") if x.strip()]
+        vm = _re.search(r"VALUES\s*\((.*)\)\s*(ON CONFLICT.*)?$",
+                        m.group(3), _re.S)
+        if not vm:
+            continue
+        vals, parts, depth, quoted, cur = vm.group(1), [], 0, False, ""
+        for ch in vals:
+            if ch == "'":
+                quoted = not quoted
+            if not quoted:
+                depth += (ch == "(") - (ch == ")")
+                if ch == "," and depth == 0:
+                    parts.append(cur); cur = ""; continue
+            cur += ch
+        parts.append(cur)
+        npar = (len(node.args[1].elts)
+                if len(node.args) > 1
+                and isinstance(node.args[1], _ast.Tuple) else None)
+        if len(cols) != len(parts) or (npar is not None
+                                       and npar != vals.count("?")):
+            bad.append((node.lineno, m.group(1), len(cols), len(parts),
+                        vals.count("?"), npar))
+    check("135 all static INSERTs aligned", not bad, str(bad))
+    # Linked clone with fake SSH/vmrun.
+    old_db = _fresh_db("mosvm-135-")
+    orig = (app.ssh_connect, app.ssh_exec, app.resolve_vmrun,
+            app.running_vmx_paths, app.note_fingerprint)
+    cmds = []
+    class _FakeClient:
+        def close(self):
+            pass
+    def fake_exec(client, cmd, timeout=None):
+        cmds.append(cmd)
+        if cmd.startswith("test -e"):
+            return 1, "", ""
+        return 0, "ok", ""
+    try:
+        with app.connect() as c:
+            c.execute("INSERT OR REPLACE INTO host_config(id,address,port,"
+                      "ssh_user,auth_method,password_enc,vm_folder,"
+                      "configured) VALUES(1,'192.0.2.10',22,'u','password',"
+                      "?,'/vm',1)", (app.encrypt_secret("x"),))
+            c.execute("UPDATE hosts SET address='192.0.2.10',ssh_user='u',"
+                      "password_enc=?,vm_folder='/vm',configured=1,"
+                      "is_primary=1 WHERE id=1",
+                      (app.encrypt_secret("x"),))
+            c.execute("INSERT INTO vms(id,host_id,vmx_path,name,guest_os,"
+                      "state,vcpus,ram_mb,disk_gb,network,firmware,folder,"
+                      "tags,owner) VALUES(1,1,'/vm/src/src.vmx','src',"
+                      "'ubuntu-64','stopped',2,4096,20,'nat','efi','Labs',"
+                      "'[]','mo')")
+            c.commit()
+            source = c.execute("SELECT * FROM vms WHERE id=1").fetchone()
+            app.ssh_connect = lambda cfg: (_FakeClient(), "fp")
+            app.ssh_exec = fake_exec
+            app.resolve_vmrun = lambda client, cfg: "/usr/bin/vmrun"
+            app.running_vmx_paths = lambda client, vmrun: set()
+            app.note_fingerprint = lambda *a, **k: None
+            user = {"id": 1, "username": "mo", "role": "Super Admin"}
+            result = app.execute_clone(c, user, source, "src-linked",
+                                       mode="linked", snapshot="base")
+            row = c.execute("SELECT * FROM vms WHERE name='src-linked'"
+                            ).fetchone()
+            check("135 linked clone ok", result["ok"] and row is not None)
+            check("135 linked clone vmrun args",
+                  any("clone" in x and "linked" in x
+                      and "-snapshot=base" in x for x in cmds), str(cmds))
+            check("135 linked clone fields", row["state"] == "stopped"
+                  and row["folder"] == "Labs" and row["owner"] == "mo"
+                  and row["health"] == "ok")
+            task = c.execute("SELECT status FROM tasks ORDER BY id DESC "
+                             "LIMIT 1").fetchone()
+            check("135 linked clone task success",
+                  task and task[0] == "success", str(task))
+            # Current-state linked clone: no snapshot picked -> MosVM
+            # auto-snapshots first, then clones from it.
+            cmds.clear()
+            result2 = app.execute_clone(c, user, source, "src-current",
+                                        mode="linked", snapshot=None)
+            snap_cmds = [x for x in cmds if " snapshot " in x]
+            clone_cmds = [x for x in cmds if " clone " in x]
+            check("135 current-state linked clone ok", result2["ok"]
+                  and "auto-snapshot mosvm-linked-" in result2["message"],
+                  str(result2))
+            check("135 auto-snapshot before clone", len(snap_cmds) == 1
+                  and len(clone_cmds) == 1
+                  and cmds.index(snap_cmds[0]) < cmds.index(clone_cmds[0])
+                  and "-snapshot=mosvm-linked-" in clone_cmds[0],
+                  str(cmds))
+    finally:
+        (app.ssh_connect, app.ssh_exec, app.resolve_vmrun,
+         app.running_vmx_paths, app.note_fingerprint) = orig
+        app.DB_PATH = old_db
+        app.init_db()
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -1904,7 +2027,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
