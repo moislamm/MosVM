@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -2051,11 +2051,26 @@ def refresh_host(c, user, ip="", host_id=None):
             if network == "custom" and kv.get("ethernet0.vnet"):
                 network = f"custom ({kv['ethernet0.vnet']})"
             vnc_enabled = kv.get("remotedisplay.vnc.enabled", "").lower() == "true"
+            # Never silently flip VNC to disabled: Workstation GUI can
+            # rewrite the .vmx and drop RemoteDisplay keys. If MosVM
+            # had VNC enabled and keys vanished, keep DB state and warn.
+            if old and old["vnc_enabled"] and not vnc_enabled and \
+                    "remotedisplay.vnc.enabled" not in kv:
+                vnc_enabled = True
+                vnc_port_keep = old["vnc_port"]
+                warnings.append(
+                    f"{name}: VNC keys missing from .vmx (Workstation "
+                    "may have rewritten it) — keeping MosVM VNC state; "
+                    "re-enable in Console tab + power cycle to repair")
+            else:
+                vnc_port_keep = None
             try:
                 vnc_port = int(kv.get("remotedisplay.vnc.port") or 0) or None
             except ValueError:
                 vnc_port = None
             vnc_pw = kv.get("remotedisplay.vnc.password", "")
+            if vnc_port_keep:
+                vnc_port = vnc_port_keep
             derived_folder = derive_vm_folder(vmx_path, cfg["vm_folder"],
                                               inventory)
             fields = {
@@ -2256,6 +2271,88 @@ def refresh_host(c, user, ip="", host_id=None):
             except Exception:
                 pass
 
+
+# ------------------------------------------------- 1.3.1 lock/clone/thumb
+def friendly_vmrun_error(text, context=""):
+    """Plain-language mapping of raw vmrun/VIX errors (never show raw)."""
+    s = str(text or "")
+    low = s.lower()
+    if "already in use" in low or "file is locked" in low or "cannot lock" in low:
+        return ("Workstation reports the VM files are in use — the VM is "
+                "open in the Workstation GUI, another operation (clone/"
+                "power) is still running on it, or a stale lock (.lck) "
+                "was left behind. Close the VM tab in Workstation (or "
+                "wait for the other operation), then retry; MosVM "
+                "auto-clears stale locks when no VM process is running.")
+    if "anonymous guest" in low or "loginInGuest".lower() in low:
+        return ("Live screen needs VNC enabled + a power cycle (Console "
+                "tab), or guest login — anonymous guest operations are "
+                "not allowed on this VM.")
+    if "snapshot" in low and ("not found" in low or "does not exist" in low):
+        return "That snapshot does not exist on the source VM — refresh and pick an existing snapshot."
+    if "no such file" in low or "cannot find" in low:
+        return "Workstation could not find the VM files — refresh inventory and check the VM folder."
+    if "disk" in low and ("full" in low or "space" in low):
+        return "Not enough free disk space on the host for this operation."
+    return (f"{context}: {s.strip()[:300]}" if context and s.strip()
+            else s.strip()[:300] or "Workstation operation failed")
+
+def running_vmx_paths(client, vmrun):
+    rc, out, _e = ssh_exec(client, " ".join(
+        shlex.quote(x) for x in [vmrun, "-T", "ws", "list"]))
+    return set(parse_vmrun_list(out)) if rc == 0 else set()
+
+def clear_stale_locks(client, vm):
+    """Remove *.lck dirs in the VM folder. Caller must have verified
+    the VM is not running. Returns list of removed names."""
+    d = posixpath.dirname(vm["vmx_path"])
+    rc, out, _e = ssh_exec(
+        client, "find %s -maxdepth 1 -name '*.lck' -type d -print"
+        % shlex.quote(d))
+    locks = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+    for lock in locks:
+        # Only ever remove *.lck directories inside this VM's folder.
+        if posixpath.dirname(lock) == d and lock.endswith(".lck"):
+            ssh_exec(client, "rm -rf -- " + shlex.quote(lock))
+    return locks
+
+def start_vm_resilient(c, client, vmrun, vm, user, ip=""):
+    """Start with lock-release retries. Returns (ok, output, error)."""
+    last = ""
+    for attempt in range(8):
+        rc, out, err = ssh_exec(
+            client, vmrun_command("start", vm["vmx_path"], vmrun),
+            timeout=120)
+        if rc == 0:
+            return True, out or "", ""
+        last = (err or out or "").strip()
+        if vm["vmx_path"] in running_vmx_paths(client, vmrun):
+            return True, out or "", ""  # it did start
+        if "already in use" not in last.lower():
+            break
+        # File-in-use: wait for lock release; clear stale locks only
+        # when no vmx process for this VM is running (not in list).
+        time.sleep(5)
+        locks = clear_stale_locks(client, vm)
+        if locks:
+            audit(c, user["username"], "vm.stale_locks_cleared",
+                  vm["name"], "removed stale lock(s): "
+                  + ", ".join(posixpath.basename(x) for x in locks), ip)
+            c.commit()
+        time.sleep(3)
+    return False, "", last
+
+def ensure_no_running_task(c, vm, what="operation"):
+    row = c.execute(
+        "SELECT id,action,requested_by,created_at FROM tasks "
+        "WHERE vm_id=? AND status='running' ORDER BY id DESC LIMIT 1",
+        (vm["id"],)).fetchone()
+    if row:
+        raise ApiError(409, f"Another {what} is already running on "
+                       f"{vm['name']} ({row['action']} by "
+                       f"{row['requested_by']} since {row['created_at']}) "
+                       "— wait for it to finish, then retry.")
+
 # --------------------------------------------------------- VM power actions
 def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
     """Clean shutdown, wait for the vmx process to exit, then start.
@@ -2289,13 +2386,20 @@ def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
             raise SSHError("Power cycle timed out waiting for the guest "
                            "to shut down (90s) — the VM was left as-is; "
                            "check the guest or use hard power-off")
-    rc, out, err = ssh_exec(
-        client, vmrun_command("start", vm["vmx_path"], vmrun), timeout=120)
+    ok, out, err = start_vm_resilient(c, client, vmrun, vm, user, ip)
     out_all += out or ""
-    if rc != 0:
-        msg = (err or out).strip() or f"vmrun start failed (exit {rc})"
-        raise SSHError(f"Power cycle: VM shut down but start failed: "
-                       f"{msg[:400]}")
+    if not ok:
+        try:
+            raise_alert(c, f"vm_down:{vm['id']}", "critical", "vm_down",
+                        f"VM left DOWN after power cycle: {vm['name']}",
+                        friendly_vmrun_error(err, "start"),
+                        host_id=vm_host_id(vm), vm_id=vm["id"])
+            c.commit()
+        except Exception:
+            pass
+        raise SSHError("Power cycle: VM shut down but start failed — "
+                       "VM IS DOWN. "
+                       + friendly_vmrun_error(err, "start"))
     c.execute("UPDATE vms SET state='running',health=?,last_seen=? "
               "WHERE id=?",
               (health_for("running", vm["critical"], vm["missing"]),
@@ -2319,6 +2423,7 @@ def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
 def execute_vm_action(c, user, vm, action, ip="", override_reason="",
                       bypass_maintenance=False):
     """Run a power action via vmrun. Returns result dict; raises ApiError."""
+    ensure_no_running_task(c, vm, "power/clone operation")
     maint_warning = check_maintenance(
         c, user, vm, action, override_reason, bypass_maintenance, ip)
     row, cfg = require_host(c, vm_host_id(vm))
@@ -2333,11 +2438,16 @@ def execute_vm_action(c, user, vm, action, ip="", override_reason="",
         if action == "power_cycle":
             return _power_cycle(c, client, vmrun, vm, user, task_id,
                                 changed, ip)
-        cmd = vmrun_command(action, vm["vmx_path"], vmrun)
-        rc, out, err = ssh_exec(client, cmd, timeout=120)
-        if rc != 0:
-            msg = (err or out).strip() or f"vmrun {action} failed (exit {rc})"
-            raise SSHError(msg[:500])
+        if action == "start":
+            ok, out, err = start_vm_resilient(c, client, vmrun, vm, user, ip)
+            if not ok:
+                raise SSHError(friendly_vmrun_error(err, "start"))
+        else:
+            cmd = vmrun_command(action, vm["vmx_path"], vmrun)
+            rc, out, err = ssh_exec(client, cmd, timeout=120)
+            if rc != 0:
+                msg = (err or out).strip() or f"vmrun {action} failed (exit {rc})"
+                raise SSHError(friendly_vmrun_error(msg, action))
         optimistic = {"start": "running", "shutdown": "stopped",
                       "restart": "running", "suspend": "suspended",
                       "pause": "paused", "unpause": "running",
@@ -2497,6 +2607,10 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
     if c.execute("SELECT id FROM vms WHERE host_id=? AND vmx_path=?",
                  (row["id"], dest_vmx)).fetchone():
         raise ApiError(409, f"A VM already exists at {dest_vmx}")
+    if mode == "linked" and not snapshot:
+        raise ApiError(400, "Linked clones need a snapshot: pick a "
+                       "snapshot to clone from, or use a full clone.")
+    ensure_no_running_task(c, source, "power/clone operation")
     task_id = create_task(c, "clone", source, "clone", user["username"],
                           f"clone {source['name']} -> {name} ({mode})")
     client = None
@@ -2504,18 +2618,33 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
         client, fingerprint = ssh_connect(cfg)
         note_fingerprint(c, cfg, fingerprint, cfg.get('host_id'))
         vmrun = resolve_vmrun(client, cfg)
+        if source["vmx_path"] in running_vmx_paths(client, vmrun):
+            raise SSHError(
+                f"{source['name']} is running — Workstation cannot clone "
+                "a running VM (its files are locked). Shut it down first"
+                + (", or clone from a snapshot with the VM stopped."
+                   if mode == "linked" else
+                   ", or take a snapshot and use a linked clone from it "
+                   "with the VM stopped."))
         rc, _o, _e = ssh_exec(client, f"test -e {shlex.quote(dest_dir)}")
         if rc == 0:
-            raise SSHError(f"Destination already exists on host: {dest_dir}")
+            raise SSHError(f"Destination already exists on the host: "
+                           f"{dest_dir} — choose another name or remove "
+                           "that folder first.")
         ssh_exec(client, f"mkdir -p {shlex.quote(dest_dir)}")
+        created_dest = True
         parts = [vmrun, "-T", "ws", "clone", source["vmx_path"], dest_vmx, mode]
         if snapshot:
             parts.append(f"-snapshot={snapshot}")
         rc, out, err = ssh_exec(client, " ".join(shlex.quote(x) for x in parts),
                                 timeout=900)
         if rc != 0:
-            raise SSHError((err or out).strip()[:500] or
-                           f"vmrun clone failed (exit {rc})")
+            # Clean only the partial destination MosVM just created.
+            ssh_exec(client, "rm -rf -- " + shlex.quote(dest_dir),
+                     timeout=120)
+            raise SSHError("Clone failed. "
+                           + friendly_vmrun_error(err or out, "clone")
+                           + " The partial destination folder was removed.")
         cur = c.execute(
             "INSERT INTO vms(host_id,vmx_path,name,guest_os,state,vcpus,"
             "ram_mb,disk_gb,network,firmware,folder,tags,owner,health,"
@@ -2717,75 +2846,33 @@ def capture_thumbnail(c, user, vm, force=False):
             and thumbnail_fresh(vm["thumb_at"], settings["thumb_ttl_s"])):
         info.update(cached=True, placeholder=False, thumb_error="")
         return info
-    row, cfg = require_host(c, vm_host_id(vm))
-    check_vmx_path(cfg, vm["vmx_path"])
-    remote = f"/tmp/mosvm-thumb-{vm['id']}-{secrets.token_hex(4)}.png"
-    client = None
-    try:
-        client, fingerprint = ssh_connect(cfg)
-        note_fingerprint(c, cfg, fingerprint, cfg.get("host_id"))
-        vmrun = resolve_vmrun(client, cfg)
-        rc, out, err = ssh_exec(
-            client, capture_screen_command(vmrun, vm["vmx_path"], remote),
-            timeout=30)
-        if rc != 0:
-            raise SSHError((err or out).strip()[:300]
-                           or f"captureScreen failed (exit {rc}) — the "
-                              "guest may have no display yet or Tools "
-                              "may not be running")
-        sftp = client.open_sftp()
+    # VNC framebuffer first (read-only, no guest login). Never use
+    # vmrun captureScreen anonymously: it fails with raw VIX
+    # "Anonymous guest operations are not allowed" on most VMs.
+    if vm["vnc_enabled"] and vm["vnc_port"]:
         try:
-            with sftp.open(remote, "rb") as fh:
-                data = fh.read(5_000_000)
-        finally:
-            sftp.close()
-        if not data.startswith(b"\x89PNG"):
-            raise SSHError("captureScreen did not produce a PNG image")
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_bytes(data)
-        stamp = now_ts()
-        c.execute("UPDATE vms SET thumb_at=?,thumb_error='' WHERE id=?",
-                  (stamp, vm["id"]))
-        c.commit()
-        info.update(thumb_at=stamp, thumb_error="", placeholder=False,
-                    bytes=len(data))
-        return info
-    except Exception as exc:
-        # Fallback: VNC framebuffer grab when the console is enabled
-        # (captureScreen needs guest login on some VMs).
-        if vm["vnc_enabled"] and vm["vnc_port"]:
-            try:
-                data = vnc_thumbnail_png(c, vm)
-                cache.parent.mkdir(parents=True, exist_ok=True)
-                cache.write_bytes(data)
-                stamp = now_ts()
-                c.execute("UPDATE vms SET thumb_at=?,thumb_error='' "
-                          "WHERE id=?", (stamp, vm["id"]))
-                c.commit()
-                info.update(thumb_at=stamp, thumb_error="",
-                            placeholder=False, bytes=len(data),
-                            source="vnc")
-                return info
-            except Exception as vnc_exc:
-                exc = SSHError(f"{exc} | VNC grab also failed: {vnc_exc}")
-        msg = str(exc)[:400]
-        c.execute("UPDATE vms SET thumb_error=? WHERE id=?", (msg, vm["id"]))
-        c.commit()
-        info["thumb_error"] = msg
-        # A stale cache may still be shown, labelled by its age.
-        info["placeholder"] = not cache.is_file()
-        info["stale"] = cache.is_file()
-        return info
-    finally:
-        if client:
-            try:
-                ssh_exec(client, f"rm -f {shlex.quote(remote)}", timeout=10)
-            except Exception:
-                pass
-            try:
-                client.close()
-            except Exception:
-                pass
+            data = vnc_thumbnail_png(c, vm)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_bytes(data)
+            stamp = now_ts()
+            c.execute("UPDATE vms SET thumb_at=?,thumb_error='' WHERE id=?",
+                      (stamp, vm["id"]))
+            c.commit()
+            info.update(thumb_at=stamp, thumb_error="", placeholder=False,
+                        bytes=len(data), source="vnc")
+            return info
+        except Exception:
+            pass  # fall through to honest placeholder below
+    msg = ("No live screen — enable VNC in the Console tab and power "
+           "cycle the VM, then the thumbnail and console will work. "
+           "(Guest-login screen capture is not used.)")
+    c.execute("UPDATE vms SET thumb_error=? WHERE id=?", (msg, vm["id"]))
+    c.commit()
+    info["thumb_error"] = msg
+    info["placeholder"] = not cache.is_file()
+    info["stale"] = cache.is_file()
+    info["console_hint"] = True
+    return info
 
 def _refresh_device_json(c, vm_id, kv):
     nics = parse_nics(kv)

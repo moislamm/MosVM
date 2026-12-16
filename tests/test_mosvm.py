@@ -874,6 +874,25 @@ def test_thumbnails():
     check("placeholder is png", png.startswith(b"\x89PNG") and len(png) > 100)
     check("thumb cache path", str(app.thumb_cache_path(7)).endswith("vm-7.png"))
 
+def test_131_lock_clone_thumb():
+    msg = app.friendly_vmrun_error("Error: The file is already in use", "start")
+    check("131 file-in-use plain", "Workstation GUI" in msg
+          and "already in use" not in msg)
+    msg2 = app.friendly_vmrun_error(
+        "Anonymous guest operations are not allowed. You must call "
+        "VixVM_LoginInGuest", "thumbnail")
+    check("131 vix plain", "VixVM" not in msg2 and "Console" in msg2)
+    import inspect
+    src = inspect.getsource(app.capture_thumbnail)
+    check("131 thumb no captureScreen", "capture_screen_command" not in src
+          and "vnc_thumbnail_png" in src)
+    src2 = inspect.getsource(app.execute_clone)
+    check("131 clone preflight running", "running_vmx_paths" in src2
+          and "cannot clone" in src2)
+    check("131 clone cleanup partial", "rm -rf" in src2)
+    check("131 start resilient", "start_vm_resilient" in
+          inspect.getsource(app._power_cycle))
+
 def test_history_trend():
     # 100 GB free shrinking 1 GB/day over 10 days -> ~90 days left.
     samples = [(i * 86400, 100 - i) for i in range(11)]
@@ -1608,7 +1627,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

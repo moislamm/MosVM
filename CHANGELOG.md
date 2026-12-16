@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.1 — 2026-12-16
+
+- **Start/power-cycle "file is already in use"**: start now retries
+  with lock-release waits and auto-clears demonstrably stale `.lck`
+  folders (only when the VM is not in `vmrun list`), audited. Plain
+  guidance when the VM is open in the Workstation GUI or another
+  operation is running; concurrent power/clone ops on the same VM
+  are refused with a clear message.
+- **Clone**: preflight refuses cloning a running VM (files locked),
+  linked clones require a snapshot, destination-exists is explicit,
+  partial destination folder MosVM created is cleaned up on failure,
+  raw vmrun errors mapped to plain language.
+- **Thumbnails**: VNC framebuffer capture first; anonymous
+  `captureScreen` guest operations are no longer attempted, and the
+  raw VIX login error is never shown — honest placeholder pointing
+  to Console tab (enable VNC + power cycle) instead.
+
 ## 1.3.0 — 2026-12-15
 
 Enterprise release — final stage of "build all suggested features".
