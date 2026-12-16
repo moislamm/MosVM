@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.4.8**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.4.9**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -22,7 +22,8 @@ or MSP lab** who want vSphere-style management without vCenter:
 - one central web console for several Workstation hosts (fleet view)
 - multi-user accounts with RBAC, approvals for destructive actions, audit
 - folders/tags, bulk actions, saved views, reporting and capacity trends
-- browser console, live screen wall and multi-console — no VNC exposed raw
+- browser console (incl. pop-out console windows), live screen wall and
+  multi-console — no VNC exposed raw
 - provisioning/cloning, templates, snapshots with retention policies
 - autostart/schedules, health alerts, backup jobs, REST API and webhooks
 
@@ -36,6 +37,10 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 | Screen wall | Multi-console |
 |---|---|
 | ![Screen wall](docs/screenshots/screen-wall-dark.png) | ![Multi-console](docs/screenshots/multi-console-dark.png) |
+
+| Pop-out console window | |
+|---|---|
+| ![Pop-out console](docs/screenshots/console-popout-dark.png) | |
 
 | Sticky host-stats header | Compact actions menu |
 |---|---|
@@ -148,6 +153,17 @@ persists in the `mosvm_mosvm-data` volume.
   shared, backoff, 5/10/30s refresh, filters, tile sizes) and up to
   4 independent consoles in 1/2/4-pane layouts with per-pane focus,
   Ctrl+Alt+Del/fullscreen/disconnect, session limits and audit.
+- **Pop-out console window (1.4.9)**: "Open console in new window"
+  from the VM Actions menu, the Console tab, a Screen wall tile
+  (Pop out) or a Multi-console pane opens a standalone minimal-chrome
+  console at `/console/<vm-id>` (1280×860, VM name in the window
+  title) that auto-connects with Connect/reconnect, Disconnect,
+  Ctrl+Alt+Del and Fullscreen. Same operate RBAC, same session
+  limits (4 per user, 8 total) and audit (noted as pop-out);
+  VNC-disabled/not-listening VMs get the same plain guidance with a
+  confirmed power-cycle offer — never an automatic power action.
+  Unauthenticated visits redirect to login and back; a blocked
+  popup falls back to a clickable link.
 - **Day-to-day (1.2.0)**: live VM screen thumbnails in a grid view
   (VNC framebuffer, cached with TTL, honest placeholder on failure); resource-history charts for host and VM
   with a "disk full in ~X days" capacity trend; Templates page +

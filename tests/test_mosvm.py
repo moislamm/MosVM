@@ -2355,7 +2355,7 @@ def test_143_clone_display_name():
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
     inv = ('vmlist7.config = "/vm/demo-clone/demo-clone.vmx"\n'
-           'vmlist7.DisplayName = "Clone of Ubuntu Server Clone"\n'
+           'vmlist7.DisplayName = "Clone of Demo Server Clone"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
         inv, "/vm/demo-clone/demo-clone.vmx", "demo-clone")
@@ -2363,7 +2363,7 @@ def test_143_clone_display_name():
           and 'DisplayName = "demo-clone"' in new)
     # set_vm_display_name against a fake SFTP client.
     store = {"/vm/demo-clone/demo-clone.vmx":
-             'displayName = "Clone of Ubuntu Server Clone"\n'
+             'displayName = "Clone of Demo Server Clone"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
         def __init__(self, path, mode):
@@ -2394,7 +2394,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
           == "demo-clone" and bool(backup))
-    check("143 version", app.VERSION == "1.4.8")
+    check("143 version", app.VERSION == "1.4.9")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.4.8")
+    check("144 version", app.VERSION == "1.4.9")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.4.8")
+    check("145 version", app.VERSION == "1.4.9")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION=="1.4.8")
+    check("146 version",app.VERSION=="1.4.9")
 
 
 def test_147_filters():
@@ -2542,9 +2542,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.4.8"]:
+                   "Export filtered CSV","v=1.4.9"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION=="1.4.8")
+    check("147 version", app.VERSION=="1.4.9")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2573,116 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.4.8"]:
+                   "Send test message","Preview template","v=1.4.9"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION=="1.4.8")
+    check("148 version", app.VERSION=="1.4.9")
+
+
+def test_149_popout_console():
+    """1.4.9: standalone pop-out console window at /console/<id>."""
+    import hashlib as _hl, threading as _t
+    from http.server import ThreadingHTTPServer as _Srv
+    # Token carries its mode for the audit note; one-time use.
+    tok = app.issue_console_token(5, 9, "popout")
+    check("149 popout token mode",
+          app.consume_console_token_mode(tok, 5, 9) == "popout")
+    check("149 popout token one-time",
+          app.consume_console_token_mode(tok, 5, 9) is None)
+    tok = app.issue_console_token(5, 9, "bogus-mode")
+    check("149 token mode normalised",
+          app.consume_console_token_mode(tok, 5, 9) == "single")
+    check("149 token bool compat",
+          app.consume_console_token(app.issue_console_token(5, 9), 5, 9))
+    # Pop-out sessions count toward the same per-user/total limits.
+    sids = [app.console_session_acquire(77, i) for i in range(4)]
+    check("149 popout counts toward limit",
+          all(sids) and app.console_session_acquire(77, 9) is None)
+    for sid in sids:
+        app.console_session_release(sid)
+    check("149 help mentions pop-out",
+          "pop-out" in app.HELP["Console"]
+          and "/console/<vm-id>" in app.HELP["Console"])
+    old_db = _fresh_db("mosvm-149-")
+    try:
+        with app.connect() as c:
+            for uid, name, role in ((1, "admin", "Super Admin"),
+                                    (2, "reader", "Read-only"),
+                                    (3, "oper", "Operator")):
+                c.execute("INSERT INTO users(id,username,password_hash,"
+                          "role,active) VALUES(?,?, 'x',?,1)",
+                          (uid, name, role))
+                c.execute("INSERT INTO sessions(token_hash,user_id,"
+                          "expires_at,created_at) VALUES(?,?,?,?)",
+                          (_hl.sha256(f"sess-{name}".encode()).hexdigest(),
+                           uid, app.now_ts() + 3600, app.now_ts()))
+            c.execute("INSERT INTO vms(id,vmx_path,host_id,name,state,"
+                      "vnc_enabled,vnc_port) VALUES"
+                      "(1,'/tmp/vm.vmx',1,'demo-vm','running',1,5901)")
+            # Per-VM operate override denies the Operator.
+            c.execute("INSERT INTO vm_permissions(vm_id,user_id,operate,"
+                      "delete_perm) VALUES(1,3,0,0)")
+            c.commit()
+        server = _Srv(("127.0.0.1", 0), app.Handler)
+        port = server.server_address[1]
+        _t.Thread(target=server.serve_forever, daemon=True).start()
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(NoRedirect)
+        def req(method, path, body=None, cookie=None):
+            r = urllib.request.Request(
+                f"http://127.0.0.1:{port}" + path, method=method,
+                data=json.dumps(body).encode() if body is not None else None,
+                headers={"Content-Type": "application/json",
+                         **({"Cookie": cookie} if cookie else {})})
+            try:
+                with opener.open(r, timeout=10) as resp:
+                    return resp.status, resp.read(), resp.headers
+            except urllib.error.HTTPError as e:
+                return e.code, e.read(), e.headers
+        try:
+            s, b, h = req("GET", "/console/1")
+            check("149 popout unauth redirects to login", s == 302
+                  and h.get("Location") == "/?next=%2Fconsole%2F1",
+                  f"{s} {h.get('Location')}")
+            s, b, h = req("GET", "/console/1",
+                          cookie="mosvm_session=sess-admin")
+            check("149 popout auth serves page", s == 200
+                  and b"renderPopout" in b and b"popoutCanvas" in b, str(s))
+            s, b, h = req("GET", "/console?vm=1",
+                          cookie="mosvm_session=sess-admin")
+            check("149 console query redirects", s == 302
+                  and h.get("Location") == "/console/1",
+                  f"{s} {h.get('Location')}")
+            s, b, h = req("GET", "/console",
+                          cookie="mosvm_session=sess-admin")
+            check("149 console without vm 404", s == 404, str(s))
+            s, b, h = req("POST", "/api/vms/1/console/token",
+                          {"mode": "popout"},
+                          cookie="mosvm_session=sess-reader")
+            check("149 readonly token denied", s == 403, f"{s} {b[:80]}")
+            s, b, h = req("POST", "/api/vms/1/console/token",
+                          {"mode": "popout"},
+                          cookie="mosvm_session=sess-oper")
+            check("149 per-vm operate override token denied", s == 403,
+                  f"{s} {b[:80]}")
+        finally:
+            server.shutdown()
+    finally:
+        app.DB_PATH = old_db
+        app.init_db()
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ("Open console in new window", "console-popout",
+                   "pane-popout", "openConsolePopout", "renderPopout",
+                   "POPOUT_VM_ID", "safeNext", "width=1280,height=860",
+                   "blocked the console pop-out",
+                   "document.title=vm.name", "popout-power-cycle",
+                   "popout-connect", "popout-cad", "popout-fullscreen",
+                   "Operate permission required", "v=1.4.9"):
+        check(f"149 ui {needle}", needle in html)
+    check("149 version", app.VERSION == "1.4.9")
+
 
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
@@ -2587,7 +2694,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

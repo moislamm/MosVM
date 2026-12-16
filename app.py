@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.8"
+VERSION = "1.4.9"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -68,7 +68,7 @@ HELP = {
     "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
     "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation 16+); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
     "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
-    "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Workstation host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab.",
+    "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Workstation host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab. Open console in new window (Actions menu, Console tab, Screen wall tile or a Multi-console pane) pops the same console into its own standalone window at /console/<vm-id> with minimal chrome, auto-connect, fullscreen and Ctrl+Alt+Del; it needs the same operate permission, counts toward the same console session limits (4 per user, 8 total) and its connect/disconnect are audited as a pop-out.",
     "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
     "Host & SSH": "MosVM installs nothing on the Workstation host; it connects over SSH (password or key) and uses the already-installed vmrun. Secrets are encrypted at rest and never displayed. If the SSH host key fingerprint changes, MosVM flags it and does not silently trust the new key — re-save the host settings (or tick accept) only if you expected the change.",
     "Users & roles": "Super Admin, VM Admin, Operator and Read-only roles, plus per-VM operate/delete overrides in the VM inspector. Overrides only restrict: the role must also grant the permission. Super Admin bypasses per-VM overrides.",
@@ -79,7 +79,7 @@ HELP = {
     "Autostart & schedules": "Per-VM autostart flag, boot order and delay (VM inspector), a Start autostart VMs action per host, and optional host-boot detection (uptime reset or offline-to-online) that starts autostart VMs — OFF by default per host. Schedules run power on/off/restart/hard-off or snapshot actions per VM, folder or tag on a cron expression or preset; destructive scheduled actions can be set to need approval first. Nothing is scheduled or autostarted until you create and enable it.",
     "Snapshot policies": "Daily/weekly snapshot policies per VM, folder or tag with keep-N retention. MosVM only ever prunes snapshots that the same policy created and recorded in its own database — manual snapshots are never pruned, whatever their name. Use Dry run to preview creates/prunes. No policies exist by default.",
     "Alerts": "Health alerts for host CPU/RAM/disk thresholds (disk warn 90% / crit 95% by default), host unreachable, refresh failures, missing VMs and VMs that stop unexpectedly. Alerts are deduplicated with a cooldown, can be acknowledged or snoozed, and are kept in history. Email (SMTP) and webhook delivery only happen after you configure and enable a channel in Alerts settings — nothing is sent externally by default.",
-    "Screen wall & multi-console": "Screen wall shows live-ish thumbnails of running VMs (VNC framebuffer captured server-side over the SSH tunnel, cached, shared between viewers, with failure backoff; refresh 5/10/30s, paused when the tab is hidden). Click a tile to open it in Multi-console: up to 4 independent consoles in 1/2/4-pane layouts, each with its own keyboard/pointer focus, Ctrl+Alt+Del, fullscreen and disconnect. Both need operate permission; every connect/disconnect is audited. VMs without VNC listening show an honest placeholder with an enable-VNC shortcut — never a fake screen.",
+    "Screen wall & multi-console": "Screen wall shows live-ish thumbnails of running VMs (VNC framebuffer captured server-side over the SSH tunnel, cached, shared between viewers, with failure backoff; refresh 5/10/30s, paused when the tab is hidden). Click a tile to open it in Multi-console: up to 4 independent consoles in 1/2/4-pane layouts, each with its own keyboard/pointer focus, Ctrl+Alt+Del, fullscreen and disconnect. Both need operate permission; every connect/disconnect is audited. VMs without VNC listening show an honest placeholder with an enable-VNC shortcut — never a fake screen. Each tile also has a Pop out button for a standalone console window, and each Multi-console pane can pop out the same way.",
     "Resource history": "Host and per-VM CPU/RAM/disk samples are recorded on every inventory refresh and by a background sampler (configurable interval and retention in Host & SSH settings). Per-VM usage is best-effort from the host's vmware-vmx process stats; gaps are shown honestly. The capacity trend fits disk-free history and estimates 'disk full in ~X days' only when there are enough samples over enough time and free space is actually shrinking.",
     "Templates": "Mark any VM as a template (metadata or Templates page), then Deploy from template: full or linked clone with name, folder, tags, guest-customisation notes (stored and shown on the new VM) and optional start-after-deploy (off by default).",
     "ISO library": "Browse, upload (streamed over SFTP with a size guard and progress), attach/detach as a VM's CD/DVD and delete ISOs in the host ISO folder. Attach/detach edits the .vmx with a backup; on a running VM the change takes effect at next power-on. Deleting an ISO is admin-only (iso.manage), needs confirmation and is audited.",
@@ -4527,13 +4527,17 @@ def execute_guest_op(c, user, vm, op, body, ip=""):
 _console_tokens = {}
 _console_tokens_lock = threading.Lock()
 
-def issue_console_token(user_id, vm_id):
+CONSOLE_MODES = ("single", "pane", "popout")
+
+def issue_console_token(user_id, vm_id, mode="single"):
     token = secrets.token_urlsafe(32)
+    if mode not in CONSOLE_MODES:
+        mode = "single"
     with _console_tokens_lock:
         now = time.time()
         for k in [k for k, v in _console_tokens.items() if v[2] < now]:
             del _console_tokens[k]
-        _console_tokens[token] = (user_id, vm_id, now + 60)
+        _console_tokens[token] = (user_id, vm_id, now + 60, mode)
     return token
 
 CONSOLE_MAX_PER_USER = 4
@@ -4543,7 +4547,8 @@ _console_sessions_lock = threading.Lock()
 
 def console_session_acquire(user_id, vm_id):
     """Register a live console session; False when a limit is hit.
-    Multi-console allows up to 4 panes per user (8 total)."""
+    Multi-console panes, the single console and pop-out windows all
+    count the same way: up to 4 per user, 8 total."""
     with _console_sessions_lock:
         mine = sum(1 for (u, _v) in _console_sessions.values()
                    if u == user_id)
@@ -4563,11 +4568,17 @@ def console_session_counts():
     with _console_sessions_lock:
         return len(_console_sessions)
 
-def consume_console_token(token, user_id, vm_id):
+def consume_console_token_mode(token, user_id, vm_id):
+    """Consume a one-time console token; return its mode or None."""
     with _console_tokens_lock:
         entry = _console_tokens.pop(token or "", None)
-    return bool(entry and entry[0] == user_id and entry[1] == vm_id
-                and entry[2] >= time.time())
+    if entry and entry[0] == user_id and entry[1] == vm_id \
+            and entry[2] >= time.time():
+        return entry[3] if len(entry) > 3 else "single"
+    return None
+
+def consume_console_token(token, user_id, vm_id):
+    return consume_console_token_mode(token, user_id, vm_id) is not None
 
 def console_not_listening_message(port):
     return (f"VNC is not listening on the host loopback port {port} — "
@@ -7503,8 +7514,9 @@ class Handler(BaseHTTPRequestHandler):
             if "vms.operate" not in role_permissions(user["role"]) or \
                     not vm_perms(c, user, vm_id)["operate"]:
                 return self.error(403, "Operate permission required for console")
-            if not consume_console_token(params.get("token", ""),
-                                         user["id"], vm_id):
+            console_mode = consume_console_token_mode(
+                params.get("token", ""), user["id"], vm_id)
+            if console_mode is None:
                 return self.error(403, "Console token invalid or expired — "
                                        "click Connect again")
             vm = c.execute("SELECT * FROM vms WHERE id=?",
@@ -7587,7 +7599,10 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as c:
                 audit(c, username, "vm.console.connect", vm_name,
                       f"RFB {banner}, security {security}, "
-                      f"loopback port {port}", self.client_ip())
+                      f"loopback port {port}"
+                      + (" (pop-out window)"
+                         if console_mode == "popout" else ""),
+                      self.client_ip())
                 c.commit()
             sock.sendall(ws_encode_frame(json.dumps(
                 {"type": "ready", "banner": banner, "security": security}),
@@ -7663,7 +7678,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with connect() as c:
                     audit(c, username, "vm.console.disconnect", vm_name,
-                          detail, self.client_ip())
+                          detail + (" (pop-out window)"
+                                    if console_mode == "popout" else ""),
+                          self.client_ip())
                     c.commit()
             except Exception:
                 pass
@@ -7685,6 +7702,36 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/") or "/"
         params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
         try:
+            popout_match = re.match(r"^/console/(\d+)$", path)
+            if self.command == "GET" and (popout_match or path == "/console"):
+                vm_id = (popout_match.group(1) if popout_match
+                         else params.get("vm", ""))
+                if not str(vm_id).isdigit():
+                    return self.error(404, "Console needs a VM id: "
+                                           "/console/<vm-id>")
+                if path == "/console":
+                    self.send_bytes(302, b"", "text/html", {
+                        "Location": f"/console/{vm_id}"})
+                    return
+                # Standalone pop-out console (1.4.9): same SPA in
+                # pop-out mode. Unauthenticated visitors are sent to
+                # the login page with a safe next= back here; operate
+                # RBAC is enforced by the console token + WebSocket
+                # endpoints and mirrored in the pop-out UI.
+                with connect() as c:
+                    authed = bool(self.current_user(c))
+                    setup = setup_required(c)
+                if setup or not authed:
+                    nxt = urllib.parse.quote(f"/console/{vm_id}", safe="")
+                    self.send_bytes(302, b"", "text/html", {
+                        "Location": f"/?next={nxt}"})
+                    return
+                data = static_file("index.html")
+                if data is None:
+                    return self.error(404, "Frontend not installed yet")
+                self.send_bytes(200, data, "text/html; charset=utf-8",
+                                {"Cache-Control": "no-cache"})
+                return
             if self.command == "GET" and path in ("/", "/index.html"):
                 data = static_file("index.html")
                 if data is None:
@@ -9879,7 +9926,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(409, detail)
             return self.send_json(200, {
                 "ok": True,
-                "token": issue_console_token(user["id"], vm_id),
+                "token": issue_console_token(
+                    user["id"], vm_id, str(body.get("mode") or "single")),
                 "ws_path": f"/api/vms/{vm_id}/console/ws"})
         if rest == "/console" and m == "POST":
             self.require_perm(c, "vms.manage")

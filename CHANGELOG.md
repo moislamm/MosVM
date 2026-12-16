@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.4.9 — Pop-out console window
+
+- "Open console in new window" in the VM Actions menu and Console
+  tab, a Pop out button on each Screen wall tile, and Pop out on
+  each Multi-console pane (popping out disconnects that pane's
+  session so it does not double-count).
+- Standalone console page at `/console/<vm-id>` (also
+  `/console?vm=<id>`): MosSuite theme/icon, minimal chrome, VM name
+  in the document title and header, auto-connect, Connect/reconnect,
+  Disconnect, Ctrl+Alt+Del, Fullscreen and Close window. The same
+  RFB client streams over the SSH tunnel; the VNC password still
+  never reaches the browser.
+- Authenticated only: unauthenticated visits redirect to the login
+  page with a safe `next=` back to the console. Operate RBAC is
+  enforced server-side (console token + WebSocket, incl. per-VM
+  overrides) and mirrored in the pop-out UI.
+- Pop-out sessions count toward the existing console session limits
+  (4 per user, 8 total); connect/disconnect audit entries note
+  "(pop-out window)".
+- VNC disabled, VM stopped or VNC not listening shows the same plain
+  guidance as the Console tab, with a confirmed "Power cycle now"
+  offer when VNC needs a power cycle — no automatic power action.
+- The window opens at 1280×860; if the browser blocks the popup, a
+  message with a clickable link is shown instead.
+
 ## 1.4.8 — Telegram notifications (per user)
 
 - Each user has their own Telegram bot token (encrypted, write-only),
