@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.10"
+VERSION = "1.5.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -91,6 +91,7 @@ HELP = {
     "API & webhooks": "Scoped API tokens (read / operate / admin) are shown once, stored hashed, can expire and be revoked; the REST API is documented on the API & webhooks page. Outbound webhooks for VM power, snapshot, alert and backup events are signed (HMAC-SHA256), have a test button and delivery history, and are disabled until you configure and enable an endpoint.",
     "SSO / LDAP & TOTP": "Optional LDAP bind authentication (server, base DN, bind DN/password encrypted, user filter, group-to-role mapping, test bind, just-in-time user creation). The local admin login always remains as a fallback. Any user can enrol TOTP two-factor (otpauth URI + manual key, recovery codes shown once and stored hashed); once enrolled, login requires a code. LDAP is off by default and has not been proven against a live directory in this deployment — test the bind before relying on it.",
     "OVF/OVA & cross-host clone": "Export a VM to OVF/OVA and import OVF/OVA as a new VM using ovftool on the host when present; if ovftool is missing MosVM shows detection results and install guidance instead of failing obscurely. Clone-to-another-host copies the VM folder host-to-host through MosVM (SFTP relay) with a dry-run size estimate, name-collision guard and post-copy verification.",
+    "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at MosLog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
 
@@ -1368,6 +1369,33 @@ CREATE TABLE IF NOT EXISTS telegram_history(id INTEGER PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS filter_views(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
   scope TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
   filters_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS syslog_destinations(id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0,
+  host TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 514,
+  protocol TEXT NOT NULL DEFAULT 'udp', format TEXT NOT NULL DEFAULT 'rfc5424',
+  facility INTEGER NOT NULL DEFAULT 16,
+  severity_min TEXT NOT NULL DEFAULT 'info',
+  sources TEXT NOT NULL DEFAULT 'audit,task,alert,host_vm',
+  action_filter TEXT NOT NULL DEFAULT '', vm_filter TEXT NOT NULL DEFAULT '',
+  owner_filter TEXT NOT NULL DEFAULT '',
+  queue_max INTEGER NOT NULL DEFAULT 1000,
+  tls_verify INTEGER NOT NULL DEFAULT 1,
+  sent_count INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  dropped_count INTEGER NOT NULL DEFAULT 0,
+  last_sent_at TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS syslog_queue(id INTEGER PRIMARY KEY,
+  dest_id INTEGER NOT NULL, history_id INTEGER, payload TEXT NOT NULL DEFAULT '',
+  event_key TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+  next_try INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS syslog_queue_dest ON syslog_queue(dest_id, id);
+CREATE TABLE IF NOT EXISTS syslog_history(id INTEGER PRIMARY KEY,
+  dest_id INTEGER, event_key TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT 'info',
+  title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '',
+  queued_at TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS report_definitions(id INTEGER PRIMARY KEY,
   name TEXT NOT NULL DEFAULT '', template TEXT NOT NULL DEFAULT 'inventory',
   filters_json TEXT NOT NULL DEFAULT '{}', schedule TEXT NOT NULL DEFAULT 'none',
@@ -1695,6 +1723,12 @@ def audit(c, username, action, obj="", detail="", ip=""):
             emit_telegram(event)
     except Exception:
         pass
+    try:
+        sev_event = _syslog_event_from_audit(c, username, action, obj, detail)
+        if sev_event:
+            emit_syslog(sev_event)
+    except Exception:
+        pass
 
 def setup_required(c):
     return c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
@@ -1966,6 +2000,19 @@ def finish_task(c, task_id, ok, message, output=""):
                 "title": f"Task {task['kind']} {task['action']} "
                          f"{'succeeded' if ok else 'failed'}",
                 "detail": str(message)[:300], "action": task["action"],
+                "username": task["requested_by"],
+                "vm_id": task["vm_id"], "vm_name": task["vm_name"],
+                "folder": vm["folder"] if vm else "",
+                "owner": vm["owner"] if vm else "",
+                "host_id": vm["host_id"] if vm else None,
+                "severity": "info" if ok else "warning",
+                "event_key": f"task:{task_id}"})
+            emit_syslog({
+                "source": "task",
+                "tags": ["task"] + (["host_vm"] if task["vm_id"] else []),
+                "title": f"Task {task['kind']} {task['action']} "
+                         f"{'succeeded' if ok else 'failed'}",
+                "detail": str(message)[:500], "action": task["action"],
                 "username": task["requested_by"],
                 "vm_id": task["vm_id"], "vm_name": task["vm_name"],
                 "folder": vm["folder"] if vm else "",
@@ -2383,6 +2430,357 @@ def _telegram_event_from_audit(c, username, action, obj, detail):
             "owner": vm["owner"] if vm else "",
             "host_id": vm["host_id"] if vm else None,
             "severity": "info", "event_key": f"{action}:{obj}"}
+
+
+# ------------------------------------------------- Syslog streaming (1.5.0)
+# Stream audit / task / alert / host-VM events OUT to syslog
+# collectors (MosLog, rsyslog, syslog-ng, Splunk, Wazuh...).
+# Defaults OFF: no destinations exist until an admin (settings.manage)
+# adds and enables one. Events are formatted (RFC 5424 with structured
+# data, or CEF), queued persistently per destination and delivered by
+# a background worker with retry/backoff; a per-destination queue cap
+# drops (and counts) the oldest events under backpressure so a dead
+# collector can never block or OOM MosVM. Secrets are redacted before
+# formatting and never streamed.
+SYSLOG_SOURCES = ("audit", "task", "alert", "host_vm")
+SYSLOG_PROTOCOLS = ("udp", "tcp", "tls")
+SYSLOG_FORMATS = ("rfc5424", "cef")
+SYSLOG_SEVERITY = {"critical": 2, "warning": 4, "info": 6}  # syslog sev
+SYSLOG_CEF_SEVERITY = {"critical": 9, "warning": 6, "info": 3}
+_syslog_wake = threading.Event()
+
+def syslog_destination_public(row, queue_depth=0):
+    d = dict(row)
+    d["enabled"] = bool(d["enabled"])
+    d["tls_verify"] = bool(d["tls_verify"])
+    d["sources"] = [x for x in str(d["sources"] or "").split(",") if x]
+    d["queue_depth"] = int(queue_depth or 0)
+    return d
+
+def validate_syslog_destination(body, existing=None):
+    """Normalised destination fields or ApiError. Pure-ish (no DB)."""
+    base = dict(existing) if existing else {}
+    def pick(key, default=""):
+        v = body.get(key, base.get(key, default))
+        return default if v is None else v
+    name = str(pick("name")).strip()[:80]
+    host = str(pick("host")).strip()
+    if not name:
+        raise ApiError(400, "Destination name is required")
+    if not host or any(ch.isspace() for ch in host) or "/" in host:
+        raise ApiError(400, "Syslog host must be a hostname or IP address")
+    try:
+        port = int(pick("port", 514))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Syslog port must be a number")
+    if not 1 <= port <= 65535:
+        raise ApiError(400, "Syslog port must be between 1 and 65535")
+    protocol = str(pick("protocol", "udp")).strip().lower()
+    if protocol not in SYSLOG_PROTOCOLS:
+        raise ApiError(400, "Protocol must be udp, tcp or tls")
+    fmt = str(pick("format", "rfc5424")).strip().lower()
+    if fmt not in SYSLOG_FORMATS:
+        raise ApiError(400, "Format must be rfc5424 or cef")
+    try:
+        facility = int(pick("facility", 16))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Facility must be a number 0-23")
+    if not 0 <= facility <= 23:
+        raise ApiError(400, "Facility must be between 0 and 23")
+    severity_min = str(pick("severity_min", "info")).strip().lower()
+    if severity_min not in SYSLOG_SEVERITY:
+        raise ApiError(400, "Minimum severity must be info, warning or critical")
+    raw_sources = body.get("sources", base.get("sources", ""))
+    if isinstance(raw_sources, (list, tuple)):
+        sources = [str(x).strip() for x in raw_sources if str(x).strip()]
+    else:
+        sources = [x.strip() for x in str(raw_sources or "").split(",")
+                   if x.strip()]
+    if not sources:
+        sources = list(SYSLOG_SOURCES)
+    bad = [x for x in sources if x not in SYSLOG_SOURCES]
+    if bad:
+        raise ApiError(400, "Unknown event source(s): " + ", ".join(bad))
+    try:
+        queue_max = int(pick("queue_max", 1000))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Queue cap must be a number")
+    queue_max = max(10, min(10000, queue_max))
+    return {
+        "name": name, "host": host, "port": port, "protocol": protocol,
+        "format": fmt, "facility": facility, "severity_min": severity_min,
+        "sources": ",".join(dict.fromkeys(sources)),
+        "action_filter": str(pick("action_filter")).strip()[:200],
+        "vm_filter": str(pick("vm_filter")).strip()[:200],
+        "owner_filter": str(pick("owner_filter")).strip()[:200],
+        "queue_max": queue_max,
+        "tls_verify": 1 if pick("tls_verify", 1) in (1, True, "1", "true")
+                      else 0,
+        "enabled": 1 if pick("enabled", 0) in (1, True, "1", "true") else 0,
+    }
+
+def _sd_escape(value):
+    return (str(value or "").replace("\\", "\\\\").replace('"', '\\"')
+            .replace("]", "\\]"))
+
+def _cef_escape(value, header=False):
+    out = str(value or "").replace("\\", "\\\\")
+    if header:
+        out = out.replace("|", "\\|")
+    else:
+        out = out.replace("=", "\\=").replace("\n", " ").replace("\r", " ")
+    return out
+
+def format_syslog(dest, event, hostname=None, ts=None):
+    """One syslog line (no trailing newline). Pure; secrets redacted."""
+    severity_name = str(event.get("severity") or "info").lower()
+    if severity_name not in SYSLOG_SEVERITY:
+        severity_name = "info"
+    facility = int(dest["facility"]) if not isinstance(dest, dict) \
+        else int(dest.get("facility", 16))
+    fmt = dest["format"] if not isinstance(dest, dict) \
+        else dest.get("format", "rfc5424")
+    title = redact_text(str(event.get("title") or ""))[:300]
+    detail = redact_text(str(event.get("detail") or ""))[:800]
+    action = str(event.get("action") or event.get("source") or "event")[:80]
+    msg = (title + (": " + detail if detail else "")).replace("\n", " ")
+    if fmt == "cef":
+        ext = []
+        pairs = [("msg", msg), ("act", action),
+                 ("suser", event.get("username", "")),
+                 ("dhost", event.get("host_name", "")),
+                 ("cs1Label", "VM"), ("cs1", event.get("vm_name", "")),
+                 ("cs2Label", "Owner"), ("cs2", event.get("owner", "")),
+                 ("cs3Label", "Source"), ("cs3", event.get("source", "")),
+                 ("cs4Label", "Folder"), ("cs4", event.get("folder", "")),
+                 ("cs5Label", "Severity"), ("cs5", severity_name),
+                 ("externalId", event.get("event_key", ""))]
+        for k, v in pairs:
+            if v not in (None, ""):
+                ext.append(f"{k}={_cef_escape(redact_text(str(v)))}")
+        return (f"CEF:0|MosVM|MosVM|{VERSION}|{_cef_escape(action, True)}|"
+                f"{_cef_escape(title, True)}|"
+                f"{SYSLOG_CEF_SEVERITY[severity_name]}|" + " ".join(ext))
+    pri = facility * 8 + SYSLOG_SEVERITY[severity_name]
+    stamp = ts or datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    host = re.sub(r"[^A-Za-z0-9._-]", "-",
+                  hostname or socket.gethostname() or "mosvm")[:255]
+    msgid = re.sub(r"[^A-Za-z0-9._-]", "-", action)[:32] or "event"
+    sd_fields = [("source", event.get("source", "")),
+                 ("action", action), ("severity", severity_name),
+                 ("user", event.get("username", "")),
+                 ("vm", event.get("vm_name", "")),
+                 ("vmId", event.get("vm_id", "")),
+                 ("host", event.get("host_name", "")),
+                 ("hostId", event.get("host_id", "")),
+                 ("folder", event.get("folder", "")),
+                 ("owner", event.get("owner", "")),
+                 ("eventKey", event.get("event_key", ""))]
+    sd = " ".join(f'{k}="{_sd_escape(redact_text(str(v)))}"'
+                  for k, v in sd_fields if v not in (None, ""))
+    return (f"<{pri}>1 {stamp} {host} MosVM - {msgid} "
+            f"[mosvm@32473 {sd}] {msg}")
+
+def syslog_destination_matches(dest, event):
+    if not dest["enabled"]:
+        return False
+    sources = {x for x in str(dest["sources"] or "").split(",") if x}
+    tags = set(event.get("tags") or [event.get("source", "")])
+    if not (sources & tags):
+        return False
+    if _SEV_RANK.get(str(event.get("severity") or "info"), 0) < \
+            _SEV_RANK.get(dest["severity_min"] or "info", 0):
+        return False
+    if dest["action_filter"] and dest["action_filter"].lower() not in \
+            str(event.get("action") or "").lower():
+        return False
+    if dest["vm_filter"] and dest["vm_filter"].lower() not in \
+            str(event.get("vm_name") or "").lower():
+        return False
+    if dest["owner_filter"] and dest["owner_filter"].lower() not in \
+            str(event.get("owner") or "").lower():
+        return False
+    return True
+
+def send_syslog_payload(dest, payload, timeout=5):
+    """Deliver one formatted line. Raises on failure (UDP: send only)."""
+    data = (payload.rstrip("\n") + "\n").encode("utf-8", "replace")
+    host, port = dest["host"], int(dest["port"])
+    if dest["protocol"] == "udp":
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect((host, port))
+            sock.send(data)
+        return True
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        if dest["protocol"] == "tls":
+            if dest["tls_verify"]:
+                ctx = ssl.create_default_context()
+            else:
+                ctx = ssl._create_unverified_context()
+            with ctx.wrap_socket(sock, server_hostname=host) as tls_sock:
+                tls_sock.sendall(data)
+        else:
+            sock.sendall(data)
+    return True
+
+def queue_syslog_event(event):
+    """Persist one event into every matching enabled destination queue.
+    Returns number queued. Synchronous (tests); emit_syslog threads it."""
+    queued = 0
+    with connect() as c:
+        dests = c.execute("SELECT * FROM syslog_destinations "
+                          "WHERE enabled=1").fetchall()
+        for dest in dests:
+            if not syslog_destination_matches(dest, event):
+                continue
+            payload = format_syslog(dest, event)
+            cur = c.execute(
+                "INSERT INTO syslog_history(dest_id,event_key,source,"
+                "severity,title,status,attempts,queued_at) "
+                "VALUES(?,?,?,?,?,'queued',0,?)",
+                (dest["id"], str(event.get("event_key") or "")[:200],
+                 str(event.get("source") or ""), 
+                 str(event.get("severity") or "info"),
+                 redact_text(str(event.get("title") or ""))[:300],
+                 now_iso()))
+            c.execute(
+                "INSERT INTO syslog_queue(dest_id,history_id,payload,"
+                "event_key,attempts,next_try,created_at) "
+                "VALUES(?,?,?,?,0,0,?)",
+                (dest["id"], cur.lastrowid, payload,
+                 str(event.get("event_key") or "")[:200], now_iso()))
+            queued += 1
+            # Backpressure: cap the queue, drop+count the oldest.
+            depth = c.execute("SELECT COUNT(*) FROM syslog_queue "
+                              "WHERE dest_id=?", (dest["id"],)).fetchone()[0]
+            excess = depth - int(dest["queue_max"] or 1000)
+            if excess > 0:
+                old = c.execute("SELECT id,history_id FROM syslog_queue "
+                                "WHERE dest_id=? ORDER BY id LIMIT ?",
+                                (dest["id"], excess)).fetchall()
+                for row in old:
+                    c.execute("DELETE FROM syslog_queue WHERE id=?",
+                              (row["id"],))
+                    if row["history_id"]:
+                        c.execute("UPDATE syslog_history SET "
+                                  "status='dropped',detail=? WHERE id=?",
+                                  ("queue cap reached (backpressure)",
+                                   row["history_id"]))
+                c.execute("UPDATE syslog_destinations SET "
+                          "dropped_count=dropped_count+? WHERE id=?",
+                          (len(old), dest["id"]))
+        # Keep history bounded.
+        c.execute("DELETE FROM syslog_history WHERE id IN "
+                  "(SELECT id FROM syslog_history ORDER BY id DESC "
+                  "LIMIT -1 OFFSET 5000)")
+        c.commit()
+    if queued:
+        _syslog_wake.set()
+    return queued
+
+def emit_syslog(event):
+    threading.Thread(target=lambda: _safe_queue_syslog(event),
+                     daemon=True).start()
+
+def _safe_queue_syslog(event):
+    try:
+        queue_syslog_event(event)
+    except Exception:
+        pass  # streaming must never break the caller
+
+def _syslog_event_from_audit(c, username, action, obj, detail):
+    if action.startswith("syslog."):
+        return None  # never stream our own config churn (loop guard)
+    try:
+        if not c.execute("SELECT 1 FROM syslog_destinations "
+                         "WHERE enabled=1 LIMIT 1").fetchone():
+            return None
+    except Exception:
+        return None
+    vm = c.execute("SELECT * FROM vms WHERE name=?", (obj,)).fetchone()
+    host_name = ""
+    if vm:
+        h = c.execute("SELECT name FROM hosts WHERE id=?",
+                      (vm["host_id"],)).fetchone()
+        host_name = h["name"] if h else ""
+    low = (action + " " + str(detail or "")).lower()
+    severity = "warning" if any(x in low for x in
+                                ("fail", "error", "denied", "delete")) \
+        else "info"
+    tags = ["audit"]
+    if action.startswith(("vm.", "host.", "snapshot.", "backup.")):
+        tags.append("host_vm")
+    return {"source": "audit", "tags": tags,
+            "title": f"{action} {obj}".strip(), "detail": detail or "",
+            "action": action, "username": username,
+            "vm_id": vm["id"] if vm else None,
+            "vm_name": vm["name"] if vm else "",
+            "folder": vm["folder"] if vm else "",
+            "owner": vm["owner"] if vm else "",
+            "host_id": vm["host_id"] if vm else None,
+            "host_name": host_name, "severity": severity,
+            "event_key": f"audit:{action}:{obj}"}
+
+def drain_syslog_queue(limit=200):
+    """One worker pass: deliver due queued events. Returns (sent, failed)."""
+    sent = failed = 0
+    with connect() as c:
+        rows = c.execute(
+            "SELECT q.*, d.name AS d_name FROM syslog_queue q "
+            "JOIN syslog_destinations d ON d.id=q.dest_id "
+            "WHERE d.enabled=1 AND q.next_try<=? ORDER BY q.id LIMIT ?",
+            (now_ts(), limit)).fetchall()
+        dests = {r["id"]: r for r in c.execute(
+            "SELECT * FROM syslog_destinations").fetchall()}
+    for row in rows:
+        dest = dests.get(row["dest_id"])
+        if not dest:
+            continue
+        try:
+            send_syslog_payload(dest, row["payload"])
+            sent += 1
+            with connect() as c:
+                c.execute("DELETE FROM syslog_queue WHERE id=?", (row["id"],))
+                if row["history_id"]:
+                    c.execute("UPDATE syslog_history SET status='sent',"
+                              "attempts=?,sent_at=? WHERE id=?",
+                              (row["attempts"] + 1, now_iso(),
+                               row["history_id"]))
+                c.execute("UPDATE syslog_destinations SET "
+                          "sent_count=sent_count+1,last_sent_at=?,"
+                          "last_error='' WHERE id=?",
+                          (now_iso(), dest["id"]))
+                c.commit()
+        except Exception as exc:
+            failed += 1
+            attempts = row["attempts"] + 1
+            delay = min(300, 5 * (2 ** min(attempts, 6)))
+            err = redact_text(str(exc))[:300]
+            with connect() as c:
+                c.execute("UPDATE syslog_queue SET attempts=?,next_try=? "
+                          "WHERE id=?",
+                          (attempts, now_ts() + delay, row["id"]))
+                if row["history_id"]:
+                    c.execute("UPDATE syslog_history SET status='retrying',"
+                              "attempts=?,detail=? WHERE id=?",
+                              (attempts, err, row["history_id"]))
+                c.execute("UPDATE syslog_destinations SET "
+                          "failed_count=failed_count+1,last_error=? "
+                          "WHERE id=?", (err, dest["id"]))
+                c.commit()
+    return sent, failed
+
+def syslog_worker():
+    while True:
+        try:
+            sent, failed = drain_syslog_queue()
+            if not sent and not failed:
+                _syslog_wake.wait(timeout=5)
+                _syslog_wake.clear()
+        except Exception:
+            time.sleep(5)
 
 # ------------------------------------------------- MosNIC-style filters
 FILTER_KEYS = ("q", "from", "to", "vm", "owner", "user", "username",
@@ -5214,6 +5612,21 @@ def raise_alert(c, key, severity, category, title, detail,
     emit_telegram(_tg)
     if _tg["trigger"] != "alert":
         emit_telegram({**_tg, "trigger": "alert"})
+    try:
+        _vmrow = (c.execute("SELECT name,folder,owner FROM vms WHERE id=?",
+                            (vm_id,)).fetchone() if vm_id else None)
+        emit_syslog({
+            "source": "alert",
+            "tags": ["alert"] + (["host_vm"] if (host_id or vm_id) else []),
+            "title": title, "detail": detail, "action": category,
+            "username": "system", "vm_id": vm_id,
+            "vm_name": _vmrow["name"] if _vmrow else "",
+            "folder": _vmrow["folder"] if _vmrow else "",
+            "owner": _vmrow["owner"] if _vmrow else "",
+            "host_id": host_id, "severity": severity,
+            "event_key": f"alert:{key}"})
+    except Exception:
+        pass
     emit_webhook_event(c, "alert.raised",
                        {"alert_id": cur.lastrowid, "key": key,
                         "severity": severity, "category": category,
@@ -8381,6 +8794,140 @@ class Handler(BaseHTTPRequestHandler):
                           (1 if body.get("enabled") else 0, rid))
             c.commit()
             return self.send_json(200, {"ok": True})
+
+        # ---- Syslog streaming out (1.5.0, admin settings.manage) ----
+        if path == "/api/syslog" and m == "GET":
+            self.require_perm(c, "settings.manage")
+            dests = c.execute("SELECT * FROM syslog_destinations "
+                              "ORDER BY name COLLATE NOCASE").fetchall()
+            depths = {r[0]: r[1] for r in c.execute(
+                "SELECT dest_id,COUNT(*) FROM syslog_queue "
+                "GROUP BY dest_id").fetchall()}
+            hist = c.execute("SELECT h.*, d.name AS dest_name FROM "
+                             "syslog_history h LEFT JOIN "
+                             "syslog_destinations d ON d.id=h.dest_id "
+                             "ORDER BY h.id DESC LIMIT 50").fetchall()
+            return self.send_json(200, {
+                "sources": list(SYSLOG_SOURCES),
+                "protocols": list(SYSLOG_PROTOCOLS),
+                "formats": list(SYSLOG_FORMATS),
+                "destinations": [syslog_destination_public(
+                    d, depths.get(d["id"], 0)) for d in dests],
+                "history": [dict(h) for h in hist]})
+        if path == "/api/syslog/destinations" and m == "POST":
+            self.require_perm(c, "settings.manage")
+            f = validate_syslog_destination(body)
+            cur = c.execute(
+                "INSERT INTO syslog_destinations(name,enabled,host,port,"
+                "protocol,format,facility,severity_min,sources,"
+                "action_filter,vm_filter,owner_filter,queue_max,"
+                "tls_verify,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f["name"], f["enabled"], f["host"], f["port"],
+                 f["protocol"], f["format"], f["facility"],
+                 f["severity_min"], f["sources"], f["action_filter"],
+                 f["vm_filter"], f["owner_filter"], f["queue_max"],
+                 f["tls_verify"], now_iso(), now_iso()))
+            audit(c, user["username"], "syslog.destination.create",
+                  f["name"], f"{f['protocol']}://{f['host']}:{f['port']} "
+                  f"{f['format']} enabled={bool(f['enabled'])}",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True, "id": cur.lastrowid,
+                "message": "Syslog destination added"
+                           + ("" if f["enabled"] else " (disabled)")})
+        if path == "/api/syslog/preview" and m == "POST":
+            self.require_perm(c, "settings.manage")
+            f = validate_syslog_destination(
+                {**body, "name": body.get("name") or "preview",
+                 "host": body.get("host") or "syslog.example.com"})
+            event = {"source": "alert", "tags": ["alert", "host_vm"],
+                     "title": "VM web-01 stopped unexpectedly",
+                     "detail": "Example event", "action": "vm_down",
+                     "username": user["username"], "vm_id": 1,
+                     "vm_name": "web-01", "folder": "Active",
+                     "owner": "ops", "host_id": 1, "host_name": "demo-host",
+                     "severity": "critical",
+                     "event_key": "alert:vm_down:1"}
+            return self.send_json(200, {"preview":
+                                        format_syslog(f, event)})
+        sl_dest = re.match(r"^/api/syslog/destinations/(\d+)(/test)?$", path)
+        if sl_dest and m in ("POST", "PATCH", "DELETE"):
+            self.require_perm(c, "settings.manage")
+            did = int(sl_dest.group(1))
+            row = c.execute("SELECT * FROM syslog_destinations WHERE id=?",
+                            (did,)).fetchone()
+            if not row:
+                raise ApiError(404, "Syslog destination not found")
+            if sl_dest.group(2) and m == "POST":
+                event = {"source": "test", "tags": ["test"],
+                         "title": "MosVM syslog test message",
+                         "detail": f"Test from MosVM {VERSION} to "
+                                   f"destination {row['name']}",
+                         "action": "syslog.test",
+                         "username": user["username"],
+                         "severity": "info",
+                         "event_key": f"syslog-test:{did}"}
+                payload = format_syslog(row, event)
+                try:
+                    send_syslog_payload(row, payload, timeout=8)
+                except Exception as exc:
+                    err = redact_text(str(exc))[:300]
+                    c.execute("UPDATE syslog_destinations SET "
+                              "failed_count=failed_count+1,last_error=? "
+                              "WHERE id=?", (err, did))
+                    c.execute("INSERT INTO syslog_history(dest_id,"
+                              "event_key,source,severity,title,status,"
+                              "attempts,detail,queued_at) VALUES(?,?,'test',"
+                              "'info','MosVM syslog test message','failed',"
+                              "1,?,?)", (did, event["event_key"], err,
+                                          now_iso()))
+                    c.commit()
+                    raise ApiError(502, "Syslog test failed: " + err)
+                c.execute("UPDATE syslog_destinations SET "
+                          "sent_count=sent_count+1,last_sent_at=?,"
+                          "last_error='' WHERE id=?", (now_iso(), did))
+                c.execute("INSERT INTO syslog_history(dest_id,event_key,"
+                          "source,severity,title,status,attempts,queued_at,"
+                          "sent_at) VALUES(?,?,'test','info',"
+                          "'MosVM syslog test message','sent',1,?,?)",
+                          (did, event["event_key"], now_iso(), now_iso()))
+                audit(c, user["username"], "syslog.test", row["name"],
+                      f"{row['protocol']}://{row['host']}:{row['port']}",
+                      self.client_ip())
+                c.commit()
+                note = (" (UDP has no acknowledgement — check the "
+                        "collector received it)"
+                        if row["protocol"] == "udp" else "")
+                return self.send_json(200, {"ok": True, "payload": payload,
+                    "message": "Test message sent" + note})
+            if m == "DELETE":
+                c.execute("DELETE FROM syslog_queue WHERE dest_id=?", (did,))
+                c.execute("DELETE FROM syslog_destinations WHERE id=?",
+                          (did,))
+                audit(c, user["username"], "syslog.destination.delete",
+                      row["name"], "", self.client_ip())
+                c.commit()
+                return self.send_json(200, {"ok": True})
+            f = validate_syslog_destination(body, existing=row)
+            c.execute(
+                "UPDATE syslog_destinations SET name=?,enabled=?,host=?,"
+                "port=?,protocol=?,format=?,facility=?,severity_min=?,"
+                "sources=?,action_filter=?,vm_filter=?,owner_filter=?,"
+                "queue_max=?,tls_verify=?,updated_at=? WHERE id=?",
+                (f["name"], f["enabled"], f["host"], f["port"],
+                 f["protocol"], f["format"], f["facility"],
+                 f["severity_min"], f["sources"], f["action_filter"],
+                 f["vm_filter"], f["owner_filter"], f["queue_max"],
+                 f["tls_verify"], now_iso(), did))
+            audit(c, user["username"], "syslog.destination.update",
+                  f["name"], f"{f['protocol']}://{f['host']}:{f['port']} "
+                  f"{f['format']} enabled={bool(f['enabled'])}",
+                  self.client_ip())
+            c.commit()
+            _syslog_wake.set()
+            return self.send_json(200, {"ok": True,
+                                        "message": "Destination saved"})
         if path == "/api/filter-views" and m == "GET":
             scope = params.get("scope", "")
             rows = c.execute(
@@ -11171,6 +11718,7 @@ def main():
         pass
     threading.Thread(target=report_scheduler, daemon=True).start()
     threading.Thread(target=automation_scheduler, daemon=True).start()
+    threading.Thread(target=syslog_worker, daemon=True).start()
     try:
         with connect() as _c:
             evaluate_alerts(_c)

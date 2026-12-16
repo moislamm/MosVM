@@ -2394,7 +2394,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/demo-clone-2/demo-clone-2.vmx"]).get("displayname")
           == "demo-clone-2" and bool(backup))
-    check("143 version", app.VERSION == "1.4.10")
+    check("143 version", app.VERSION == "1.5.0")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.4.10")
+    check("144 version", app.VERSION == "1.5.0")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.4.10")
+    check("145 version", app.VERSION == "1.5.0")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION=="1.4.10")
+    check("146 version",app.VERSION=="1.5.0")
 
 
 def test_147_filters():
@@ -2542,9 +2542,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.4.10"]:
+                   "Export filtered CSV","v=1.5.0"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION=="1.4.10")
+    check("147 version", app.VERSION=="1.5.0")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2573,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.4.10"]:
+                   "Send test message","Preview template","v=1.5.0"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION=="1.4.10")
+    check("148 version", app.VERSION=="1.5.0")
 
 
 def test_149_popout_console():
@@ -2679,9 +2679,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.4.10"):
+                   "Operate permission required", "v=1.5.0"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.4.10")
+    check("149 version", app.VERSION == "1.5.0")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2733,7 +2733,157 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.4.10")
+    check("1410 version", app.VERSION == "1.5.0")
+
+
+def test_150_syslog():
+    """1.5.0: syslog streaming out — validation, RFC5424/CEF format,
+    filters, persistent queue + backpressure, fake UDP/TCP delivery,
+    retry on failure, API RBAC (settings.manage)."""
+    import socket as _sock
+    # validation
+    f = app.validate_syslog_destination(
+        {"name": "Collector", "host": "192.168.1.50", "port": 514,
+         "protocol": "UDP", "format": "rfc5424", "enabled": True})
+    check("150 validate ok", f["protocol"] == "udp" and f["enabled"] == 1
+          and f["facility"] == 16 and "audit" in f["sources"])
+    for bad in ({"name": "", "host": "x"}, {"name": "a", "host": "a b"},
+                {"name": "a", "host": "x", "port": 70000},
+                {"name": "a", "host": "x", "protocol": "sctp"},
+                {"name": "a", "host": "x", "format": "json"},
+                {"name": "a", "host": "x", "facility": 99},
+                {"name": "a", "host": "x", "sources": ["nope"]}):
+        try:
+            app.validate_syslog_destination(bad); ok = False
+        except app.ApiError:
+            ok = True
+        check(f"150 validate rejects {bad}", ok)
+    # RFC5424 format + structured data + redaction
+    dest = dict(f)
+    event = {"source": "alert", "tags": ["alert", "host_vm"],
+             "title": "VM web-01 down", "detail": "password=hunter2 gone",
+             "action": "vm_down", "username": "ops", "vm_id": 7,
+             "vm_name": "web-01", "folder": "Active", "owner": "team-a",
+             "host_id": 1, "host_name": "demo-host",
+             "severity": "critical", "event_key": "alert:vm_down:7"}
+    line = app.format_syslog(dest, event, hostname="mosvm-test",
+                             ts="2026-12-16T21:55:00.000+00:00")
+    check("150 rfc5424 pri", line.startswith("<130>1 "), line[:40])
+    check("150 rfc5424 sd", '[mosvm@32473 source="alert"' in line
+          and 'vm="web-01"' in line and 'owner="team-a"' in line)
+    check("150 rfc5424 redacted", "hunter2" not in line)
+    cef = app.format_syslog({**dest, "format": "cef"}, event)
+    check("150 cef", cef.startswith("CEF:0|MosVM|MosVM|")
+          and "|vm_down|VM web-01 down|9|" in cef
+          and "cs1=web-01" in cef and "hunter2" not in cef)
+    # matching / filters
+    with app.connect() as c:
+        app.init_db()
+        c.execute("DELETE FROM syslog_queue")
+        c.execute("DELETE FROM syslog_history")
+        c.execute("DELETE FROM syslog_destinations")
+        c.commit()
+    check("150 default off no dests", app.queue_syslog_event(event) == 0)
+    # fake UDP + TCP collectors
+    udp = _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0)); udp_port = udp.getsockname()[1]
+    udp.settimeout(5)
+    tcp = _sock.socket(); tcp.setsockopt(_sock.SOL_SOCKET,
+                                          _sock.SO_REUSEADDR, 1)
+    tcp.bind(("127.0.0.1", 0)); tcp.listen(1)
+    tcp_port = tcp.getsockname()[1]; tcp.settimeout(5)
+    received = {}
+    def _tcp_accept():
+        conn, _ = tcp.accept()
+        received["tcp"] = conn.recv(65536).decode()
+        conn.close()
+    tt = threading.Thread(target=_tcp_accept, daemon=True); tt.start()
+    with app.connect() as c:
+        for name, proto, port, sev, srcs in (
+                ("udp-collector", "udp", udp_port, "info",
+                 "audit,task,alert,host_vm"),
+                ("tcp-collector", "tcp", tcp_port, "warning", "alert"),
+                ("filtered-out", "udp", udp_port, "critical", "audit")):
+            c.execute(
+                "INSERT INTO syslog_destinations(name,enabled,host,port,"
+                "protocol,format,facility,severity_min,sources,queue_max,"
+                "created_at,updated_at) VALUES(?,1,'127.0.0.1',?,?,"
+                "'rfc5424',16,?,?,1000,?,?)",
+                (name, port, proto, sev, srcs, app.now_iso(), app.now_iso()))
+        c.commit()
+    check("150 queued to matching only", app.queue_syslog_event(event) == 2)
+    sent, failed = app.drain_syslog_queue()
+    check("150 drain sent", sent == 2 and failed == 0, f"{sent}/{failed}")
+    data, _ = udp.recvfrom(65536)
+    check("150 udp received", b"VM web-01 down" in data
+          and b"hunter2" not in data)
+    tt.join(timeout=5)
+    check("150 tcp received", "VM web-01 down" in received.get("tcp", ""))
+    with app.connect() as c:
+        hist = c.execute("SELECT status,COUNT(*) n FROM syslog_history "
+                         "GROUP BY status").fetchall()
+        stats = c.execute("SELECT SUM(sent_count) s FROM "
+                          "syslog_destinations").fetchone()[0]
+    check("150 history sent", {r["status"]: r["n"] for r in hist}
+          .get("sent") == 2)
+    check("150 stats", stats == 2)
+    # backpressure: tiny queue cap drops oldest, counted
+    with app.connect() as c:
+        c.execute("UPDATE syslog_destinations SET enabled=0")
+        c.execute("INSERT INTO syslog_destinations(name,enabled,host,port,"
+                  "protocol,format,facility,severity_min,sources,queue_max,"
+                  "created_at,updated_at) VALUES('tiny',1,'127.0.0.1',"
+                  "9,'udp','cef',16,'info','audit',10,?,?)",
+                  (app.now_iso(), app.now_iso()))
+        c.commit()
+    audit_event = {"source": "audit", "tags": ["audit"], "title": "login",
+                   "action": "auth.login", "username": "ops",
+                   "severity": "info", "event_key": "audit:auth.login"}
+    for _ in range(14):
+        app.queue_syslog_event(audit_event)
+    with app.connect() as c:
+        depth = c.execute("SELECT COUNT(*) FROM syslog_queue").fetchone()[0]
+        dropped = c.execute("SELECT dropped_count FROM "
+                            "syslog_destinations WHERE name='tiny'"
+                            ).fetchone()[0]
+    check("150 backpressure cap", depth == 10, f"depth={depth}")
+    check("150 backpressure counted", dropped == 4, f"dropped={dropped}")
+    # failure -> retrying with backoff, not lost
+    with app.connect() as c:
+        c.execute("DELETE FROM syslog_queue")
+        c.execute("UPDATE syslog_destinations SET enabled=0")
+        c.execute("INSERT INTO syslog_destinations(name,enabled,host,port,"
+                  "protocol,format,facility,severity_min,sources,queue_max,"
+                  "created_at,updated_at) VALUES('dead',1,'127.0.0.1',"
+                  "1,'tcp','rfc5424',16,'info','alert',100,?,?)",
+                  (app.now_iso(), app.now_iso()))
+        c.commit()
+    app.queue_syslog_event(event)
+    sent, failed = app.drain_syslog_queue()
+    with app.connect() as c:
+        row = c.execute("SELECT attempts,next_try FROM syslog_queue"
+                        ).fetchone()
+        hist = c.execute("SELECT status FROM syslog_history ORDER BY id "
+                         "DESC LIMIT 1").fetchone()[0]
+    check("150 retry kept", failed == 1 and row is not None
+          and row["attempts"] == 1 and row["next_try"] > app.now_ts())
+    check("150 retry history", hist == "retrying")
+    # audit hook ignores syslog.* (loop guard)
+    with app.connect() as c:
+        check("150 loop guard",
+              app._syslog_event_from_audit(c, "ops", "syslog.test",
+                                           "x", "") is None)
+        c.execute("DELETE FROM syslog_queue")
+        c.execute("DELETE FROM syslog_destinations")
+        c.commit()
+    udp.close(); tcp.close()
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
+                   "Send test", "Event sources", "Queue cap",
+                   "Delivery history", "v=1.5.0"):
+        check(f"150 ui {needle}", needle in html)
+    check("150 version", app.VERSION == "1.5.0")
 
 
 if __name__ == "__main__":
@@ -2746,7 +2896,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

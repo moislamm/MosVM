@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.4.10**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.5.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -25,7 +25,8 @@ or MSP lab** who want vSphere-style management without vCenter:
 - browser console (incl. pop-out console windows), live screen wall and
   multi-console — no VNC exposed raw
 - provisioning/cloning, templates, snapshots with retention policies
-- autostart/schedules, health alerts, backup jobs, REST API and webhooks
+- autostart/schedules, health alerts, backup jobs, REST API, webhooks
+  and syslog streaming out (UDP/TCP/TLS, RFC 5424/CEF)
 
 All agentless: MosVM connects over SSH (password or key) and uses the
 `vmrun` already on the host. Screenshots below use demo data only.
@@ -54,17 +55,17 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Inspector collapsed](docs/screenshots/inspector-collapsed-dark.png) | ![Inspector expanded](docs/screenshots/inspector-expanded-dark.png) |
 
-| Telegram notifications (per user) | MosNIC-style filters (audit) |
+| Syslog streaming | Telegram notifications (per user) |
 |---|---|
-| ![Telegram](docs/screenshots/telegram-dark.png) | ![Filters](docs/screenshots/filters-audit-dark.png) |
+| ![Syslog streaming](docs/screenshots/syslog-dark.png) | ![Telegram](docs/screenshots/telegram-dark.png) |
 
-| Remote path browser | |
+| MosNIC-style filters (audit) | Remote path browser |
 |---|---|
 | ![Filters](docs/screenshots/filters-audit-dark.png) | ![Path browser](docs/screenshots/path-browser-dark.png) |
 
 | Pinned logs panel | |
 |---|---|
-| ![Path browser](docs/screenshots/path-browser-dark.png) | ![Pinned logs](docs/screenshots/bottom-panel-scrolled-dark.png) |
+| ![Pinned logs](docs/screenshots/bottom-panel-scrolled-dark.png) | |
 
 | Login | |
 |---|---|

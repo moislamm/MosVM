@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.10">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.5.0">
 <style>
 /* MosSuite design tokens — shared across the suite. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -370,7 +370,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -417,7 +417,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
  networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
@@ -712,7 +712,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -720,7 +720,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -749,7 +749,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.10" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -832,7 +832,7 @@ const PAGES=[['vms','Virtual Machines'],['wall','Screen wall'],
  ['templates','Templates'],['isos','ISO library'],['networks','Networks'],
  ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
  ['policies','Snapshot policies'],['alerts','Alerts'],
- ['telegram','Telegram notifications'],
+ ['telegram','Telegram notifications'],['syslog','Syslog streaming'],
  ['backups','Backups'],['maintenance','Maintenance & windows'],
  ['chargeback','Chargeback'],['ovf','OVF & migration'],
  ['api','API & webhooks'],['identity','Identity (SSO/TOTP)'],
@@ -846,6 +846,7 @@ function pageVisible(p){if(p==='users')return can('users.manage');
  if(p==='wall'||p==='consoles')return can('vms.operate');
  if(p==='alerts')return can('alerts.view');
  if(p==='api')return can('api.manage')||can('vms.view');
+ if(p==='syslog')return can('settings.manage');
  return true;}
 function renderShell(){const u=S.user||{};
  $('#app').innerHTML=`
@@ -855,7 +856,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.10" alt="MosVM">
+  <div class="brand"><img src="/icon.png?v=1.5.0" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -971,7 +972,7 @@ const PAGE_ICONS={vms:'\u25A6',wall:'\u25A4',consoles:'\u229E',hosts:'\u25A5',
  snapshots:'\u21BA',schedules:'\u25F7',policies:'\u00A7',alerts:'\u26A0',
  backups:'\u2913',maintenance:'\u2699',chargeback:'\u00A3',ovf:'\u21C4',
  api:'{}',identity:'\u26BF',reports:'\u25A5',logs:'\u2630',users:'\u265F',
- approvals:'\u2713',tasks:'\u2611',host:'\u2318',help:'?',telegram:'\u2708'};
+ approvals:'\u2713',tasks:'\u2611',host:'\u2318',help:'?',telegram:'\u2708',syslog:'\u21A6'};
 function treeBtn(attrs,icon,label,count,sel,extra='',ariaLabel=''){
  const aria=(ariaLabel||label)+(count!==''&&count!=null?' ('+count+')':'');
  return `<button ${attrs} class="${sel?'sel':''}" title="${esc(aria)}"
@@ -1114,7 +1115,7 @@ function renderCentre(){const el=$('#centre');if(!el)return;
   alerts:viewAlerts,backups:viewBackups,maintenance:viewMaintenance,
   chargeback:viewChargeback,ovf:viewOvf,api:viewApi,identity:viewIdentity,
   reports:viewReports,logs:viewLogs,users:viewUsers,
-  approvals:viewApprovals,tasks:viewTasks,host:viewHost,telegram:viewTelegram,
+  approvals:viewApprovals,tasks:viewTasks,host:viewHost,telegram:viewTelegram,syslog:viewSyslog,
   help:viewHelp}[S.page]||viewVms;
  try{el.innerHTML=maintenanceBanner()+fn();}
  catch(err){/* never leave a stale/wrong centre on a render fault */
@@ -1145,7 +1146,8 @@ function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='api'&&S.apiTokens===null)loadApiPage();
  if(S.page==='identity'&&S.identity===null)loadIdentity();
  if(S.page==='ovf'&&S.ovfJobs===null)loadOvf();
- if(S.page==='telegram'&&S.telegram===null)loadTelegram();}
+ if(S.page==='telegram'&&S.telegram===null)loadTelegram();
+ if(S.page==='syslog'&&S.syslog===null)loadSyslog();}
 function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
@@ -1868,7 +1870,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.4.10" alt="MosVM">
+   <img src="/icon.png?v=1.5.0" alt="MosVM">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2996,6 +2998,103 @@ function viewTelegram(){const d=S.telegram;
   :'<p class="small muted">Nothing sent yet.</p>');
  return settings+rules+hist;}
 
+
+/* ---------- Syslog streaming out (1.5.0) ---------- */
+async function loadSyslog(){try{S.syslog=await api('/api/syslog');}
+ catch(e){S.syslog={error:e.message};toast(e.message,'err');}
+ if(S.page==='syslog')renderCentre();}
+const SYSLOG_SOURCES=[['audit','Audit log'],['task','Tasks'],
+ ['alert','Alerts'],['host_vm','Host / VM events']];
+const SYSLOG_FACILITIES=[[0,'kern'],[1,'user'],[2,'mail'],[3,'daemon'],
+ [4,'auth'],[5,'syslog'],[6,'lpr'],[7,'news'],[8,'uucp'],[9,'cron'],
+ [10,'authpriv'],[11,'ftp'],[16,'local0'],[17,'local1'],[18,'local2'],
+ [19,'local3'],[20,'local4'],[21,'local5'],[22,'local6'],[23,'local7']];
+function syslogForm(d){
+ const srcs=new Set(d?.sources||['audit','task','alert','host_vm']);
+ return `<form id="syslogForm" ${d?`data-id="${esc(d.id)}"`:''}><div class="formgrid">
+  <div><label>Destination name</label><input name="name" required
+   value="${esc(d?.name||'')}" placeholder="e.g. MosLog / rsyslog"></div>
+  <div><label>Collector host</label><input name="host" required
+   value="${esc(d?.host||'')}" placeholder="e.g. 192.168.1.50 or syslog.example.com"></div>
+  <div><label>Port</label><input name="port" type="number" min="1" max="65535"
+   value="${esc(d?.port||514)}"></div>
+  <div><label>Protocol</label><select name="protocol">
+   ${['udp','tcp','tls'].map(x=>`<option value="${x}" ${d?.protocol===x?'selected':''}>${x.toUpperCase()}</option>`).join('')}</select></div>
+  <div><label>Format</label><select name="format">
+   <option value="rfc5424" ${d?.format==='cef'?'':'selected'}>RFC 5424 (structured data)</option>
+   <option value="cef" ${d?.format==='cef'?'selected':''}>CEF (ArcSight / SIEM)</option></select></div>
+  <div><label>Facility</label><select name="facility">
+   ${SYSLOG_FACILITIES.map(([n,l])=>`<option value="${n}" ${(d?.facility??16)===n?'selected':''}>${l} (${n})</option>`).join('')}</select></div>
+  <div><label>Minimum severity</label><select name="severity_min">
+   ${['info','warning','critical'].map(x=>`<option ${d?.severity_min===x?'selected':''}>${x}</option>`).join('')}</select></div>
+  <div><label>Queue cap (backpressure)</label><input name="queue_max" type="number"
+   min="10" max="10000" value="${esc(d?.queue_max||1000)}"></div>
+  <div><label>Action contains</label><input name="action_filter"
+   value="${esc(d?.action_filter||'')}" placeholder="Any action, e.g. vm."></div>
+  <div><label>VM name contains</label><input name="vm_filter"
+   value="${esc(d?.vm_filter||'')}" placeholder="Any VM"></div>
+  <div><label>Owner contains</label><input name="owner_filter"
+   value="${esc(d?.owner_filter||'')}" placeholder="Any owner"></div>
+ </div>
+ <div class="row" style="flex-wrap:wrap;gap:14px;margin:8px 0">
+  <span class="small muted">Event sources:</span>
+  ${SYSLOG_SOURCES.map(([v,l])=>`<label class="check"><input type="checkbox"
+   name="src_${v}" ${srcs.has(v)?'checked':''}> ${l}</label>`).join('')}
+ </div>
+ <label class="check"><input type="checkbox" name="tls_verify"
+  ${d&&!d.tls_verify?'':'checked'}> Verify TLS certificate (TLS only; untick for a self-signed collector)</label>
+ <label class="check"><input type="checkbox" name="enabled"
+  ${d?.enabled?'checked':''}> Enable streaming to this destination</label>
+ <div class="actions"><button class="btn primary" type="submit">
+  ${d?'Save destination':'Add destination'}</button>
+  <button class="btn" type="button" data-act="syslog-preview">Preview format</button>
+  ${d?`<button class="btn" type="button" data-act="syslog-cancel-edit">Cancel edit</button>`:''}
+ </div>
+ ${S.syslogPreview?`<p class="small mono" style="word-break:break-all">${esc(S.syslogPreview)}</p>`:''}
+ </form>`;}
+function viewSyslog(){const d=S.syslog;
+ if(d===null)return loadingCard('Syslog streaming');
+ if(d.error)return card('syslog','Syslog streaming','',
+  `<div class="error">${esc(d.error)}</div>`);
+ const dests=d.destinations||[];
+ const list=card('syslog-dests','Syslog destinations',
+  'Stream MosVM audit, task, alert and host/VM events out to a syslog collector — MosLog, rsyslog, syslog-ng, Splunk, Wazuh. Admin only (settings.manage). Nothing is streamed until you add and enable a destination. Events queue persistently with retry/backoff; when a queue fills, the oldest events are dropped and counted, so a dead collector never blocks MosVM. TCP/TLS use newline framing; secrets are redacted before formatting.',
+  (dests.length?`<div style="overflow-x:auto"><table><thead><tr>
+    <th>Name</th><th>Destination</th><th>Format</th><th>Sources</th>
+    <th>Queue</th><th>Sent / failed / dropped</th><th>Last sent / error</th>
+    <th>Enabled</th><th></th></tr></thead><tbody>
+    ${dests.map(x=>`<tr><td><b>${esc(x.name)}</b></td>
+     <td class="mono small">${esc(x.protocol)}://${esc(x.host)}:${esc(x.port)}</td>
+     <td>${esc(x.format)} · facility ${esc(x.facility)} · ≥${esc(x.severity_min)}</td>
+     <td class="small">${esc((x.sources||[]).join(', '))}${x.action_filter?'<br>action~'+esc(x.action_filter):''}${x.vm_filter?'<br>VM~'+esc(x.vm_filter):''}${x.owner_filter?'<br>owner~'+esc(x.owner_filter):''}</td>
+     <td>${esc(x.queue_depth)} / ${esc(x.queue_max)}</td>
+     <td>${esc(x.sent_count)} / ${esc(x.failed_count)} / ${esc(x.dropped_count)}</td>
+     <td class="small">${x.last_sent_at?esc(fmtDate(x.last_sent_at)):''}${x.last_error?`<div class="muted">${esc(x.last_error)}</div>`:''}</td>
+     <td>${x.enabled?'<span class="pill">on</span>':'<span class="pill grey">off</span>'}</td>
+     <td><span class="row">
+      <button class="btn sm" data-act="syslog-test" data-id="${esc(x.id)}">Send test</button>
+      <button class="btn sm" data-act="syslog-edit" data-id="${esc(x.id)}">Edit</button>
+      <button class="btn sm" data-act="syslog-toggle" data-id="${esc(x.id)}"
+       data-enabled="${x.enabled?'0':'1'}">${x.enabled?'Disable':'Enable'}</button>
+      <button class="btn sm danger" data-act="syslog-del" data-id="${esc(x.id)}">Delete</button>
+     </span></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No destinations yet — syslog streaming is off. Add your collector below (for MosLog/rsyslog that is usually its IP, port 514, UDP or TCP).</p>'));
+ const editing=dests.find(x=>String(x.id)===String(S.editingSyslog));
+ const form=card('syslog-form',editing?'Edit destination':'Add destination',
+  'RFC 5424 carries structured data (source, action, user, VM, host, owner, severity); CEF suits SIEMs. Severity maps info→6, warning→4, critical→2.',
+  syslogForm(editing||null));
+ const hist=card('syslog-history','Delivery history','',
+  (d.history||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>When</th><th>Destination</th><th>Source</th><th>Event</th>
+   <th>Status</th><th>Attempts</th></tr></thead><tbody>
+   ${d.history.map(h=>`<tr><td>${esc(fmtDate(h.sent_at||h.queued_at))}</td>
+    <td>${esc(h.dest_name||'—')}</td><td>${esc(h.source)} · ${esc(h.severity)}</td>
+    <td><b>${esc(h.title)}</b>${h.detail?`<div class="small muted">${esc(h.detail)}</div>`:''}</td>
+    <td>${esc(h.status)}</td><td>${esc(h.attempts)}</td></tr>`).join('')}
+   </tbody></table></div>`
+  :'<p class="small muted">Nothing streamed yet.</p>');
+ return list+form+hist;}
+
 /* ---------- actions ---------- */
 const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
  suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',power_cycle:'Power cycle',
@@ -3115,6 +3214,29 @@ document.addEventListener('click',async e=>{
     S.telegram=null;loadTelegram();}catch(err){toast(err.message,'err');}}
   else if(act==='tg-rule-del'){try{await api('/api/telegram/rules/'+el.dataset.id,
      {method:'DELETE'});S.telegram=null;loadTelegram();}
+    catch(err){toast(err.message,'err');}}
+  else if(act==='syslog-test'){try{const r=await api(
+     '/api/syslog/destinations/'+el.dataset.id+'/test',
+     {method:'POST',body:{}});toast(r.message);S.syslog=null;loadSyslog();}
+    catch(err){toast(err.message,'err');S.syslog=null;loadSyslog();}}
+  else if(act==='syslog-edit'){S.editingSyslog=el.dataset.id;renderCentre();}
+  else if(act==='syslog-cancel-edit'){S.editingSyslog=null;renderCentre();}
+  else if(act==='syslog-toggle'){const x=(S.syslog?.destinations||[])
+     .find(d=>String(d.id)===String(el.dataset.id));if(!x)return;
+    try{await api('/api/syslog/destinations/'+x.id,{method:'PATCH',
+     body:{...x,enabled:el.dataset.enabled==='1'}});
+     toast(el.dataset.enabled==='1'?'Destination enabled':'Destination disabled');
+     S.syslog=null;loadSyslog();}catch(err){toast(err.message,'err');}}
+  else if(act==='syslog-del'){if(!confirm('Delete this syslog destination and its queued events?'))return;
+    try{await api('/api/syslog/destinations/'+el.dataset.id,{method:'DELETE'});
+     S.editingSyslog=null;S.syslog=null;loadSyslog();}
+    catch(err){toast(err.message,'err');}}
+  else if(act==='syslog-preview'){const f=el.closest('form');
+    const d=Object.fromEntries(new FormData(f));
+    try{const r=await api('/api/syslog/preview',{method:'POST',body:{
+     name:d.name,host:d.host,port:+d.port,protocol:d.protocol,
+     format:d.format,facility:+d.facility,severity_min:d.severity_min}});
+     S.syslogPreview=r.preview;renderCentre();}
     catch(err){toast(err.message,'err');}}
   else if(act==='filter-clear'){S.listFilters[el.dataset.scope]={page:1};
    reloadScope(el.dataset.scope);renderCentre();}
@@ -3540,6 +3662,22 @@ document.addEventListener('submit',async e=>{const form=e.target;
   try{await api('/api/telegram/rules',{method:'POST',body:{...d,
     cooldown_min:+d.cooldown_min||30,enabled:true}});
    toast('Rule added');S.telegram=null;loadTelegram();}
+  catch(err){toast(err.message,'err');}}
+ else if(form.id==='syslogForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  const body={name:d.name,host:d.host,port:+d.port||514,protocol:d.protocol,
+   format:d.format,facility:+d.facility,severity_min:d.severity_min,
+   queue_max:+d.queue_max||1000,action_filter:d.action_filter||'',
+   vm_filter:d.vm_filter||'',owner_filter:d.owner_filter||'',
+   sources:SYSLOG_SOURCES.map(([v])=>v).filter(v=>form.elements['src_'+v]?.checked),
+   tls_verify:!!form.elements.tls_verify.checked,
+   enabled:!!form.elements.enabled.checked};
+  try{const r=form.dataset.id
+    ?await api('/api/syslog/destinations/'+form.dataset.id,
+      {method:'PATCH',body})
+    :await api('/api/syslog/destinations',{method:'POST',body});
+   toast(r.message||'Destination saved');S.editingSyslog=null;
+   S.syslog=null;loadSyslog();}
   catch(err){toast(err.message,'err');}}
  else if(form.classList.contains('filterForm')){e.preventDefault();
   const scope=form.dataset.scope;const d=Object.fromEntries(new FormData(form));

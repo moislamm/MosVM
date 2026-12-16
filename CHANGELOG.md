@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0 — Syslog streaming out
+
+- New **Syslog streaming** page (admin, `settings.manage`): stream
+  MosVM audit, task, alert and host/VM events out to one or more
+  syslog destinations (MosLog, rsyslog, syslog-ng, Splunk, Wazuh).
+- Per destination: host/port, UDP / TCP / TLS (certificate verify
+  toggle for self-signed collectors), RFC 5424 with structured data
+  (source, action, user, VM, host, folder, owner, severity) or CEF,
+  facility, minimum severity (info/warning/critical mapped to syslog
+  6/4/2), event sources, and action/VM/owner filters.
+- Persistent per-destination queue with background delivery,
+  retry/backoff, delivery stats + history, format preview and a
+  Send test button (UDP success means sent — no acknowledgement).
+  Backpressure: a queue cap drops and counts the oldest events, so a
+  dead collector never blocks MosVM.
+- Off by default: no destinations exist until an admin adds and
+  enables one. Secrets are redacted before formatting and never
+  streamed; destination changes are audited (and not themselves
+  streamed).
+
+
 ## 1.4.10 — VM list / connection display fix
 
 - Fixed a state-key collision introduced with the 1.4.7 list filters:
