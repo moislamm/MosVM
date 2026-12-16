@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.6.0 — Command palette, keyboard shortcuts, console clipboard
+
+- **Ctrl+K command palette** (also the Commands button in the header):
+  fuzzy search across VMs, per-VM actions (console, pop-out,
+  multi-console, power, snapshot, clone, register, delete), pages,
+  hosts, folders, themes and global actions, with recent commands,
+  keyboard navigation (↑/↓/Home/End/PageUp/PageDown, Enter, Esc) and
+  mouse support. Commands are RBAC-filtered with the same checks as
+  the menus they mirror, and destructive actions still go through
+  the usual confirmation and approval flow — the palette never
+  bypasses a confirmation.
+- **Keyboard shortcuts**: `/` focuses the VM filter, `?` opens the
+  shortcuts help, `[` / `]` / `b` toggle sidebar / inspector / logs
+  panel, `v` / `w` / `m` jump to Virtual Machines / Screen wall /
+  Multi-console, `r` refreshes inventory, and on the VM list
+  `j`/`k` (or ↑/↓ on a row) moves the selection, Enter inspects,
+  `o` opens the console tab, `x`/Space ticks for bulk actions.
+  Single-key shortcuts never fire while typing in a field or a VM
+  console — the guest keeps its keys.
+- **Console clipboard** (single, multi-console panes and pop-out):
+  Paste to guest sends your browser clipboard to the guest clipboard
+  over RFB ClientCutText (Ctrl+Shift+V in the console; then Ctrl+V
+  inside the guest), copying inside the guest sends ServerCutText
+  back to your browser clipboard, Copy guest clipboard re-copies the
+  last received text (Ctrl+Shift+C), and Type text… types key by key
+  as a fallback where the guest clipboard does not work. Honest
+  limits, stated in the UI: text-only, Latin-1, and the guest needs
+  VMware Tools / a VNC clipboard agent for clipboard sync; typing is
+  slower and the guest keyboard layout applies.
+
 ## 1.5.0 — Syslog streaming out
 
 - New **Syslog streaming** page (admin, `settings.manage`): stream

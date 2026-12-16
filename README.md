@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.5.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.6.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -39,9 +39,13 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Screen wall](docs/screenshots/screen-wall-dark.png) | ![Multi-console](docs/screenshots/multi-console-dark.png) |
 
-| Pop-out console window | |
+| Command palette (Ctrl+K) | Keyboard shortcuts (?) |
 |---|---|
-| ![Pop-out console](docs/screenshots/console-popout-dark.png) | |
+| ![Command palette](docs/screenshots/command-palette-dark.png) | ![Keyboard shortcuts](docs/screenshots/shortcuts-help-dark.png) |
+
+| Console clipboard (paste / type / copy) | Pop-out console window |
+|---|---|
+| ![Console clipboard](docs/screenshots/console-clipboard-dark.png) | ![Pop-out console](docs/screenshots/console-popout-dark.png) |
 
 | Sticky host-stats header | Compact actions menu |
 |---|---|
@@ -94,7 +98,7 @@ persists in the `mosvm_mosvm-data` volume.
 
 ## Features
 
-- **B1 Enterprise Ops GUI**: global search (Ctrl+K), approvals/tasks badges,
+- **B1 Enterprise Ops GUI**: command palette (Ctrl+K), keyboard shortcuts (? for help), approvals/tasks badges,
   host status strip, inventory tree (folders/tags), bulk actions, saved
   views, column chooser, filters, collapsible panels, VM table, right
   inspector (Summary / Monitor / Console / Snapshots / Permissions / Events),
@@ -137,6 +141,18 @@ persists in the `mosvm_mosvm-data` volume.
 - **Health alerts (1.1.0)**: thresholds (disk 90/95), unreachable,
   refresh failures, missing/unexpectedly-stopped VMs; alerts centre
   with ack/snooze; SMTP + webhook only once configured and enabled.
+- **Command palette, shortcuts & console clipboard (1.6.0)**:
+  Ctrl+K fuzzy-searches VMs, per-VM actions (console/pop-out/power/
+  snapshot/clone/delete), pages, hosts, folders and global actions —
+  RBAC-filtered, recent commands, full keyboard navigation, and
+  destructive actions still confirm/approve as usual. Keyboard
+  shortcuts throughout (`/` search, `?` help, `[`/`]`/`b` panels,
+  `v`/`w`/`m` pages, `r` refresh, `j`/`k` VM list) that never fire
+  while typing or in a console. Console clipboard in single, multi
+  and pop-out consoles: Paste to guest (RFB ClientCutText,
+  Ctrl+Shift+V), guest copy back to your browser (ServerCutText,
+  Ctrl+Shift+C), and a Type text… key-by-key fallback — text-only,
+  Latin-1, needs VMware Tools/a VNC clipboard agent in the guest.
 - **Syslog streaming out (1.5.0)**: stream audit, task, alert and
   host/VM events to multiple syslog destinations — UDP, TCP or TLS,
   RFC 5424 with structured data (source, action, user, VM, host,
@@ -273,3 +289,4 @@ python3 -m pytest tests/ -q   # or: python3 tests/test_mosvm.py
 #virtualmachines #rbac #auditlog #vnc #ssh #python #sqlite #enterprise
 #sysadmin #devops #lab #networklab #proxmoxalternative #webconsole
 #syslog #siem #cef #rfc5424 #telegram #notifications #logstreaming
+#commandpalette #keyboardshortcuts #clipboard

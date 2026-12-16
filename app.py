@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -91,7 +91,7 @@ HELP = {
     "API & webhooks": "Scoped API tokens (read / operate / admin) are shown once, stored hashed, can expire and be revoked; the REST API is documented on the API & webhooks page. Outbound webhooks for VM power, snapshot, alert and backup events are signed (HMAC-SHA256), have a test button and delivery history, and are disabled until you configure and enable an endpoint.",
     "SSO / LDAP & TOTP": "Optional LDAP bind authentication (server, base DN, bind DN/password encrypted, user filter, group-to-role mapping, test bind, just-in-time user creation). The local admin login always remains as a fallback. Any user can enrol TOTP two-factor (otpauth URI + manual key, recovery codes shown once and stored hashed); once enrolled, login requires a code. LDAP is off by default and has not been proven against a live directory in this deployment — test the bind before relying on it.",
     "OVF/OVA & cross-host clone": "Export a VM to OVF/OVA and import OVF/OVA as a new VM using ovftool on the host when present; if ovftool is missing MosVM shows detection results and install guidance instead of failing obscurely. Clone-to-another-host copies the VM folder host-to-host through MosVM (SFTP relay) with a dry-run size estimate, name-collision guard and post-copy verification.",
-    "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at MosLog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
+    "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at rsyslog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
 
@@ -2434,7 +2434,7 @@ def _telegram_event_from_audit(c, username, action, obj, detail):
 
 # ------------------------------------------------- Syslog streaming (1.5.0)
 # Stream audit / task / alert / host-VM events OUT to syslog
-# collectors (MosLog, rsyslog, syslog-ng, Splunk, Wazuh...).
+# collectors (rsyslog, rsyslog, syslog-ng, Splunk, Wazuh...).
 # Defaults OFF: no destinations exist until an admin (settings.manage)
 # adds and enables one. Events are formatted (RFC 5424 with structured
 # data, or CEF), queued persistently per destination and delivered by
@@ -2782,7 +2782,7 @@ def syslog_worker():
         except Exception:
             time.sleep(5)
 
-# ------------------------------------------------- MosNIC-style filters
+# ------------------------------------------------- suite-style filters
 FILTER_KEYS = ("q", "from", "to", "vm", "owner", "user", "username",
                "action", "status", "severity", "host_id", "folder", "tag")
 
@@ -3448,7 +3448,7 @@ def refresh_host(c, user, ip="", host_id=None):
                 if state in ("running", "paused"):
                     resolve_alert(c, f"vm_down:{old['id']}")
                 # Folder reconciliation: the Workstation inventory
-                # wins on refresh (Mo reorganising in the GUI must
+                # wins on refresh (you reorganising in the GUI must
                 # show up), unless the folder was explicitly edited
                 # in MosVM metadata (folder_edited). VMs absent from
                 # the inventory keep their folder unless unset.
@@ -5334,9 +5334,9 @@ def vnc_thumbnail_png(c, vm):
 
 # ------------------------------------------------- automation (1.1.0)
 # Multi-host helpers, autostart, cron schedules, snapshot policies and
-# health alerts. Safety defaults: nothing here runs until Mo creates and
+# health alerts. Safety defaults: nothing here runs until you creates and
 # enables it; host-boot autostart is OFF per host; alert email/webhook
-# delivery only happens for channels Mo configured and enabled.
+# delivery only happens for channels you configured and enabled.
 
 SCHEDULE_ACTIONS = ("start", "shutdown", "restart", "hard_off", "snapshot")
 DESTRUCTIVE_SCHEDULE_ACTIONS = ("shutdown", "restart", "hard_off")
@@ -5508,7 +5508,7 @@ def send_alert_webhook(c, alert):
 def dispatch_alert_notification(alert_id):
     """Deliver an alert on configured channels (own DB connection).
 
-    No-op unless Mo configured AND enabled SMTP and/or webhook.
+    No-op unless you configured AND enabled SMTP and/or webhook.
     """
     try:
         with connect() as c:
@@ -6096,7 +6096,7 @@ def automation_scheduler():
 # Backup jobs, maintenance/change windows, chargeback, API tokens,
 # webhooks, LDAP/TOTP, OVF/OVA and cross-host clone. Safety defaults:
 # no backup jobs, maintenance blocking OFF, no API tokens, LDAP off,
-# webhooks disabled until Mo configures them. Nothing here touches a
+# webhooks disabled until you configures them. Nothing here touches a
 # live VM; execution layers below are guarded and audited.
 
 BACKUP_EXCLUDES_ALWAYS = ("*.lck", "*.vmem.lck", "*.vmsn.lck")
@@ -9384,11 +9384,11 @@ class Handler(BaseHTTPRequestHandler):
                      "scope": "admin"}],
                 "examples": [
                     "curl -H 'Authorization: Bearer mosvm_…' "
-                    "http://192.168.1.100:8092/api/v1/vms",
+                    "http://192.168.1.10:8092/api/v1/vms",
                     "curl -X POST -H 'Authorization: Bearer mosvm_…' "
                     "-H 'Content-Type: application/json' "
                     "-d '{\"action\":\"start\"}' "
-                    "http://192.168.1.100:8092/api/v1/vms/1/action"]}) or True
+                    "http://192.168.1.10:8092/api/v1/vms/1/action"]}) or True
         # ---- webhooks
         if path == "/api/webhooks" and m == "GET":
             self.require_perm(c, "api.manage")
@@ -11690,7 +11690,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.10"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())

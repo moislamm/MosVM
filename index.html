@@ -2,37 +2,37 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.5.0">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.6.0">
 <style>
 /* MosSuite design tokens — shared across the suite. */
-:root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
---mosnic-surface-muted:#f8fafc;--mosnic-text:#0f172a;--mosnic-muted:#64748b;
---mosnic-border:#e2e8f0;--mosnic-accent:#0d9488;--mosnic-on-accent:#ffffff;
---mosnic-focus:#0d9488;--mosnic-shadow:rgba(15,23,42,.08);
---bg:var(--mosnic-bg);--card:var(--mosnic-surface);--ink:var(--mosnic-text);
---muted:var(--mosnic-muted);--line:var(--mosnic-border);--accent:var(--mosnic-accent);
+:root{color-scheme:light;--suite-bg:#f1f5f9;--suite-surface:#ffffff;
+--suite-surface-muted:#f8fafc;--suite-text:#0f172a;--suite-muted:#64748b;
+--suite-border:#e2e8f0;--suite-accent:#0d9488;--suite-on-accent:#ffffff;
+--suite-focus:#0d9488;--suite-shadow:rgba(15,23,42,.08);
+--bg:var(--suite-bg);--card:var(--suite-surface);--ink:var(--suite-text);
+--muted:var(--suite-muted);--line:var(--suite-border);--accent:var(--suite-accent);
 --warn:#b45309;--bad:#b42318;--ok:#067647;--topbar:#0b1220;--topbar-ink:#f1f5f9}
-html[data-theme="midnight-teal"]{color-scheme:dark;--mosnic-bg:#0f172a;--mosnic-surface:#1e293b;
---mosnic-surface-muted:#16233a;--mosnic-text:#f1f5f9;--mosnic-muted:#94a3b8;
---mosnic-border:#334155;--mosnic-accent:#14b8a6;--mosnic-on-accent:#042f2e;
---mosnic-focus:#14b8a6;--mosnic-shadow:rgba(0,0,0,.4);--warn:#fbbf24;--bad:#f87171;--ok:#34d399}
-html[data-theme="daylight"]{--mosnic-bg:#ffffff;--mosnic-surface:#f8fafc;
---mosnic-surface-muted:#f1f5f9;--mosnic-text:#0f172a;--mosnic-muted:#475569;
---mosnic-border:#e2e8f0;--mosnic-accent:#0d9488;--mosnic-on-accent:#ffffff;
---mosnic-focus:#0d9488;--mosnic-shadow:rgba(15,23,42,.08);--topbar:#ffffff;--topbar-ink:#0f172a}
-html[data-theme="graphite-violet"]{color-scheme:dark;--mosnic-bg:#111827;--mosnic-surface:#1f2937;
---mosnic-surface-muted:#182234;--mosnic-text:#f9fafb;--mosnic-muted:#9ca3af;
---mosnic-border:#374151;--mosnic-accent:#8b5cf6;--mosnic-on-accent:#ffffff;
---mosnic-focus:#8b5cf6;--mosnic-shadow:rgba(0,0,0,.45);--warn:#fbbf24;--bad:#f87171;--ok:#34d399;
+html[data-theme="midnight-teal"]{color-scheme:dark;--suite-bg:#0f172a;--suite-surface:#1e293b;
+--suite-surface-muted:#16233a;--suite-text:#f1f5f9;--suite-muted:#94a3b8;
+--suite-border:#334155;--suite-accent:#14b8a6;--suite-on-accent:#042f2e;
+--suite-focus:#14b8a6;--suite-shadow:rgba(0,0,0,.4);--warn:#fbbf24;--bad:#f87171;--ok:#34d399}
+html[data-theme="daylight"]{--suite-bg:#ffffff;--suite-surface:#f8fafc;
+--suite-surface-muted:#f1f5f9;--suite-text:#0f172a;--suite-muted:#475569;
+--suite-border:#e2e8f0;--suite-accent:#0d9488;--suite-on-accent:#ffffff;
+--suite-focus:#0d9488;--suite-shadow:rgba(15,23,42,.08);--topbar:#ffffff;--topbar-ink:#0f172a}
+html[data-theme="graphite-violet"]{color-scheme:dark;--suite-bg:#111827;--suite-surface:#1f2937;
+--suite-surface-muted:#182234;--suite-text:#f9fafb;--suite-muted:#9ca3af;
+--suite-border:#374151;--suite-accent:#8b5cf6;--suite-on-accent:#ffffff;
+--suite-focus:#8b5cf6;--suite-shadow:rgba(0,0,0,.45);--warn:#fbbf24;--bad:#f87171;--ok:#34d399;
 --topbar:#0b1120}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 background:var(--bg);color:var(--ink);font-size:13.5px}
 button,input,select,textarea{font:inherit}button{cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
 a{color:var(--accent)}
-input,select,textarea{width:100%;border:1px solid var(--line);background:var(--mosnic-surface-muted);
+input,select,textarea{width:100%;border:1px solid var(--line);background:var(--suite-surface-muted);
 color:var(--ink);border-radius:8px;padding:7px 10px;font-size:12.5px}
-input:focus,select:focus,textarea:focus{outline:2px solid var(--mosnic-focus);outline-offset:1px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--suite-focus);outline-offset:1px}
 textarea{min-height:90px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
 label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px;font-weight:650}
 label.check{display:flex;gap:7px;align-items:center;color:var(--ink);font-size:13px;margin:8px 0}
@@ -40,10 +40,10 @@ label.check input{width:auto}
 .btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;
 padding:6px 11px;font-weight:700;font-size:12.5px;text-decoration:none;display:inline-block}
 .btn:hover{border-color:var(--accent)}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--mosnic-on-accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--suite-on-accent)}
 .btn.danger{color:var(--bad)}.btn.danger-solid{background:var(--bad);border-color:var(--bad);color:#fff}
 .btn.sm{padding:4px 9px;font-size:11.5px}
-.chip{white-space:nowrap;border:1px solid var(--line);background:var(--mosnic-surface-muted);
+.chip{white-space:nowrap;border:1px solid var(--line);background:var(--suite-surface-muted);
 color:var(--muted);border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:700}
 .chip.active{background:rgba(20,184,166,.16);border-color:var(--accent);color:var(--accent)}
 button.chip:hover{border-color:var(--accent)}
@@ -62,10 +62,10 @@ background:rgba(100,116,139,.18);color:var(--muted)}
 color:var(--accent);font-size:11.5px;font-weight:700;white-space:nowrap}
 .pill.warn{background:rgba(251,191,36,.16);color:var(--warn)}
 .pill.bad{background:rgba(248,113,113,.16);color:var(--bad)}
-.pill.grey{background:var(--mosnic-surface-muted);color:var(--muted)}
+.pill.grey{background:var(--suite-surface-muted);color:var(--muted)}
 .muted{color:var(--muted)}.small{font-size:12px}.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
 .row{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
-.bar{height:5px;background:var(--mosnic-surface-muted);border:1px solid var(--line);
+.bar{height:5px;background:var(--suite-surface-muted);border:1px solid var(--line);
 border-radius:99px;overflow:hidden;min-width:52px}
 .bar i{display:block;height:100%;background:var(--accent)}
 .bar i.hot{background:#f59e0b}.bar i.crit{background:var(--bad)}
@@ -77,11 +77,11 @@ tr:last-child td{border-bottom:0}
 tbody tr.vmrow{cursor:pointer}tbody tr.vmrow:hover{background:rgba(20,184,166,.05)}
 tr.sel{background:rgba(20,184,166,.09)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:14px;
-margin-bottom:13px;box-shadow:0 1px 3px var(--mosnic-shadow)}
+margin-bottom:13px;box-shadow:0 1px 3px var(--suite-shadow)}
 .card h3{margin:0;font-size:14px}
 .card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
 .card-head p{margin:3px 0 0;color:var(--muted);font-size:12px}
-.card-toggle{flex:0 0 auto;background:var(--mosnic-surface-muted);color:var(--ink);
+.card-toggle{flex:0 0 auto;background:var(--suite-surface-muted);color:var(--ink);
 border:1px solid var(--line);border-radius:8px;width:28px;height:28px;font-size:14px;line-height:1}
 .card.collapsed .card-body{display:none}.card-body{margin-top:12px}
 .notice{background:rgba(13,148,136,.12);border:1px solid var(--accent);padding:11px 14px;
@@ -99,19 +99,19 @@ border-radius:12px;margin:12px 0;font-size:12.5px;line-height:1.55}
 .tabs{display:flex;gap:5px;margin:12px 0;flex-wrap:wrap}
 .tabs button{border:1px solid var(--line);background:transparent;border-radius:8px;
 padding:5px 10px;font-size:11.5px;font-weight:700;color:var(--muted)}
-.tabs button.active{background:var(--accent);color:var(--mosnic-on-accent);border-color:var(--accent)}
+.tabs button.active{background:var(--accent);color:var(--suite-on-accent);border-color:var(--accent)}
 .badge{background:#f59e0b;color:#451a03;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:800}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px}
 .dot.bad{background:var(--bad)}.dot.warn{background:#f59e0b}.dot.grey{background:#64748b}
-.theme{display:flex;background:var(--mosnic-surface-muted);border:1px solid var(--line);
+.theme{display:flex;background:var(--suite-surface-muted);border:1px solid var(--line);
 border-radius:12px;padding:3px}
 .theme button{border:0;background:transparent;color:var(--muted);padding:6px 9px;
 border-radius:9px;font-size:11.5px;font-weight:750;white-space:nowrap}
-.theme button.active{background:var(--accent);color:var(--mosnic-on-accent)}
+.theme button.active{background:var(--accent);color:var(--suite-on-accent)}
 /* login / setup */
 .authwrap{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px}
 .authcard{width:min(430px,94vw);background:var(--card);border:1px solid var(--line);
-border-radius:18px;padding:30px 28px;box-shadow:0 12px 40px var(--mosnic-shadow)}
+border-radius:18px;padding:30px 28px;box-shadow:0 12px 40px var(--suite-shadow)}
 .authcard .logo{width:96px;height:96px;padding:8px;background:#e8ebee;border-radius:24px;object-fit:contain;object-position:center;display:block;box-sizing:border-box;
 margin:0 auto 12px;box-shadow:0 0 0 2px var(--line)}
 .authcard h1{margin:0;text-align:center;font-size:26px;letter-spacing:-.02em}
@@ -121,7 +121,7 @@ margin:0 auto 12px;box-shadow:0 0 0 2px var(--line)}
 .authfoot{text-align:center;color:var(--muted);font-size:11.5px;margin-top:14px}
 /* B1 shell */
 :root{--header-h:96px}
-.appheader{position:sticky;top:0;z-index:60;box-shadow:0 2px 10px var(--mosnic-shadow)}
+.appheader{position:sticky;top:0;z-index:60;box-shadow:0 2px 10px var(--suite-shadow)}
 .topbar{display:flex;gap:13px;align-items:center;background:var(--topbar);color:var(--topbar-ink);
 padding:8px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .topbar .brand{display:flex;gap:10px;align-items:center;flex:0 0 auto}
@@ -132,7 +132,7 @@ padding:8px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .topbar .who b{color:var(--topbar-ink)}
 .strip{display:flex;gap:7px 14px;align-items:center;flex-wrap:wrap;padding:5px 18px;
 color:var(--muted);font-size:12px;line-height:1.35;border-bottom:1px solid var(--line);
-background:var(--mosnic-surface-muted)}
+background:var(--suite-surface-muted)}
 .strip select{padding:2px 6px;font-size:12px}
 .strip .btn.sm{padding:3px 9px;font-size:11.5px}
 .strip b{color:var(--accent)}
@@ -153,7 +153,7 @@ border:1px solid var(--line);background:transparent;color:var(--topbar-ink);
 font-size:17px;line-height:1}
 #sidebarToggle:hover{border-color:var(--accent);color:var(--accent)}
 #sidebarToggle:focus-visible,#inspectorToggle:focus-visible,.tree button:focus-visible{
-outline:3px solid var(--mosnic-focus);outline-offset:2px}
+outline:3px solid var(--suite-focus);outline-offset:2px}
 .tree-ico{flex:0 0 auto;width:20px;text-align:center;font-size:15px;line-height:1}
 .tree-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sidebar-collapsed .tree{padding:12px 7px;overflow-x:hidden}
@@ -162,7 +162,7 @@ outline:3px solid var(--mosnic-focus);outline-offset:2px}
 .sidebar-collapsed .tree button{justify-content:center;padding:9px 2px;position:relative}
 .sidebar-collapsed .tree .cnt,.sidebar-collapsed .tree .badge{
 position:absolute;top:1px;right:1px;background:var(--accent);
-color:var(--mosnic-on-accent);border-radius:999px;padding:0 5px;
+color:var(--suite-on-accent);border-radius:999px;padding:0 5px;
 font-size:9.5px;font-weight:800;line-height:1.5}
 .concanvas:focus{outline:3px solid var(--accent);outline-offset:2px}
 .concanvas:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
@@ -174,7 +174,7 @@ html[data-theme="daylight"] .tree{background:#f8fafc}
 padding:3px 9px;border:0;background:transparent;color:var(--muted);font-size:10.5px;
 font-weight:700;text-transform:uppercase;letter-spacing:.07em;text-align:left;border-radius:6px}
 .tree button.tree-sec-head:hover{color:var(--accent);background:rgba(20,184,166,.10)}
-.tree button.tree-sec-head:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:2px}
+.tree button.tree-sec-head:focus-visible{outline:3px solid var(--suite-focus);outline-offset:2px}
 .tree-sec-chev{flex:0 0 auto;width:12px;text-align:center;font-size:10px;line-height:1}
 .tree-sec-body[hidden]{display:none}
 /* Icon rail: section headers hidden, bodies always shown so every
@@ -202,7 +202,7 @@ touch-action:none}
 .bottom-resize::before{content:"";width:64px;height:4px;border-radius:99px;
 background:var(--line)}
 .bottom-resize:hover::before,.bottom-resize:focus-visible::before{background:var(--accent)}
-.bottom-resize:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:1px}
+.bottom-resize:focus-visible{outline:3px solid var(--suite-focus);outline-offset:1px}
 #bottom.bottom-collapsed .bottom-resize{display:none}
 html{scroll-padding-top:calc(var(--header-h) + 8px)}
 .insp{border-left:1px solid var(--line);background:var(--card);padding:16px;
@@ -233,7 +233,7 @@ max-height:260px;overflow-y:auto}
 .menu{position:absolute;right:0;top:calc(100% + 4px);z-index:50;width:max-content;
 min-width:0;max-width:min(270px,calc(100vw - 16px));height:auto;
 background:var(--card);border:1px solid var(--line);border-radius:9px;padding:3px;
-box-shadow:0 8px 24px var(--mosnic-shadow)}
+box-shadow:0 8px 24px var(--suite-shadow)}
 .menu button{display:block;width:100%;text-align:left;border:0;background:transparent;
 color:var(--ink);padding:4px 9px;border-radius:6px;font-size:12.5px;font-weight:600;
 line-height:1.35;white-space:nowrap}
@@ -263,13 +263,13 @@ border-radius:16px;padding:22px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
 .browse-list button{display:flex;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);
 background:transparent;color:var(--ink);padding:8px 11px;font-size:13px;align-items:center}
 .browse-list button:hover{background:rgba(20,184,166,.12)}
-.browse-list button:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px}
+.browse-list button:focus-visible{outline:3px solid var(--suite-focus);outline-offset:-3px}
 .browse-list .sz{margin-left:auto;color:var(--muted);font-size:11.5px;white-space:nowrap}
 .modal p{color:var(--muted);line-height:1.6;font-size:13px;margin:0 0 6px}
 #toasts{position:fixed;right:16px;bottom:16px;z-index:90;display:flex;flex-direction:column;gap:8px}
 .toast{background:var(--card);border:1px solid var(--accent);border-left:5px solid var(--accent);
 color:var(--ink);border-radius:11px;padding:11px 14px;font-size:12.5px;max-width:min(400px,90vw);
-box-shadow:0 10px 30px var(--mosnic-shadow);line-height:1.5}
+box-shadow:0 10px 30px var(--suite-shadow);line-height:1.5}
 .toast.err{border-color:var(--bad);border-left-color:var(--bad)}
 .toast.warn{border-color:var(--warn);border-left-color:var(--warn)}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);
@@ -281,9 +281,9 @@ border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinit
 .stat strong{display:block;font-size:23px;margin:3px 0 1px}
 .stat small{color:var(--muted);font-size:11px}
 .seg{display:flex;gap:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;width:fit-content}
-.seg button{border:0;background:var(--mosnic-surface-muted);color:var(--muted);
+.seg button{border:0;background:var(--suite-surface-muted);color:var(--muted);
 padding:8px 16px;font-weight:750;font-size:12.5px}
-.seg button.active{background:var(--accent);color:var(--mosnic-on-accent)}
+.seg button.active{background:var(--accent);color:var(--suite-on-accent)}
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:11px}
 .filters input,.filters select{width:auto;flex:1;min-width:130px}
 .filters input[type="search"]{flex:2;min-width:180px}
@@ -295,18 +295,18 @@ white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
 .wallgrid.size-s{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
 .wallgrid.size-m{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
 .wallgrid.size-l{grid-template-columns:repeat(auto-fill,minmax(420px,1fr))}
-.walltile{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--mosnic-surface-muted);cursor:pointer}
+.walltile{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--suite-surface-muted);cursor:pointer}
 .walltile:hover{border-color:var(--accent)}
 .wallmeta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
 .congrid{display:grid;gap:12px}
 .congrid.layout-1{grid-template-columns:minmax(0,1fr)}
 .congrid.layout-2{grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr))}
 .congrid.layout-4{grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr))}
-.conpane{border:2px solid var(--line);border-radius:12px;padding:10px;background:var(--mosnic-surface-muted)}
+.conpane{border:2px solid var(--line);border-radius:12px;padding:10px;background:var(--suite-surface-muted)}
 .conpane.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .conpane-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .conpane-wrap{background:#000;border-radius:8px;overflow:auto;max-height:70vh}
-.vmtile{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--mosnic-surface-muted);cursor:pointer}
+.vmtile{border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--suite-surface-muted);cursor:pointer}
 .vmtile:hover{border-color:var(--accent)}.vmtile.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .thumbwrap{position:relative;border-radius:8px;overflow:hidden;background:#1e293b;aspect-ratio:16/9}
 .vmthumb{width:100%;height:100%;object-fit:cover;display:block}
@@ -348,6 +348,42 @@ border-right:1px solid var(--line);border-bottom:0}
 #bottom{height:min(var(--bottom-h,220px),32dvh)}
 #bottom.bottom-collapsed{height:auto}
 .topbar input.search{max-width:none;order:5;flex-basis:100%}}
+/* command palette + shortcuts help (1.6.0) */
+.modalback.palette-back{align-items:flex-start;padding-top:7vh;z-index:120}
+.modal.palette{width:min(680px,96vw);padding:0;overflow:hidden}
+.palette-input{display:flex;gap:9px;align-items:center;padding:12px 14px;
+border-bottom:1px solid var(--line)}
+.palette-input .palette-ico{color:var(--accent);font-size:17px;flex:0 0 auto}
+.palette-input input{flex:1;border:0;background:transparent;padding:2px 0;
+font-size:15px}
+.palette-input input:focus{outline:none}
+kbd{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:var(--muted);
+border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;
+padding:1px 5px;background:var(--suite-surface-muted);white-space:nowrap}
+.palette-list{max-height:52vh;overflow-y:auto;padding:6px}
+.palette-group{font-size:10.5px;font-weight:700;text-transform:uppercase;
+letter-spacing:.07em;color:var(--muted);padding:9px 10px 3px}
+.palette-item{display:flex;gap:10px;align-items:center;width:100%;text-align:left;
+border:0;background:transparent;color:var(--ink);padding:8px 10px;
+border-radius:9px;font-size:13px}
+.palette-item .palette-ico{flex:0 0 auto;width:20px;text-align:center;
+color:var(--muted)}
+.palette-item .palette-title{flex:1;min-width:0;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap}
+.palette-item .palette-hint{color:var(--muted);font-size:11.5px;
+white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
+.palette-item.sel{background:rgba(20,184,166,.16)}
+.palette-item.sel .palette-ico{color:var(--accent)}
+.palette-item.danger .palette-title{color:var(--bad)}
+.palette-foot{display:flex;gap:14px;flex-wrap:wrap;padding:9px 14px;
+border-top:1px solid var(--line);color:var(--muted);font-size:11.5px}
+.palette-empty{padding:26px 16px;text-align:center;color:var(--muted)}
+.shortcut-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.shortcut-table td{padding:5px 8px;border-bottom:1px solid var(--line);
+color:var(--muted)}
+.shortcut-table td:first-child{white-space:nowrap;width:170px}
+.shortcut-table tr:last-child td{border-bottom:0}
+tr.vmrow:focus-visible{outline:3px solid var(--suite-focus);outline-offset:-3px}
 /* pop-out console window (1.4.9) */
 .popout{display:flex;flex-direction:column;height:100dvh;background:var(--bg)}
 .popout-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
@@ -359,7 +395,7 @@ border-right:1px solid var(--line);border-bottom:0}
 .popout-head .sub{font-size:11px;color:var(--muted)}
 .popout-head .spacer{margin-left:auto}
 .popout-status{padding:6px 14px;font-size:12px;color:var(--muted);
- border-bottom:1px solid var(--line);background:var(--mosnic-surface-muted)}
+ border-bottom:1px solid var(--line);background:var(--suite-surface-muted)}
 .popout-notice{padding:0 14px}
 .popout-notice .warnbox,.popout-notice .notice,.popout-notice .error{margin:10px 0 0}
 .popout-wrap{flex:1 1 auto;min-height:0;background:#000;display:flex;
@@ -370,7 +406,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -712,7 +748,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -720,7 +756,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -749,7 +785,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.5.0" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.6.0" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -856,11 +892,15 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.5.0" alt="MosVM">
+  <div class="brand"><img src="/icon.png?v=1.6.0" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
-   placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
-   value="${esc(S.filters.q)}" aria-label="Global search">
+   placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
+   value="${esc(S.filters.q)}" aria-label="Filter VMs">
+  <button class="btn sm" data-act="open-palette"
+   title="Command palette — search VMs, hosts, pages and actions (Ctrl+K)">⌕ Commands <kbd>Ctrl+K</kbd></button>
+  <button class="btn sm" data-act="shortcuts-help"
+   title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
   <span id="topBadges" class="row"></span>
   ${can('vms.provision')?'<button class="btn primary" data-act="goto" data-page="provision">+ New VM</button>':''}
   ${themeSwitcher()}
@@ -1170,7 +1210,7 @@ function filteredVms(){const f=S.filters||{},q=String(f.q||'').trim().toLowerCas
 function viewVms(){const h=host(),f=S.filters;
  let html='';
  if(!h.configured){html+=card('host-wizard','Connect your VMware host',
-  'MosVM talks to VMware Workstation on your Linux Workstation host over SSH/vmrun. Nothing is installed on the host.',
+  'MosVM talks to VMware Workstation on your Linux host over SSH/vmrun. Nothing is installed on the host.',
   hostForm('wizard'));}
  else if(/error|fail|unreach|offline/i.test(String(h.state||''))){
   html+=`<div class="error"><b>Host connection problem.</b>
@@ -1262,7 +1302,8 @@ function vmTableHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host
     ${list.length&&list.every(v=>S.checked.has(String(v.id)))?'checked':''}></th>
    ${thSort('vms','name','Name')}${cols.map(([k,l])=>thSort('vms',k,l)).join('')}<th></th></tr></thead>
   <tbody>${list.map(v=>`<tr class="vmrow ${String(v.id)===String(S.selectedId)?'sel':''}"
-    data-act="select-vm" data-id="${esc(v.id)}">
+    data-act="select-vm" data-id="${esc(v.id)}" tabindex="0"
+    aria-label="${esc(v.name)} — ${esc(v.state)}">
    <td><input type="checkbox" class="vmcheck" data-id="${esc(v.id)}"
      ${S.checked.has(String(v.id))?'checked':''} aria-label="Select ${esc(v.name)}"></td>
    <td><b>${esc(v.name)}</b>${v.autostart?' <span class="tag lab" title="Autostart">AUTO</span>':''}
@@ -1443,7 +1484,7 @@ function makeRfbSession(key,vmId,canvasId,statusId){
   mode:key==='popout'?'popout':(key==='single'?'single':'pane'),
   ws:null,buf:new Uint8Array(0),
   stage:'init',w:0,h:0,buttons:0,gotReady:false,gotInit:false,bytes:0,
-  startedAt:0,
+  startedAt:0,guestClipboard:'',typeTimer:null,
   status(msg){const el=document.getElementById(this.statusId);
    if(el)el.textContent=msg;},
   canvas(){return document.getElementById(this.canvasId);},
@@ -1455,7 +1496,95 @@ function makeRfbSession(key,vmId,canvasId,statusId){
   pointer(x,y,buttons){this.send([5,buttons,...rfbU16(x),...rfbU16(y)]);},
   cad(){[0xffe3,0xffe9,0xffff].forEach(k=>this.keySend(k,true));
    [0xffff,0xffe9,0xffe3].forEach(k=>this.keySend(k,false));},
-  disconnect(silent){if(this.ws){try{this.ws.close();}catch(e){}
+  /* Console clipboard (1.6.0): RFB ClientCutText (type 6) sets the
+     guest clipboard; ServerCutText (type 3) is captured in process().
+     RFB clipboard text is Latin-1 only — anything outside it becomes
+     '?' — and the guest needs VMware Tools / a VNC clipboard agent
+     for it to land. typeText() is the fallback that works anywhere:
+     it types the text key by key (slower, guest keyboard layout
+     applies). */
+  connected(){return !!(this.ws&&this.ws.readyState===1&&this.gotInit);},
+  sendCutText(text){
+   if(!this.connected()){toast('Console is not connected yet — '+
+     'connect first, then paste.','warn');return false;}
+   let t=String(text??'').replace(/\r\n?/g,'\n');
+   if(!t){toast('Nothing to paste — clipboard is empty.','warn');
+    return false;}
+   const MAX=65536;
+   if(t.length>MAX){t=t.slice(0,MAX);
+    toast('Text truncated to '+MAX.toLocaleString()+
+     ' characters for the guest clipboard.','warn');}
+   const bytes=[6,0,0,0,...rfbU32(t.length)];
+   let replaced=0;
+   for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);
+    if(c>255)replaced++;bytes.push(c>255?63:c);}
+   this.send(bytes);
+   toast('Sent '+t.length.toLocaleString()+' character(s) to the '+
+    'guest clipboard — press Ctrl+V inside the guest to paste.'+
+    (replaced?' '+replaced+' character(s) outside Latin-1 became "?".':''));
+   return true;},
+  typeText(text){
+   if(!this.connected()){toast('Console is not connected yet — '+
+     'connect first, then type.','warn');return false;}
+   let t=String(text??'').replace(/\r\n?/g,'\n');
+   if(!t){toast('Nothing to type.','warn');return false;}
+   const MAX=10000;
+   if(t.length>MAX){t=t.slice(0,MAX);
+    toast('Text truncated to '+MAX.toLocaleString()+
+     ' characters for typing.','warn');}
+   clearInterval(this.typeTimer);
+   let i=0;const sess=this;
+   const keysymFor=ch=>ch==='\n'?0xff0d:ch==='\t'?0xff09:
+    ch.codePointAt(0);
+   sess.typeTimer=setInterval(()=>{
+    if(!sess.connected()){clearInterval(sess.typeTimer);return;}
+    const end=Math.min(t.length,i+40);
+    for(;i<end;i++){const k=keysymFor(t[i]);
+     sess.keySend(k,true);sess.keySend(k,false);}
+    if(i>=t.length){clearInterval(sess.typeTimer);
+     toast('Typed '+t.length.toLocaleString()+' character(s) into '+
+      'the guest.');}
+   },30);
+   toast('Typing '+t.length.toLocaleString()+
+    ' character(s) into the guest…');
+   return true;},
+  async pasteFromBrowser(){
+   let text='';
+   try{text=await navigator.clipboard.readText();}
+   catch(e){/* permission/focus: fall back to a paste box below */}
+   if(text)return this.sendCutText(text);
+   const entered=await confirmModal({title:'Paste text into the guest',
+    body:'Your browser would not share its clipboard directly '+
+     '(permission or focus). Paste the text here instead — it is '+
+     'sent to the guest clipboard over the console connection '+
+     '(Latin-1 text only), then press Ctrl+V inside the guest.',
+    confirmLabel:'Send to guest clipboard',inputLabel:'Text to paste',
+    inputPlaceholder:'Paste text here…',inputRequired:true});
+   if(entered===null)return false;
+   return this.sendCutText(entered);},
+  async typeFromPrompt(){
+   const entered=await confirmModal({title:'Type text into the guest',
+    body:'Types the text key by key, as if on the guest keyboard. '+
+     'Works even where the guest clipboard does not, but it is '+
+     'slower and the guest keyboard layout applies — check symbols '+
+     'landed correctly, especially in passwords.',
+    confirmLabel:'Type it',inputLabel:'Text to type',
+    inputPlaceholder:'Text to type into the guest…',inputRequired:true});
+   if(entered===null)return false;
+   return this.typeText(entered);},
+  async copyGuestClipboard(){
+   if(!this.guestClipboard){toast('No guest clipboard text received '+
+     'yet — copy something inside the guest first (the guest needs '+
+     'VMware Tools / a VNC clipboard agent for this).','warn');
+    return false;}
+   try{await navigator.clipboard.writeText(this.guestClipboard);
+    toast('Guest clipboard ('+
+     this.guestClipboard.length.toLocaleString()+
+     ' character(s)) copied to your browser clipboard.');return true;}
+   catch(e){toast('Browser blocked clipboard write — guest text: '+
+     this.guestClipboard.slice(0,200),'warn');return false;}},
+  disconnect(silent){clearInterval(this.typeTimer);
+   if(this.ws){try{this.ws.close();}catch(e){}
     this.ws=null;}
    if(!silent)this.status('Disconnected.');},
   process(){
@@ -1518,9 +1647,21 @@ function makeRfbSession(key,vmId,canvasId,statusId){
      if(type===1){if(!need(6))break;const n=(buf[off+4]<<8)|buf[off+5];
       if(!need(6+n*6))break;off+=6+n*6;continue;}
      if(type===2){off+=1;continue;}
-     if(type===3){if(!need(8))break;
+     if(type===3){/* ServerCutText: guest clipboard -> browser */
+      if(!need(8))break;
       const n=((buf[off+4]<<24)|(buf[off+5]<<16)|(buf[off+6]<<8)|buf[off+7])>>>0;
-      if(!need(8+n))break;off+=8+n;continue;}
+      if(!need(8+n))break;
+      if(n<=1048576){let text='';
+       for(let i=0;i<n;i+=8192)
+        text+=String.fromCharCode(...buf.subarray(
+         off+8+i,off+8+Math.min(n,i+8192)));
+       this.guestClipboard=text;
+       if(text&&navigator.clipboard?.writeText)
+        navigator.clipboard.writeText(text).then(()=>
+         toast('Guest clipboard copied to your browser clipboard ('+
+          text.length.toLocaleString()+' character(s)).'))
+         .catch(()=>{/* focus/permission: Copy button still works */});}
+      off+=8+n;continue;}
      throw new Error('Unknown RFB message type '+type);
     }
    }catch(err){this.status('Console error: '+err.message);}
@@ -1562,9 +1703,19 @@ function makeRfbSession(key,vmId,canvasId,statusId){
    const keysym=e=>{if(keys[e.key])return keys[e.key];
     if(/^F\d+$/.test(e.key))return 0xffbd+parseInt(e.key.slice(1),10);
     if(e.key.length===1)return e.key.charCodeAt(0);return 0;};
-   canvas.addEventListener('keydown',e=>{const k=keysym(e);
+   canvas.addEventListener('keydown',e=>{
+    /* Ctrl+Shift+V/C are MosVM clipboard shortcuts, never sent to
+       the guest; plain Ctrl+V still goes to the guest as usual. */
+    if(e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey){
+     const lk=e.key.toLowerCase();
+     if(lk==='v'){e.preventDefault();cur().pasteFromBrowser();return;}
+     if(lk==='c'){e.preventDefault();cur().copyGuestClipboard();return;}}
+    const k=keysym(e);
     if(k){cur().keySend(k,true);e.preventDefault();}});
-   canvas.addEventListener('keyup',e=>{const k=keysym(e);
+   canvas.addEventListener('keyup',e=>{
+    if(e.ctrlKey&&e.shiftKey&&['v','c'].includes(e.key.toLowerCase())){
+     e.preventDefault();return;}
+    const k=keysym(e);
     if(k){cur().keySend(k,false);e.preventDefault();}});
    canvas.addEventListener('focus',()=>{
     if(key!=='single')setActivePane(key);});
@@ -1671,7 +1822,19 @@ function consoleTab(v){const info=S.consoleInfo;
    <button class="btn sm" data-act="console-disconnect">Disconnect</button>
    <button class="btn sm" data-act="console-cad">Ctrl+Alt+Del</button>
    <button class="btn sm" data-act="console-fullscreen">Fullscreen</button>
+   <button class="btn sm" data-act="console-paste"
+    title="Send your browser clipboard to the guest clipboard (Ctrl+Shift+V in the console), then Ctrl+V inside the guest">Paste to guest</button>
+   <button class="btn sm" data-act="console-type"
+    title="Type text into the guest key by key — fallback where the guest clipboard does not work">Type text…</button>
+   <button class="btn sm" data-act="console-copyclip"
+    title="Copy the last guest clipboard text received (Ctrl+Shift+C in the console) to your browser clipboard">Copy guest clipboard</button>
   </div>
+  <p class="small muted" style="line-height:1.6">Clipboard is text-only
+   (Latin-1) and needs VMware Tools / a VNC clipboard agent in the guest:
+   <b>Paste to guest</b> sets the guest clipboard, then press Ctrl+V inside
+   the guest. <b>Type text…</b> types key by key and works anywhere, but
+   the guest keyboard layout applies. Copying inside the guest sends its
+   clipboard back here automatically.</p>
   <p class="small muted" id="consoleStatus">${CONSOLE.ws&&String(CONSOLE.vmId)===String(v.id)?'Connected — click the screen for keyboard/mouse.':'Not connected.'}</p>
   <div id="consoleWrap" style="background:#000;border-radius:8px;overflow:auto;max-height:70vh">
    <canvas id="consoleCanvas" class="concanvas" tabindex="0" width="640" height="400"
@@ -1798,6 +1961,12 @@ function viewConsoles(){
      <button class="btn sm" data-act="pane-connect" data-key="${esc(p.key)}">Connect</button>
      <button class="btn sm" data-act="pane-disconnect" data-key="${esc(p.key)}">Disconnect</button>
      <button class="btn sm" data-act="pane-cad" data-key="${esc(p.key)}">Ctrl+Alt+Del</button>
+     <button class="btn sm" data-act="pane-paste" data-key="${esc(p.key)}"
+      title="Send your browser clipboard to this guest (Ctrl+Shift+V in the console)">Paste</button>
+     <button class="btn sm" data-act="pane-type" data-key="${esc(p.key)}"
+      title="Type text into this guest key by key">Type…</button>
+     <button class="btn sm" data-act="pane-copyclip" data-key="${esc(p.key)}"
+      title="Copy this guest's clipboard text to your browser (Ctrl+Shift+C in the console)">Copy clip</button>
      <button class="btn sm" data-act="pane-fullscreen" data-key="${esc(p.key)}">Fullscreen</button>
      <button class="btn sm" data-act="pane-popout" data-key="${esc(p.key)}"
       title="Open this console in a new window">Pop out</button>
@@ -1870,13 +2039,19 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.5.0" alt="MosVM">
+   <img src="/icon.png?v=1.6.0" alt="MosVM">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
     <button class="btn sm primary" data-act="popout-connect">Connect / reconnect</button>
     <button class="btn sm" data-act="popout-disconnect">Disconnect</button>
     <button class="btn sm" data-act="popout-cad">Ctrl+Alt+Del</button>
+    <button class="btn sm" data-act="popout-paste"
+     title="Send your browser clipboard to the guest clipboard (Ctrl+Shift+V in the console), then Ctrl+V inside the guest">Paste to guest</button>
+    <button class="btn sm" data-act="popout-type"
+     title="Type text into the guest key by key — fallback where the guest clipboard does not work">Type text…</button>
+    <button class="btn sm" data-act="popout-copyclip"
+     title="Copy the last guest clipboard text received (Ctrl+Shift+C in the console)">Copy guest clipboard</button>
     <button class="btn sm" data-act="popout-fullscreen">Fullscreen</button>
     ${themeSwitcher()}
     <button class="btn sm" data-act="popout-close">Close window</button>
@@ -2240,7 +2415,7 @@ async function loadDefinitions(){try{S.definitions=asList(
  if(S.page==='reports')renderCentre();}
 
 
-/* ---------- MosNIC-style filters (1.4.7) ---------- */
+/* ---------- suite-style filters (1.4.7) ---------- */
 const FILTER_FIELDS={
  audit:['q','from','to','vm','owner','user','action','host_id','folder','tag'],
  tasks:['q','from','to','vm','owner','user','action','status','host_id','folder','tag'],
@@ -2476,7 +2651,7 @@ async function loadTasks(){loadFilterViews('tasks');
 function viewHost(){const st=S.settings;
  const twoPerson=st?.two_person??st?.two_person_approval;
  return card('host-settings','Host & SSH settings',
-   'The Linux Workstation host running VMware Workstation. Agentless over SSH/vmrun.',
+   'The Linux host running VMware Workstation. Agentless over SSH/vmrun.',
    hostForm('hostpage'))
   +card('host-state','Connection state','Last known state from the host.',
    `<dl class="kv">
@@ -2541,7 +2716,15 @@ function viewHelp(){const topics=S.helpTopics;
      MosVM can only report that — it cannot fix the host for you.</li>
     <li>Hard power-off and delete may need <b>approval</b> from a second person,
      depending on the change-control setting and whether the VM is critical.</li>
-   </ul>`);}
+    <li><b>Console clipboard</b> is text-only (Latin-1) and needs VMware
+     Tools / a VNC clipboard agent in the guest. Paste to guest sets the
+     guest clipboard (then Ctrl+V inside the guest); Type text… types key
+     by key as a fallback, with the guest keyboard layout applying.</li>
+   </ul>
+   <div class="actions"><button class="btn sm" data-act="open-palette">
+    ⌕ Command palette (Ctrl+K)</button>
+   <button class="btn sm" data-act="shortcuts-help">
+    Keyboard shortcuts (?)</button></div>`);}
 async function loadHelp(){try{const d=await api('/api/help');
   S.helpTopics=asList(d,'topics');}
  catch(e){S.helpTopics=[];}
@@ -2554,7 +2737,7 @@ function hostAdminForm(h){
  return `<form id="hostAdminForm" data-id="${h?esc(h.id):''}">
   <div class="formgrid">
    <div><label>Display name</label><input name="name" value="${esc(h?.name||'')}"
-     placeholder="e.g. Lab workstation" ${ro?'disabled':''}></div>
+     placeholder="e.g. Workstation host workstation" ${ro?'disabled':''}></div>
    <div><label>Host address</label><input name="address" required
      value="${esc(h?.address||'')}" placeholder="192.168.1.10" ${ro?'disabled':''}></div>
    <div><label>SSH port</label><input name="port" type="number" min="1" max="65535"
@@ -3013,7 +3196,7 @@ function syslogForm(d){
  const srcs=new Set(d?.sources||['audit','task','alert','host_vm']);
  return `<form id="syslogForm" ${d?`data-id="${esc(d.id)}"`:''}><div class="formgrid">
   <div><label>Destination name</label><input name="name" required
-   value="${esc(d?.name||'')}" placeholder="e.g. MosLog / rsyslog"></div>
+   value="${esc(d?.name||'')}" placeholder="e.g. rsyslog / rsyslog"></div>
   <div><label>Collector host</label><input name="host" required
    value="${esc(d?.host||'')}" placeholder="e.g. 192.168.1.50 or syslog.example.com"></div>
   <div><label>Port</label><input name="port" type="number" min="1" max="65535"
@@ -3058,7 +3241,7 @@ function viewSyslog(){const d=S.syslog;
   `<div class="error">${esc(d.error)}</div>`);
  const dests=d.destinations||[];
  const list=card('syslog-dests','Syslog destinations',
-  'Stream MosVM audit, task, alert and host/VM events out to a syslog collector — MosLog, rsyslog, syslog-ng, Splunk, Wazuh. Admin only (settings.manage). Nothing is streamed until you add and enable a destination. Events queue persistently with retry/backoff; when a queue fills, the oldest events are dropped and counted, so a dead collector never blocks MosVM. TCP/TLS use newline framing; secrets are redacted before formatting.',
+  'Stream MosVM audit, task, alert and host/VM events out to a syslog collector — rsyslog, rsyslog, syslog-ng, Splunk, Wazuh. Admin only (settings.manage). Nothing is streamed until you add and enable a destination. Events queue persistently with retry/backoff; when a queue fills, the oldest events are dropped and counted, so a dead collector never blocks MosVM. TCP/TLS use newline framing; secrets are redacted before formatting.',
   (dests.length?`<div style="overflow-x:auto"><table><thead><tr>
     <th>Name</th><th>Destination</th><th>Format</th><th>Sources</th>
     <th>Queue</th><th>Sent / failed / dropped</th><th>Last sent / error</th>
@@ -3078,7 +3261,7 @@ function viewSyslog(){const d=S.syslog;
        data-enabled="${x.enabled?'0':'1'}">${x.enabled?'Disable':'Enable'}</button>
       <button class="btn sm danger" data-act="syslog-del" data-id="${esc(x.id)}">Delete</button>
      </span></td></tr>`).join('')}</tbody></table></div>`
-   :'<p class="small muted">No destinations yet — syslog streaming is off. Add your collector below (for MosLog/rsyslog that is usually its IP, port 514, UDP or TCP).</p>'));
+   :'<p class="small muted">No destinations yet — syslog streaming is off. Add your collector below (for rsyslog that is usually its IP, port 514, UDP or TCP).</p>'));
  const editing=dests.find(x=>String(x.id)===String(S.editingSyslog));
  const form=card('syslog-form',editing?'Edit destination':'Add destination',
   'RFC 5424 carries structured data (source, action, user, VM, host, owner, severity); CEF suits SIEMs. Severity maps info→6, warning→4, critical→2.',
@@ -3189,6 +3372,372 @@ async function snapshotAction(kind,id,name,btn){const v=vmById(id);
   if(newName===null)return;
   return runAction(btn,()=>post(base+'/clone',{name:newName}),'Clone started.');}}
 
+async function refreshHost(btn){
+ if(!(can('host.manage')||can('vms.operate'))||!host().configured){
+  toast('Refresh needs a configured host and operate permission.','warn');
+  return;}
+ await busy(btn,async()=>{try{
+  if(S.hostFilter==='all'&&hosts().length>1){
+   for(const h of hosts()){if(!h.configured)continue;
+    const r=await post('/api/hosts/'+encodeURIComponent(h.id)+'/refresh',{});
+    actionToast(r,'Refreshed '+(h.name||h.address)+'.');}
+  }else{
+   const r=await post('/api/host/refresh',
+    S.hostFilter==='all'?{}:{host_id:+S.hostFilter});
+   actionToast(r,'Inventory refreshed.');}
+  await refreshOverview(true);}catch(err){toast(err.message,'err');}});}
+function toggleBottom(){S.bottomCollapsed=!S.bottomCollapsed;
+ try{localStorage.setItem('mosvm-bottom-collapsed',
+  S.bottomCollapsed?'1':'0');}catch(e){}
+ renderBottom();}
+async function takeSnapshot(id){
+ const v=allVms().find(x=>String(x.id)===String(id));
+ const name=await confirmModal({title:'Take snapshot of '+(v?.name||'VM'),
+  body:'Creates a snapshot of the current state. The VM keeps running; '+
+   'snapshot creation is recorded as a task and in audit.',
+  confirmLabel:'Take snapshot',inputLabel:'Snapshot name',
+  inputPlaceholder:'e.g. pre-patch',inputRequired:true});
+ if(name===null)return;
+ await runAction(null,()=>post('/api/vms/'+encodeURIComponent(id)+
+  '/snapshots',{name,description:''}),'Snapshot started.');}
+function selectVmById(id,tab=null){
+ const v=allVms().find(x=>String(x.id)===String(id));
+ if(!v)return null;
+ if(S.hostFilter!=='all'&&String(v.host_id||1)!==String(S.hostFilter))
+  S.hostFilter='all';
+ S.selectedId=v.id;S.detailFor=null;S.detail=null;S.consoleInfo=null;
+ S.permsFor=null;
+ if(tab)S.tab=tab;
+ gotoPage('vms');
+ return v;}
+function focusVmRow(id){
+ const row=document.querySelector(
+  'tr.vmrow[data-id="'+CSS.escape(String(id))+'"]');
+ if(row){row.focus();row.scrollIntoView({block:'nearest'});}}
+async function openVmConsole(id){
+ const v=selectVmById(id,'console');
+ if(!v)return;
+ const running=['running','paused'].includes(
+  String(v.state).toLowerCase());
+ if(vmCan(v,'operate')&&running&&v.vnc_enabled)
+  setTimeout(()=>consoleConnect(v.id),60);
+ else if(!v.vnc_enabled)
+  toast('VNC is disabled for '+v.name+' — enable it in the Console '+
+   'tab, then power cycle the VM.','warn');
+ else if(!running)
+  toast(v.name+' is '+v.state+' — start it, then connect.','warn');}
+
+/* ---------- command palette + keyboard shortcuts (1.6.0) ----------
+   Ctrl+K fuzzy-searches VMs, hosts, folders, pages and actions.
+   Commands are RBAC-filtered at build time (same checks as the
+   menus/buttons they mirror), and destructive ones still go through
+   vmAction()/confirmModal and the server approval flow — the
+   palette never bypasses a confirmation. */
+let PALETTE={open:false,items:[],index:0,returnFocus:null};
+function paletteRecent(){
+ try{const r=JSON.parse(localStorage.getItem(
+  'mosvm-palette-recent')||'[]');return Array.isArray(r)?r:[];}
+ catch(e){return[];}}
+function paletteRecord(id){
+ const recent=[id,...paletteRecent().filter(x=>x!==id)].slice(0,8);
+ try{localStorage.setItem('mosvm-palette-recent',
+  JSON.stringify(recent));}catch(e){}}
+function fuzzyScore(query,text){
+ /* Subsequence match with bonuses for substring, word starts and
+    consecutive characters. -1 = no match. */
+ const q=query.toLowerCase(),t=String(text||'').toLowerCase();
+ if(!q)return 0;
+ let score=0,ti=0,prev=-2;
+ for(let qi=0;qi<q.length;qi++){
+  const found=t.indexOf(q[qi],ti);
+  if(found<0)return -1;
+  score+=1;
+  if(found===prev+1)score+=3;
+  if(found===0||/[\s\-_/.:]/.test(t[found-1]))score+=4;
+  prev=found;ti=found+1;}
+ if(t.includes(q))score+=25;
+ if(t.startsWith(q))score+=15;
+ return score-Math.min(10,t.length/20);}
+function paletteCommands(){
+ const cmds=[];
+ const add=(id,group,icon,title,hint,keywords,run,cls='')=>
+  cmds.push({id,group,icon,title,hint,keywords,run,cls});
+ /* VMs + per-VM actions */
+ allVms().forEach(v=>{
+  const meta=[v.folder||'Unfiled',v.state,hostName(v.host_id||1),
+   v.owner,v.ip,v.guest_os,(v.tags||[]).join(' ')].filter(Boolean)
+   .join(' · ');
+  const kw=v.name+' '+meta;
+  add('vm:'+v.id,'Virtual machines','▦',v.name,meta,kw,()=>{
+   selectVmById(v.id,'summary');focusVmRow(v.id);});
+  if(vmCan(v,'operate')){
+   const running=String(v.state).toLowerCase()==='running';
+   add('vm:'+v.id+':console','VM actions','▣',
+    'Open console — '+v.name,meta,kw+' console screen vnc',
+    ()=>openVmConsole(v.id));
+   add('vm:'+v.id+':popout','VM actions','⧉',
+    'Console in new window — '+v.name,meta,kw+' console popout window',
+    ()=>openConsolePopout(v.id));
+   add('vm:'+v.id+':multi','VM actions','⊞',
+    'Open in multi-console — '+v.name,meta,kw+' console multi pane',
+    ()=>openConsolePane(v.id));
+   const power=running
+    ?[['shutdown','Shut down'],['restart','Restart'],
+      ['suspend','Suspend'],['pause','Pause'],
+      ['power_cycle','Power cycle'],['hard_off','Hard power-off']]
+    :[['start','Start'],['unpause','Unpause']];
+   power.forEach(([action,label])=>
+    add('vm:'+v.id+':'+action,'VM actions','⏻',
+     label+' — '+v.name,meta,kw+' power '+action,
+     ()=>vmAction(v.id,action,null),
+     action==='hard_off'?'danger':''));
+   add('vm:'+v.id+':snapshot','VM actions','↺',
+    'Take snapshot — '+v.name,meta,kw+' snapshot create',
+    ()=>takeSnapshot(v.id));
+   add('vm:'+v.id+':snapshots','VM actions','↺',
+    'Snapshots — '+v.name,meta,kw+' snapshot list revert',
+    ()=>selectVmById(v.id,'snapshots'));
+   if(!v.inventory_registered)
+    add('vm:'+v.id+':register','VM actions','▤',
+     'Register in Workstation — '+v.name,meta,kw+' inventory library',
+     async()=>{try{const r=await post('/api/vms/'+
+       encodeURIComponent(v.id)+'/register-inventory',{});
+      toast(r.message||'Registration updated.');
+      await refreshOverview(false).catch(()=>{});
+     }catch(e){toast(e.message,'err');}});}
+  if(can('vms.provision'))
+   add('vm:'+v.id+':clone','VM actions','⧉','Clone — '+v.name,meta,
+    kw+' clone copy duplicate',()=>vmAction(v.id,'clone',null));
+  if(vmCan(v,'delete'))
+   add('vm:'+v.id+':delete','VM actions','✕','Delete — '+v.name,meta,
+    kw+' delete remove destroy',()=>vmAction(v.id,'delete',null),
+    'danger');});
+ /* Pages (RBAC-filtered like the sidebar) */
+ PAGES.filter(([p])=>pageVisible(p)).forEach(([p,label])=>
+  add('page:'+p,'Pages',PAGE_ICONS[p]||'•','Go to '+label,'Page',
+   label+' page navigate',()=>gotoPage(p)));
+ /* Hosts + folders */
+ hosts().forEach(h=>
+  add('host:'+h.id,'Hosts','▥',
+   'Host: '+(h.name||h.address||'Not configured'),
+   (h.address||'')+' · '+(h.state||''),'host '+(h.name||'')+' '+
+   (h.address||''),()=>{S.hostFilter=String(h.id);
+    S.checked.clear();gotoPage('vms');}));
+ if(hosts().length>1)
+  add('host:all','Hosts','▥','Host: All hosts (fleet)','Fleet view',
+   'host all fleet',()=>{S.hostFilter='all';S.checked.clear();
+    gotoPage('vms');});
+ folders().forEach(([f,n])=>
+  add('folder:'+f,'Folders','▸','Folder: '+f,n+' VM(s)',
+   'folder '+f,()=>{S.filters.folder=f;S.filters.tag='';
+    gotoPage('vms');}));
+ /* Global actions */
+ if((can('host.manage')||can('vms.operate'))&&host().configured)
+  add('action:refresh','Actions','⟳','Refresh inventory',
+   'Re-scan host(s)','refresh inventory rescan reload',
+   ()=>refreshHost(null));
+ if(can('vms.provision'))
+  add('action:new-vm','Actions','+','New VM…','Provision wizard',
+   'new vm provision create clone blank',()=>gotoPage('provision'));
+ add('action:toggle-sidebar','Actions','«','Toggle sidebar',
+  'Shortcut: [','sidebar collapse expand menu',toggleSidebar);
+ add('action:toggle-inspector','Actions','»','Toggle inspector',
+  'Shortcut: ]','inspector collapse expand right panel',
+  toggleInspector);
+ add('action:toggle-bottom','Actions','▾','Toggle logs panel',
+  'Shortcut: b','logs bottom panel collapse expand tasks',
+  toggleBottom);
+ THEMES.forEach(([value,label])=>
+  add('theme:'+value,'Actions','◐','Theme: '+label,'Appearance',
+   'theme appearance '+label,()=>applyTheme(value)));
+ add('action:shortcuts','Actions','?','Keyboard shortcuts',
+  'Shortcut: ?','keyboard shortcuts help keys',
+  openShortcutsHelp);
+ return cmds;}
+function paletteSearch(query){
+ const all=paletteCommands();
+ const q=String(query||'').trim().toLowerCase();
+ if(!q){
+  const byId=new Map(all.map(c=>[c.id,c]));
+  const recent=paletteRecent().map(id=>byId.get(id)).filter(Boolean)
+   .map(c=>({...c,group:'Recent'}));
+  const seen=new Set(recent.map(c=>c.id));
+  const order=['Virtual machines','VM actions','Pages','Hosts',
+   'Folders','Actions'];
+  const rest=all.filter(c=>!seen.has(c.id)).sort((a,b)=>
+   order.indexOf(a.group)-order.indexOf(b.group));
+  return [...recent,...rest];}
+ const tokens=q.split(/\s+/);
+ return all.map(c=>{
+   const hay=c.title+' '+c.group+' '+(c.keywords||'');
+   let score=0;
+   for(const tok of tokens){
+    const s=fuzzyScore(tok,hay);
+    if(s<0)return null;
+    score+=s;}
+   if(c.title.toLowerCase().includes(q))score+=40;
+   return {c,score};}
+  ).filter(Boolean)
+  .sort((a,b)=>b.score-a.score||a.c.title.localeCompare(b.c.title))
+  .map(x=>x.c);}
+function renderPaletteList(){
+ const list=document.getElementById('paletteList');
+ if(!list)return;
+ const items=PALETTE.items.slice(0,60);
+ if(!items.length){
+  list.innerHTML='<div class="palette-empty"><b>No commands match</b>'+
+   '<br>Try a VM name, a page, or an action like “start”.</div>';
+  return;}
+ let html='',lastGroup=null;
+ items.forEach((c,i)=>{
+  if(c.group!==lastGroup){html+='<div class="palette-group">'+
+   esc(c.group)+'</div>';lastGroup=c.group;}
+  html+='<button type="button" class="palette-item '+
+   (i===PALETTE.index?'sel ':'')+esc(c.cls||'')+
+   '" id="palette-item-'+i+'" data-palette-index="'+i+'" role="option" '+
+   'aria-selected="'+(i===PALETTE.index)+'">'+
+   '<span class="palette-ico" aria-hidden="true">'+esc(c.icon)+'</span>'+
+   '<span class="palette-title">'+esc(c.title)+'</span>'+
+   '<span class="palette-hint">'+esc(c.hint||'')+'</span></button>';});
+ if(PALETTE.items.length>items.length)
+  html+='<div class="palette-group">Showing first '+items.length+
+   ' of '+PALETTE.items.length+' — keep typing to narrow down</div>';
+ list.innerHTML=html;
+ const input=document.getElementById('paletteInput');
+ if(input)input.setAttribute('aria-activedescendant',
+  'palette-item-'+PALETTE.index);
+ list.querySelectorAll('[data-palette-index]').forEach(el=>{
+  el.addEventListener('mouseenter',()=>{
+   PALETTE.index=+el.dataset.paletteIndex;
+   list.querySelectorAll('.palette-item').forEach((x,j)=>
+    x.classList.toggle('sel',j===PALETTE.index));});
+  el.addEventListener('click',()=>{
+   PALETTE.index=+el.dataset.paletteIndex;runPaletteItem();});});
+ const sel=document.getElementById('palette-item-'+PALETTE.index);
+ if(sel)sel.scrollIntoView({block:'nearest'});}
+function openPalette(){
+ if(PALETTE.open||POPOUT_VM_ID||!S.user)return;
+ PALETTE.open=true;PALETTE.index=0;
+ PALETTE.returnFocus=document.activeElement;
+ PALETTE.items=paletteSearch('');
+ S.modalOpen=true;
+ $('#modalRoot').innerHTML=`<div class="modalback palette-back">
+  <div class="modal palette" role="dialog" aria-modal="true"
+   aria-label="Command palette">
+   <div class="palette-input"><span class="palette-ico" aria-hidden="true">⌕</span>
+    <input id="paletteInput" type="text" autocomplete="off"
+     spellcheck="false" role="combobox" aria-expanded="true"
+     aria-controls="paletteList" aria-activedescendant="palette-item-0"
+     placeholder="Search VMs, hosts, pages and actions…"
+     aria-label="Command palette search">
+    <kbd>esc</kbd></div>
+   <div class="palette-list" id="paletteList" role="listbox"
+    aria-label="Commands"></div>
+   <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+    <span><kbd>↵</kbd> run</span><span><kbd>esc</kbd> close</span>
+    <span>Destructive actions still ask first</span></div>
+  </div></div>`;
+ const input=document.getElementById('paletteInput');
+ input.addEventListener('input',()=>{
+  PALETTE.items=paletteSearch(input.value);PALETTE.index=0;
+  renderPaletteList();});
+ input.addEventListener('keydown',e=>{
+  const max=Math.min(PALETTE.items.length,60)-1;
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+   e.preventDefault();
+   PALETTE.index=max<0?0:(PALETTE.index+
+    (e.key==='ArrowDown'?1:-1)+max+1)%(max+1);
+   renderPaletteList();}
+  else if(e.key==='Home'){e.preventDefault();PALETTE.index=0;
+   renderPaletteList();}
+  else if(e.key==='End'){e.preventDefault();
+   PALETTE.index=Math.max(0,max);renderPaletteList();}
+  else if(e.key==='PageDown'||e.key==='PageUp'){
+   e.preventDefault();
+   PALETTE.index=Math.max(0,Math.min(Math.max(0,max),
+    PALETTE.index+(e.key==='PageDown'?10:-10)));
+   renderPaletteList();}
+  else if(e.key==='Enter'){e.preventDefault();runPaletteItem();}
+  else if(e.key==='Escape'){e.preventDefault();closePalette();}
+  else if(e.key==='Tab'){e.preventDefault();}
+  else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
+   e.preventDefault();closePalette();}});
+ $('.modalback').addEventListener('click',e=>{
+  if(e.target.classList.contains('modalback'))closePalette();});
+ renderPaletteList();
+ input.focus();}
+function closePalette(){
+ if(!PALETTE.open)return;
+ PALETTE.open=false;S.modalOpen=false;
+ $('#modalRoot').innerHTML='';
+ const back=PALETTE.returnFocus;PALETTE.returnFocus=null;
+ if(back&&back.isConnected&&back.focus)back.focus();}
+async function runPaletteItem(){
+ const cmd=PALETTE.items[PALETTE.index];
+ if(!cmd)return;
+ paletteRecord(cmd.id);
+ closePalette();
+ try{await cmd.run();}
+ catch(e){toast(e.message,'err');}}
+const SHORTCUTS=[
+ ['Everywhere',[
+  ['Ctrl+K','Command palette — search VMs, hosts, pages, actions'],
+  ['/','Focus the VM filter search'],
+  ['?','This shortcuts help'],
+  ['Esc','Close menu / dialog / palette']]],
+ ['Layout & navigation',[
+  ['[','Collapse / expand the left sidebar'],
+  [']','Collapse / expand the right inspector'],
+  ['b','Collapse / expand the bottom logs panel'],
+  ['v','Virtual Machines page'],
+  ['w','Screen wall'],
+  ['m','Multi-console'],
+  ['r','Refresh inventory from the host']]],
+ ['VM list (Virtual Machines page)',[
+  ['j / k or ↓ / ↑','Move selection down / up (when not typing)'],
+  ['Enter','Inspect the selected VM'],
+  ['o','Open the selected VM console tab'],
+  ['x or Space','Tick / untick the selected VM for bulk actions']]],
+ ['Console (single, multi and pop-out)',[
+  ['Ctrl+Shift+V','Paste your clipboard into the guest clipboard'],
+  ['Ctrl+Shift+C','Copy guest clipboard text to your browser'],
+  ['Ctrl+V','Paste inside the guest (sent to the guest as usual)']]]];
+function openShortcutsHelp(){
+ S.modalOpen=true;
+ $('#modalRoot').innerHTML=`<div class="modalback">
+  <div class="modal wide" role="dialog" aria-modal="true"
+   aria-label="Keyboard shortcuts">
+   <h3>Keyboard shortcuts</h3>
+   <p>Single-key shortcuts never fire while you are typing in a
+    field or a VM console — the guest keeps its keys.</p>
+   ${SHORTCUTS.map(([group,rows])=>`<h4 style="margin:14px 0 4px;
+     font-size:12px;text-transform:uppercase;letter-spacing:.06em;
+     color:var(--muted)">${esc(group)}</h4>
+    <table class="shortcut-table"><tbody>
+    ${rows.map(([keys,what])=>`<tr><td>${keys.split(' / ')
+      .map(k=>'<kbd>'+esc(k)+'</kbd>').join(' / ')}</td>
+      <td>${esc(what)}</td></tr>`).join('')}
+    </tbody></table>`).join('')}
+   <div class="actions" style="justify-content:flex-end">
+    <button class="btn primary" id="modalCancel">Close</button>
+   </div></div></div>`;
+ const close=()=>{$('#modalRoot').innerHTML='';S.modalOpen=false;};
+ $('#modalCancel').onclick=close;
+ $('.modalback').onclick=e=>{
+  if(e.target.classList.contains('modalback'))close();};
+ $('#modalCancel').focus();}
+function moveVmSelection(delta){
+ const list=sortedRows(filteredVms(),'vms',VM_SORT);
+ if(!list.length)return;
+ let i=list.findIndex(v=>String(v.id)===String(S.selectedId));
+ i=i<0?(delta>0?0:list.length-1)
+  :Math.max(0,Math.min(list.length-1,i+delta));
+ const v=list[i];
+ S.selectedId=v.id;S.detailFor=null;S.detail=null;S.consoleInfo=null;
+ S.permsFor=null;
+ refreshVmTable();renderInspector();
+ focusVmRow(v.id);}
+
 /* ---------- global events ---------- */
 document.addEventListener('click',async e=>{
  const themeBtn=e.target.closest('.theme button');
@@ -3271,16 +3820,7 @@ document.addEventListener('click',async e=>{
   try{localStorage.setItem('mosvm-bottom-collapsed',
    S.bottomCollapsed?'1':'0');}catch(err){}
   renderBottom();}
- else if(act==='refresh-host')await busy(el,async()=>{try{
-   if(S.hostFilter==='all'&&hosts().length>1){
-    for(const h of hosts()){if(!h.configured)continue;
-     const r=await post('/api/hosts/'+encodeURIComponent(h.id)+'/refresh',{});
-     actionToast(r,'Refreshed '+(h.name||h.address)+'.');}
-   }else{
-    const r=await post('/api/host/refresh',
-     S.hostFilter==='all'?{}:{host_id:+S.hostFilter});
-    actionToast(r,'Inventory refreshed.');}
-   await refreshOverview(true);}catch(err){toast(err.message,'err');}});
+ else if(act==='refresh-host')await refreshHost(el);
  else if(act==='tree-all'){S.filters.folder='';S.filters.tag='';gotoPage('vms');}
  else if(act==='tree-host'){S.hostFilter=el.dataset.id==='all'?'all':el.dataset.id;
   S.checked.clear();gotoPage('vms');}
@@ -3325,6 +3865,9 @@ document.addEventListener('click',async e=>{
  else if(act==='console-cad')singleConsole().cad();
  else if(act==='console-fullscreen'){const w=document.getElementById('consoleWrap');
   if(w&&w.requestFullscreen)w.requestFullscreen();}
+ else if(act==='console-paste')await singleConsole().pasteFromBrowser();
+ else if(act==='console-type')await singleConsole().typeFromPrompt();
+ else if(act==='console-copyclip')await singleConsole().copyGuestClipboard();
  else if(act==='wall-size'){S.wall.size=el.dataset.size;renderCentre();}
  else if(act==='wall-pause'){S.wall.paused=!S.wall.paused;renderCentre();}
  else if(act==='wall-enable-vnc'){e.stopPropagation();
@@ -3347,6 +3890,12 @@ document.addEventListener('click',async e=>{
   if(sess)sess.disconnect(false);}
  else if(act==='popout-cad'){const sess=RFB_SESSIONS.popout;
   if(sess)sess.cad();}
+ else if(act==='popout-paste'){const sess=RFB_SESSIONS.popout;
+  if(sess)await sess.pasteFromBrowser();}
+ else if(act==='popout-type'){const sess=RFB_SESSIONS.popout;
+  if(sess)await sess.typeFromPrompt();}
+ else if(act==='popout-copyclip'){const sess=RFB_SESSIONS.popout;
+  if(sess)await sess.copyGuestClipboard();}
  else if(act==='popout-fullscreen'){const w=document.getElementById('popoutWrap');
   if(w&&w.requestFullscreen)w.requestFullscreen();}
  else if(act==='popout-close'){const sess=RFB_SESSIONS.popout;
@@ -3369,16 +3918,23 @@ document.addEventListener('click',async e=>{
   if(sess)sess.disconnect(false);}
  else if(act==='pane-cad'){const sess=RFB_SESSIONS[el.dataset.key];
   if(sess)sess.cad();}
+ else if(act==='pane-paste'){setActivePane(el.dataset.key);
+  const sess=RFB_SESSIONS[el.dataset.key];
+  if(sess)await sess.pasteFromBrowser();}
+ else if(act==='pane-type'){setActivePane(el.dataset.key);
+  const sess=RFB_SESSIONS[el.dataset.key];
+  if(sess)await sess.typeFromPrompt();}
+ else if(act==='pane-copyclip'){const sess=RFB_SESSIONS[el.dataset.key];
+  if(sess)await sess.copyGuestClipboard();}
  else if(act==='pane-fullscreen'){const w=document.getElementById(
    'wrap-'+el.dataset.key);
   if(w&&w.requestFullscreen)w.requestFullscreen();}
  else if(act==='insp-tab'){S.tab=el.dataset.tab;renderInspector();
   if(S.tab==='monitor'&&S.history===null)loadHistory(S.selectedId);}
  else if(act==='bottom-tab'){S.bottomTab=el.dataset.tab;renderBottom();}
- else if(act==='bottom-toggle'){S.bottomCollapsed=!S.bottomCollapsed;
-  try{localStorage.setItem('mosvm-bottom-collapsed',
-   S.bottomCollapsed?'1':'0');}catch(err){}
-  renderBottom();}
+ else if(act==='bottom-toggle')toggleBottom();
+ else if(act==='open-palette')openPalette();
+ else if(act==='shortcuts-help')openShortcutsHelp();
  else if(act==='export-vms'){const rows=[['Name','State','Guest OS','IP','vCPU','RAM MB',
    'Disk GB','Network','Folder','Owner','Tags','Health','Snapshots','.vmx path'],
    ...filteredVms().map(v=>[v.name,v.state,v.guest_os,v.ip||v.ip_state||'',v.vcpus,
@@ -3513,10 +4069,21 @@ document.addEventListener('change',e=>{const el=e.target;
  else if(el.id==='wallInterval'){S.wall.interval=+el.value;
   S.wall.lastTick=0;renderCentre();}});
 document.addEventListener('keydown',e=>{
- if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();
-  const gs=$('#globalSearch');if(gs){gs.focus();gs.select();}}
+ const target=e.target;
+ const inConsole=target.classList?.contains('concanvas');
+ const typing=inConsole||target.isContentEditable||
+  ['INPUT','TEXTAREA','SELECT'].includes(target.tagName);
+ /* Ctrl+K opens the palette from anywhere except a VM console —
+    the guest keeps its keys. The palette input handles its own
+    keys (including Ctrl+K to close). */
+ if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='k'){
+  if(inConsole||PALETTE.open)return;
+  if(S.user&&!POPOUT_VM_ID&&!S.modalOpen){
+   e.preventDefault();openPalette();}
+  return;}
  if(e.key==='Escape'&&portalOpen()){closePortal(true);return;}
- if(e.key==='Escape'&&S.modalOpen){const c=$('#modalCancel');if(c)c.click();}
+ if(e.key==='Escape'&&S.modalOpen&&!PALETTE.open){
+  const c=$('#modalCancel');if(c)c.click();return;}
  if(portalOpen()&&['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
   const items=[...portalEl().querySelectorAll('button:not([disabled])')];
   if(!items.length)return;
@@ -3525,9 +4092,49 @@ document.addEventListener('keydown',e=>{
   const next=e.key==='Home'?0:e.key==='End'?items.length-1
    :e.key==='ArrowDown'?(i+1)%items.length
    :(i-1+items.length)%items.length;
-  items[next].focus();}
- if(e.key==='Enter'&&e.target.classList?.contains('sortable')){
-  e.preventDefault();e.target.click();}});
+  items[next].focus();return;}
+ if(e.key==='Enter'&&target.classList?.contains('sortable')){
+  e.preventDefault();target.click();return;}
+ /* Single-key shortcuts: never while typing, in a console, in a
+    dialog, or with Ctrl/Alt/Meta held. */
+ if(typing||S.modalOpen||PALETTE.open||e.ctrlKey||e.metaKey||e.altKey)
+  return;
+ if(e.key==='?'&&S.user){e.preventDefault();openShortcutsHelp();return;}
+ if(POPOUT_VM_ID||!S.user)return;
+ const onRow=target.classList?.contains('vmrow');
+ switch(e.key){
+  case '/':{e.preventDefault();const gs=$('#globalSearch');
+   if(gs){gs.focus();gs.select();}break;}
+  case '[':e.preventDefault();toggleSidebar();break;
+  case ']':e.preventDefault();toggleInspector();break;
+  case 'b':e.preventDefault();toggleBottom();break;
+  case 'v':e.preventDefault();gotoPage('vms');break;
+  case 'w':if(pageVisible('wall')){e.preventDefault();
+    gotoPage('wall');}break;
+  case 'm':if(pageVisible('consoles')){e.preventDefault();
+    gotoPage('consoles');}break;
+  case 'r':e.preventDefault();refreshHost(null);break;
+  case 'j':if(S.page==='vms'){e.preventDefault();
+    moveVmSelection(1);}break;
+  case 'k':if(S.page==='vms'){e.preventDefault();
+    moveVmSelection(-1);}break;
+  case 'ArrowDown':if(S.page==='vms'&&(onRow||
+    target===document.body)){e.preventDefault();
+    moveVmSelection(1);}break;
+  case 'ArrowUp':if(S.page==='vms'&&(onRow||
+    target===document.body)){e.preventDefault();
+    moveVmSelection(-1);}break;
+  case 'Enter':if(onRow){e.preventDefault();
+    selectVmById(target.dataset.id,'summary');
+    document.querySelector('[data-act="insp-tab"]')?.focus();}break;
+  case 'o':if(S.page==='vms'&&S.selectedId){e.preventDefault();
+    openVmConsole(S.selectedId);}break;
+  case 'x':case ' ':if(S.page==='vms'&&S.selectedId&&
+    (e.key==='x'||onRow)){e.preventDefault();
+    const id=String(S.selectedId);
+    S.checked.has(id)?S.checked.delete(id):S.checked.add(id);
+    refreshVmTable();focusVmRow(id);}break;
+ }});
 document.addEventListener('mouseover',e=>{
  const btn=e.target.closest('[data-act="vm-menu"]');
  if(btn){clearTimeout(PORTAL.closeTimer);
@@ -3925,8 +4532,8 @@ function drawChart(canvasId,series,ymax){
  cv.width=W*dpr;cv.height=H*dpr;cv.style.height=H+'px';
  const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);
  const css=getComputedStyle(document.documentElement);
- const muted=css.getPropertyValue('--mosnic-muted')||'#94a3b8';
- const border=css.getPropertyValue('--mosnic-border')||'#334155';
+ const muted=css.getPropertyValue('--suite-muted')||'#94a3b8';
+ const border=css.getPropertyValue('--suite-border')||'#334155';
  const all=series.flatMap(s=>s.points);
  ctx.strokeStyle=border;ctx.fillStyle=muted;ctx.font='10px system-ui';
  if(!all.length){ctx.fillText('No history samples yet — samples are recorded on refresh and by the background sampler.',8,24);return;}
@@ -4830,14 +5437,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="source_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="source_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)

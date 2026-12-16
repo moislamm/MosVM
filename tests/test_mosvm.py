@@ -2,7 +2,7 @@
 """MosVM unit tests — pure helpers + API smoke against a throwaway instance.
 
 Run: python3 tests/test_mosvm.py   (or pytest)
-No real Linux host, no real credentials: SSH paths are tested for command
+No real Workstation host, no real credentials: SSH paths are tested for command
 construction/validation only.
 """
 import json, os, sys, tempfile, threading, time, urllib.request, urllib.error
@@ -430,7 +430,7 @@ def test_migration_from_102():
             "password_enc,vm_folder,iso_folder,workstation_version,state,"
             "disk_pct,uptime_s,configured) VALUES(1,'192.168.1.10',22,"
             "'youruser','password',?,'/home/you/VMWare',"
-            "'/home/you/VMWare','17.0','connected',95,"
+            "'/home/you/VMWare','','connected',95,"
             "123456,1)", (secret,))
         for n in range(16):
             raw.execute(
@@ -2035,16 +2035,16 @@ def test_136_inventory_registration():
         'vmlist2.ItemID = "11"\n'
         'vmlist2.SeqID = "2"\n')
     new, added = app.add_inventory_entry(
-        fixture, "/vm/demo-clone-1/demo-clone-1.vmx", "demo-clone-1", folder="Active",
+        fixture, "/vm/demo-vm-02/demo-vm-02.vmx", "demo-vm-02", folder="Active",
         is_clone=True)
     check("136 entry added", added)
     inv = app.parse_inventory_vmls(new)
-    check("136 clone in Active folder", inv.get("/vm/demo-clone-1/demo-clone-1.vmx")
+    check("136 clone in Active folder", inv.get("/vm/demo-vm-02/demo-vm-02.vmx")
           == "Active", str(inv))
     check("136 existing entries preserved",
           inv.get("/vm/Ubuntu/Ubuntu.vmx") == "Active")
     again, added2 = app.add_inventory_entry(
-        new, "/vm/demo-clone-1/demo-clone-1.vmx", "demo-clone-1", folder="Active")
+        new, "/vm/demo-vm-02/demo-vm-02.vmx", "demo-vm-02", folder="Active")
     check("136 idempotent", not added2 and again == new)
     root_new, _ = app.add_inventory_entry(
         fixture, "/vm/Loose/Loose.vmx", "Loose", folder="VMWare")
@@ -2101,10 +2101,10 @@ def test_136_inventory_registration():
     try:
         with app.connect() as c:
             c.execute("INSERT INTO vms(host_id,vmx_path,name,folder,state) "
-                      "VALUES(1,'/vm/demo-clone-1/demo-clone-1.vmx','demo-clone-1',"
+                      "VALUES(1,'/vm/demo-vm-02/demo-vm-02.vmx','demo-vm-02',"
                       "'Active','stopped')")
             c.commit()
-            vm = c.execute("SELECT * FROM vms WHERE name='demo-clone-1'"
+            vm = c.execute("SELECT * FROM vms WHERE name='demo-vm-02'"
                            ).fetchone()
             cfg = {"ssh_user": "u", "vm_folder": "/vm", "host_id": 1}
             user = {"username": "mo"}
@@ -2115,22 +2115,22 @@ def test_136_inventory_registration():
             check("136 inventory untouched while gui running",
                   files["/home/u/.vmware/inventory.vmls"] == fixture)
             row = c.execute("SELECT inventory_pending FROM vms "
-                            "WHERE name='demo-clone-1'").fetchone()
+                            "WHERE name='demo-vm-02'").fetchone()
             check("136 pending flag set", row[0] == 1)
             gui["running"] = False
             done = app.apply_pending_inventory(c, 1, _Client(), cfg)
             check("136 queue applied when gui closed",
-                  done == ["demo-clone-1"], str(done))
+                  done == ["demo-vm-02"], str(done))
             check("136 inventory now contains clone",
-                  "/vm/demo-clone-1/demo-clone-1.vmx" in app.parse_inventory_vmls(
+                  "/vm/demo-vm-02/demo-vm-02.vmx" in app.parse_inventory_vmls(
                       files["/home/u/.vmware/inventory.vmls"]))
             row = c.execute("SELECT inventory_registered,"
                             "inventory_pending FROM vms "
-                            "WHERE name='demo-clone-1'").fetchone()
+                            "WHERE name='demo-vm-02'").fetchone()
             check("136 registered flags", tuple(row) == (1, 0), str(row))
             r2 = app.register_vm_in_workstation(
                 c, user, c.execute("SELECT * FROM vms WHERE "
-                                   "name='demo-clone-1'").fetchone(),
+                                   "name='demo-vm-02'").fetchone(),
                 client=_Client(), cfg=cfg)
             check("136 already registered", r2["status"] == "already")
     finally:
@@ -2354,16 +2354,16 @@ def test_143_clone_display_name():
     rsrc = _inspect.getsource(app.refresh_host)
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
-    inv = ('vmlist7.config = "/vm/demo-clone-2/demo-clone-2.vmx"\n'
-           'vmlist7.DisplayName = "demo-clone"\n'
+    inv = ('vmlist7.config = "/vm/demo-vm-01/demo-vm-01.vmx"\n'
+           'vmlist7.DisplayName = "Clone of demo-template"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
-        inv, "/vm/demo-clone-2/demo-clone-2.vmx", "demo-clone-2")
+        inv, "/vm/demo-vm-01/demo-vm-01.vmx", "demo-vm-01")
     check("143 inventory rename", changed
-          and 'DisplayName = "demo-clone-2"' in new)
+          and 'DisplayName = "demo-vm-01"' in new)
     # set_vm_display_name against a fake SFTP client.
-    store = {"/vm/demo-clone-2/demo-clone-2.vmx":
-             'displayName = "demo-clone"\n'
+    store = {"/vm/demo-vm-01/demo-vm-01.vmx":
+             'displayName = "Clone of demo-template"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
         def __init__(self, path, mode):
@@ -2387,14 +2387,14 @@ def test_143_clone_display_name():
     orig_exec = app.ssh_exec
     app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
     try:
-        backup = app.set_vm_display_name(_Client(), "/vm/demo-clone-2/demo-clone-2.vmx",
-                                         "demo-clone-2")
+        backup = app.set_vm_display_name(_Client(), "/vm/demo-vm-01/demo-vm-01.vmx",
+                                         "demo-vm-01")
     finally:
         app.ssh_exec = orig_exec
     check("143 vmx displayName repaired",
-          app.parse_vmx(store["/vm/demo-clone-2/demo-clone-2.vmx"]).get("displayname")
-          == "demo-clone-2" and bool(backup))
-    check("143 version", app.VERSION == "1.5.0")
+          app.parse_vmx(store["/vm/demo-vm-01/demo-vm-01.vmx"]).get("displayname")
+          == "demo-vm-01" and bool(backup))
+    check("143 version", app.VERSION == "1.6.0")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.5.0")
+    check("144 version", app.VERSION == "1.6.0")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.5.0")
+    check("145 version", app.VERSION == "1.6.0")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION=="1.5.0")
+    check("146 version",app.VERSION=="1.6.0")
 
 
 def test_147_filters():
@@ -2542,9 +2542,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.5.0"]:
+                   "Export filtered CSV","v=1.6.0"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION=="1.5.0")
+    check("147 version", app.VERSION=="1.6.0")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2573,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.5.0"]:
+                   "Send test message","Preview template","v=1.6.0"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION=="1.5.0")
+    check("148 version", app.VERSION=="1.6.0")
 
 
 def test_149_popout_console():
@@ -2679,9 +2679,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.5.0"):
+                   "Operate permission required", "v=1.6.0"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.5.0")
+    check("149 version", app.VERSION == "1.6.0")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2733,7 +2733,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.5.0")
+    check("1410 version", app.VERSION == "1.6.0")
 
 
 def test_150_syslog():
@@ -2881,9 +2881,77 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.5.0"):
+                   "Delivery history", "v=1.6.0"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.5.0")
+    check("150 version", app.VERSION == "1.6.0")
+
+
+def test_160_palette_shortcuts_clipboard():
+    """1.6.0: Ctrl+K command palette, keyboard shortcuts, console
+    clipboard (RFB ClientCutText/ServerCutText + type-text fallback).
+    Static UI checks plus the pure JS helpers executed under node."""
+    import re as _re, shutil, subprocess
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ("openPalette", "paletteCommands", "paletteSearch",
+                   "fuzzyScore", "mosvm-palette-recent",
+                   "Command palette", "Destructive actions still ask first",
+                   "openShortcutsHelp", "Keyboard shortcuts",
+                   "moveVmSelection", "sendCutText", "typeText",
+                   "pasteFromBrowser", "copyGuestClipboard",
+                   "ServerCutText", "ClientCutText",
+                   "Paste to guest", "Type text", "Copy guest clipboard",
+                   "pane-paste", "popout-paste", "console-paste",
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.6.0"):
+        check(f"160 ui {needle}", needle in html)
+    # Palette commands are RBAC-filtered with the same checks as menus
+    for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
+                   "can('vms.provision')", "pageVisible(p)"):
+        check(f"160 rbac {needle}", needle in html)
+    # Destructive palette actions route through vmAction (confirm +
+    # approval flow), never a direct API call from the palette
+    check("160 destructive via vmAction",
+          "vmAction(v.id,action,null)" in html
+          and "vmAction(v.id,'delete',null)" in html)
+    # Shortcuts must not hijack typing/console
+    check("160 shortcut typing guard",
+          "const typing=inConsole" in html
+          and "if(typing||S.modalOpen||PALETTE.open" in html)
+    check("160 version", app.VERSION == "1.6.0")
+    node = shutil.which("node")
+    if node:
+        script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
+        # Extract the pure helpers and exercise them headlessly
+        helpers = []
+        for name in ("fuzzyScore", "rfbU16", "rfbU32"):
+            start = script.index("function " + name + "(")
+            depth, end = 0, start
+            for i in range(script.index("{", start), len(script)):
+                depth += {"{": 1, "}": -1}.get(script[i], 0)
+                if depth == 0:
+                    end = i + 1
+                    break
+            check(f"160 extract {name}", end > start)
+            helpers.append(script[start:end])
+        harness = "\n".join(helpers) + """
+const assert=require('assert');
+// fuzzy: subsequence, ranking, no-match
+assert(fuzzyScore('web','web-01')>fuzzyScore('web','a-web-server-01'));
+assert(fuzzyScore('w1','web-01')>=0);
+assert.strictEqual(fuzzyScore('zzz','web-01'),-1);
+assert(fuzzyScore('start','Start — web-01')>
+       fuzzyScore('start','Restart — db-01'));
+// ClientCutText framing: type 6 + padding + u32 length + latin1
+const t='hi \\u00e9';const bytes=[6,0,0,0,...rfbU32(t.length)];
+for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);
+ bytes.push(c>255?63:c);}
+assert.deepStrictEqual(bytes,[6,0,0,0,0,0,0,4,104,105,32,233]);
+console.log('node-helpers-ok');
+"""
+        r = subprocess.run([node, "-e", harness],
+                           capture_output=True, text=True, timeout=30)
+        check("160 node helpers", r.returncode == 0
+              and "node-helpers-ok" in r.stdout, r.stderr[:300])
 
 
 if __name__ == "__main__":
@@ -2896,7 +2964,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
