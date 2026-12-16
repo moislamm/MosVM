@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.8 — Telegram notifications (per user)
+
+- Each user has their own Telegram bot token (encrypted, write-only),
+  chat ID, rules and quiet hours under Telegram notifications; off by
+  default until that user configures and enables it. Admins can disable
+  Telegram globally.
+- Rules: alert raised (severity ≥), VM power/down, host unreachable /
+  disk / CPU / memory, task failed/succeeded, audit/log regex match,
+  snapshot/backup/policy events; VM/folder/host/owner filters, cooldown
+  dedupe, message template with preview, enable/disable, sent history.
+- Delivery is RBAC-scoped: a user only receives events their role and
+  per-VM permissions allow them to see. Tokens are never logged.
+
 ## 1.4.7 — MosNIC-style filters everywhere
 
 - Collapsible filter bar (MosSuite style) on Audit, Tasks, Alerts, Reports

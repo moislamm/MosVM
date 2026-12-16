@@ -2394,7 +2394,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
           == "demo-clone" and bool(backup))
-    check("143 version", app.VERSION == "1.4.7")
+    check("143 version", app.VERSION == "1.4.8")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.4.7")
+    check("144 version", app.VERSION == "1.4.8")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.4.7")
+    check("145 version", app.VERSION == "1.4.8")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION=="1.4.7")
+    check("146 version",app.VERSION=="1.4.8")
 
 
 def test_147_filters():
@@ -2542,9 +2542,40 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.4.7"]:
+                   "Export filtered CSV","v=1.4.8"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION=="1.4.7")
+    check("147 version", app.VERSION=="1.4.8")
+
+def test_148_telegram():
+    check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
+          app.datetime(2026,1,1,23,30)) and
+          app.in_quiet_hours("22:00","07:00",app.datetime(2026,1,1,6,0)) and
+          not app.in_quiet_hours("22:00","07:00",app.datetime(2026,1,1,12,0)))
+    rule={"enabled":1,"trigger_kind":"alert","severity_min":"warning",
+          "vm_filter":"web","folder":"","host_id":None,"owner":"",
+          "pattern":"disk|failed"}
+    ev={"trigger":"alert","severity":"critical","vm_name":"web-01",
+        "title":"Disk failed","detail":""}
+    check("148 rule match", app.telegram_rule_matches(rule,ev))
+    check("148 rule severity", not app.telegram_rule_matches(
+        {**rule,"severity_min":"critical"},{**ev,"severity":"warning"}))
+    check("148 template", "web-01" in app.render_telegram_template(
+        "{title} {vm}",{**ev,"title":"Hi"}))
+    sent=[]
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self,*a): return False
+        def read(self,n=-1): return b'{"ok":true}'
+    def fake_opener(req,timeout=15):
+        sent.append((req.full_url,req.data)); return Resp()
+    app.telegram_send("123:SECRETTOKEN","42","hello",opener=fake_opener)
+    check("148 fake telegram api", sent and "sendMessage" in sent[0][0]
+          and b'"chat_id": "42"' in sent[0][1])
+    html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
+    for needle in ["Telegram notifications","My Telegram notifications",
+                   "Send test message","Preview template","v=1.4.8"]:
+        check(f"148 ui {needle}", needle in html)
+    check("148 version", app.VERSION=="1.4.8")
 
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
@@ -2556,7 +2587,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

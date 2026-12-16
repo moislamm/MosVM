@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.7"
+VERSION = "1.4.8"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -1349,6 +1349,22 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT NOT NULL DEFAUL
   ip TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS saved_views(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
   name TEXT NOT NULL DEFAULT '', filters_json TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS telegram_settings(user_id INTEGER PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0, bot_token_enc TEXT NOT NULL DEFAULT '',
+  chat_id TEXT NOT NULL DEFAULT '', quiet_start TEXT NOT NULL DEFAULT '',
+  quiet_end TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS telegram_rules(id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1, trigger_kind TEXT NOT NULL DEFAULT 'alert',
+  severity_min TEXT NOT NULL DEFAULT 'warning',
+  vm_filter TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '',
+  host_id INTEGER, owner TEXT NOT NULL DEFAULT '',
+  pattern TEXT NOT NULL DEFAULT '', cooldown_min INTEGER NOT NULL DEFAULT 30,
+  template TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS telegram_history(id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL, rule_id INTEGER, event_key TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS filter_views(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
   scope TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
   filters_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '');
@@ -1673,6 +1689,12 @@ def audit(c, username, action, obj="", detail="", ip=""):
               "VALUES(?,?,?,?,?,?)",
               (now_iso(), username or "", action, str(obj)[:300],
                redact_text(detail)[:1000], ip or ""))
+    try:
+        event = _telegram_event_from_audit(c, username, action, obj, detail)
+        if event:
+            emit_telegram(event)
+    except Exception:
+        pass
 
 def setup_required(c):
     return c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
@@ -1934,6 +1956,25 @@ def finish_task(c, task_id, ok, message, output=""):
               ("success" if ok else "failed", 100 if ok else 0,
                str(message)[:500], redact_text(output)[:4000], now_iso(), task_id))
     c.commit()
+    try:
+        task = c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if task:
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (task["vm_id"],)).fetchone() if task["vm_id"] else None
+            emit_telegram({
+                "trigger": "task_succeeded" if ok else "task_failed",
+                "title": f"Task {task['kind']} {task['action']} "
+                         f"{'succeeded' if ok else 'failed'}",
+                "detail": str(message)[:300], "action": task["action"],
+                "username": task["requested_by"],
+                "vm_id": task["vm_id"], "vm_name": task["vm_name"],
+                "folder": vm["folder"] if vm else "",
+                "owner": vm["owner"] if vm else "",
+                "host_id": vm["host_id"] if vm else None,
+                "severity": "info" if ok else "warning",
+                "event_key": f"task:{task_id}"})
+    except Exception:
+        pass
 
 # ------------------------------------------------- 1.3.2 stale task locks
 # Tasks run in-process (request/scheduler threads), so a task still
@@ -2157,6 +2198,191 @@ def sftp_write(client, path, text):
     finally:
         sftp.close()
 
+
+
+# ------------------------------------------------- Telegram (per user, 1.4.8)
+TELEGRAM_TRIGGERS = ("alert", "vm_power", "vm_down", "host", "task_failed",
+                     "task_succeeded", "audit_match", "snapshot", "backup",
+                     "policy")
+_SEV_RANK = {"info": 0, "warning": 1, "critical": 2}
+
+def telegram_global_enabled(c):
+    return get_setting(c, "telegram_global_enabled", "1") != "0"
+
+def in_quiet_hours(start, end, now=None):
+    if not start or not end or start == end:
+        return False
+    now = now or datetime.now()
+    cur = now.strftime("%H:%M")
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end  # wraps midnight
+
+def render_telegram_template(template, event):
+    text = template or "{icon} {title}\n{detail}"
+    values = {"icon": "🔔", "title": event.get("title", ""),
+              "detail": event.get("detail", ""), "vm": event.get("vm_name", ""),
+              "host": event.get("host_name", ""), "severity": event.get("severity", ""),
+              "action": event.get("action", ""), "user": event.get("username", ""),
+              "time": event.get("time", now_iso())}
+    for k, v in values.items():
+        text = text.replace("{" + k + "}", str(v or ""))
+    return text[:4000]
+
+def telegram_rule_matches(rule, event):
+    if not rule["enabled"]:
+        return False
+    if rule["trigger_kind"] != event.get("trigger"):
+        return False
+    if _SEV_RANK.get(event.get("severity", "warning"), 1) < \
+            _SEV_RANK.get(rule["severity_min"] or "warning", 1):
+        return False
+    if rule["vm_filter"] and rule["vm_filter"].lower() not in \
+            (event.get("vm_name") or "").lower():
+        return False
+    if rule["folder"] and rule["folder"] != (event.get("folder") or ""):
+        return False
+    if rule["host_id"] and int(rule["host_id"]) != int(event.get("host_id") or 0):
+        return False
+    if rule["owner"] and rule["owner"].lower() not in \
+            (event.get("owner") or "").lower():
+        return False
+    if rule["pattern"]:
+        hay = " ".join(str(event.get(k, "")) for k in
+                       ("title", "detail", "action", "vm_name", "username"))
+        try:
+            if not re.search(rule["pattern"], hay, re.I):
+                return False
+        except re.error:
+            return False
+    return True
+
+def telegram_send(token, chat_id, text, opener=None):
+    """POST to Telegram Bot API. Token only in URL path, never logged."""
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    data = json.dumps({"chat_id": chat_id, "text": text[:4000]}).encode()
+    req = urllib.request.Request(url, data=data, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=15) as resp:
+            body = json.loads(resp.read(4096).decode() or "{}")
+    except Exception as exc:
+        raise ApiError(502, "Telegram send failed: "
+                       + redact_text(str(exc)).replace(token, "***")[:200])
+    if not body.get("ok", True):
+        raise ApiError(502, "Telegram rejected the message: "
+                       + str(body.get("description", ""))[:200])
+    return True
+
+def _telegram_user_can_see(c, user, event):
+    perms = role_permissions(user["role"])
+    if event.get("trigger") == "alert" and "alerts.view" not in perms:
+        return False
+    if event.get("trigger") == "audit_match" and "audit.view" not in perms \
+            and event.get("username") != user["username"]:
+        return False
+    vm_id = event.get("vm_id")
+    if vm_id:
+        if "vms.view" not in perms:
+            return False
+        row = c.execute("SELECT operate FROM vm_permissions "
+                        "WHERE vm_id=? AND user_id=?",
+                        (vm_id, user["id"])).fetchone()
+        if row and not row["operate"] and user["role"] != "Super Admin":
+            return False
+    return True
+
+def dispatch_telegram_event(event, opener=None):
+    """Deliver one event to every user whose own rules match. Default off:
+    nothing happens until a user saves+enables their own bot/chat."""
+    try:
+        with connect() as c:
+            if not telegram_global_enabled(c):
+                return 0
+            settings = c.execute(
+                "SELECT * FROM telegram_settings WHERE enabled=1 "
+                "AND bot_token_enc<>'' AND chat_id<>''").fetchall()
+            sent = 0
+            for st in settings:
+                if in_quiet_hours(st["quiet_start"], st["quiet_end"]):
+                    continue
+                user = c.execute("SELECT * FROM users WHERE id=? AND active=1",
+                                 (st["user_id"],)).fetchone()
+                if not user or not _telegram_user_can_see(c, user, event):
+                    continue
+                rules = c.execute(
+                    "SELECT * FROM telegram_rules WHERE user_id=? AND enabled=1",
+                    (st["user_id"],)).fetchall()
+                for rule in rules:
+                    if not telegram_rule_matches(rule, event):
+                        continue
+                    key = event.get("event_key") or event.get("title", "")
+                    recent = c.execute(
+                        "SELECT sent_at FROM telegram_history WHERE user_id=? "
+                        "AND rule_id=? AND event_key=? AND status='sent' "
+                        "ORDER BY id DESC LIMIT 1",
+                        (st["user_id"], rule["id"], key)).fetchone()
+                    if recent and rule["cooldown_min"]:
+                        try:
+                            when = datetime.fromisoformat(recent["sent_at"])
+                            age = (datetime.now(timezone.utc) - when).total_seconds()
+                            if age < rule["cooldown_min"] * 60:
+                                continue
+                        except ValueError:
+                            pass
+                    text = render_telegram_template(rule["template"], event)
+                    status = "sent"
+                    try:
+                        telegram_send(decrypt_secret(st["bot_token_enc"]),
+                                      st["chat_id"], text, opener=opener)
+                        sent += 1
+                    except Exception as exc:
+                        status = "failed: " + redact_text(str(exc))[:200]
+                    c.execute(
+                        "INSERT INTO telegram_history(user_id,rule_id,event_key,"
+                        "title,detail,status,sent_at) VALUES(?,?,?,?,?,?,?)",
+                        (st["user_id"], rule["id"], key,
+                         str(event.get("title", ""))[:300],
+                         str(event.get("detail", ""))[:500], status, now_iso()))
+            c.commit()
+            return sent
+    except Exception:
+        return 0
+
+def emit_telegram(event):
+    threading.Thread(target=dispatch_telegram_event, args=(event,),
+                     daemon=True).start()
+
+def _telegram_event_from_audit(c, username, action, obj, detail):
+    if action.startswith("telegram."):
+        return None
+    try:
+        if not c.execute("SELECT 1 FROM telegram_settings WHERE enabled=1 "
+                         "LIMIT 1").fetchone():
+            return None
+    except Exception:
+        return None
+    vm = c.execute("SELECT * FROM vms WHERE name=?", (obj,)).fetchone()
+    trigger = None
+    if action.startswith("vm.") and any(a in action for a in VM_ACTIONS):
+        trigger = "vm_power"
+    elif action.startswith("snapshot."):
+        trigger = "snapshot"
+    elif action.startswith("backup."):
+        trigger = "backup"
+    elif action.startswith("policy."):
+        trigger = "policy"
+    else:
+        trigger = "audit_match"
+    return {"trigger": trigger, "title": f"{action} {obj}".strip(),
+            "detail": detail or "", "action": action, "username": username,
+            "vm_id": vm["id"] if vm else None,
+            "vm_name": vm["name"] if vm else obj,
+            "folder": vm["folder"] if vm else "",
+            "owner": vm["owner"] if vm else "",
+            "host_id": vm["host_id"] if vm else None,
+            "severity": "info", "event_key": f"{action}:{obj}"}
 
 # ------------------------------------------------- MosNIC-style filters
 FILTER_KEYS = ("q", "from", "to", "vm", "owner", "user", "username",
@@ -4964,6 +5190,19 @@ def raise_alert(c, key, severity, category, title, detail,
         (key, severity, category, title, detail, host_id, vm_id, now, now))
     audit(c, "system", "alert.raise", title, f"{severity}: {detail}"[:400])
     c.commit()
+    _tg = {
+        "trigger": "host" if category in ("host", "disk", "cpu", "memory")
+                   else ("vm_down" if "stopped" in title.lower()
+                         or "down" in title.lower() else "alert"),
+        "title": title, "detail": detail, "action": category,
+        "username": "system", "vm_id": vm_id,
+        "vm_name": (c.execute("SELECT name FROM vms WHERE id=?", (vm_id,))
+                    .fetchone() or [""])[0] if vm_id else "",
+        "host_id": host_id, "severity": severity,
+        "event_key": f"alert:{key}"}
+    emit_telegram(_tg)
+    if _tg["trigger"] != "alert":
+        emit_telegram({**_tg, "trigger": "alert"})
     emit_webhook_event(c, "alert.raised",
                        {"alert_id": cur.lastrowid, "key": key,
                         "severity": severity, "category": category,
@@ -7972,6 +8211,129 @@ class Handler(BaseHTTPRequestHandler):
             self.require_perm(c, "reports.view")
             return self.api_definition_run(c, user, int(defn.group(1)))
 
+
+        # ---- Telegram notifications, per user (1.4.8)
+        if path == "/api/telegram" and m == "GET":
+            st = c.execute("SELECT * FROM telegram_settings WHERE user_id=?",
+                           (user["id"],)).fetchone()
+            rules = c.execute("SELECT * FROM telegram_rules WHERE user_id=? "
+                              "ORDER BY name", (user["id"],)).fetchall()
+            hist = c.execute("SELECT * FROM telegram_history WHERE user_id=? "
+                             "ORDER BY id DESC LIMIT 50",
+                             (user["id"],)).fetchall()
+            return self.send_json(200, {
+                "global_enabled": telegram_global_enabled(c),
+                "can_admin": "settings.manage" in role_permissions(user["role"]),
+                "triggers": list(TELEGRAM_TRIGGERS),
+                "settings": {
+                    "enabled": bool(st["enabled"]) if st else False,
+                    "has_token": bool(st and st["bot_token_enc"]),
+                    "chat_id": st["chat_id"] if st else "",
+                    "quiet_start": st["quiet_start"] if st else "",
+                    "quiet_end": st["quiet_end"] if st else ""},
+                "rules": [dict(r) for r in rules],
+                "history": [dict(r) for r in hist]})
+        if path == "/api/telegram/settings" and m == "POST":
+            st = c.execute("SELECT * FROM telegram_settings WHERE user_id=?",
+                           (user["id"],)).fetchone()
+            token_enc = st["bot_token_enc"] if st else ""
+            if body.get("clear_token"):
+                token_enc = ""
+            elif str(body.get("bot_token") or "").strip():
+                token_enc = encrypt_secret(str(body["bot_token"]).strip())
+            for f in ("quiet_start", "quiet_end"):
+                v = str(body.get(f) or "")
+                if v and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", v):
+                    raise ApiError(400, f"{f} must be HH:MM")
+            c.execute(
+                "INSERT INTO telegram_settings(user_id,enabled,bot_token_enc,"
+                "chat_id,quiet_start,quiet_end,updated_at) VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,"
+                "bot_token_enc=excluded.bot_token_enc,chat_id=excluded.chat_id,"
+                "quiet_start=excluded.quiet_start,quiet_end=excluded.quiet_end,"
+                "updated_at=excluded.updated_at",
+                (user["id"], 1 if body.get("enabled") else 0, token_enc,
+                 str(body.get("chat_id") or "").strip(),
+                 str(body.get("quiet_start") or ""),
+                 str(body.get("quiet_end") or ""), now_iso()))
+            audit(c, user["username"], "telegram.settings", user["username"],
+                  f"enabled={bool(body.get('enabled'))} "
+                  f"token={'set' if token_enc else 'none'}", self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                "message": "Telegram settings saved (token is write-only)"})
+        if path == "/api/telegram/test" and m == "POST":
+            st = c.execute("SELECT * FROM telegram_settings WHERE user_id=?",
+                           (user["id"],)).fetchone()
+            if not st or not st["bot_token_enc"] or not st["chat_id"]:
+                raise ApiError(400, "Save your bot token and chat ID first")
+            telegram_send(decrypt_secret(st["bot_token_enc"]), st["chat_id"],
+                          "🔔 MosVM test notification for "
+                          + user["username"])
+            c.execute("INSERT INTO telegram_history(user_id,rule_id,event_key,"
+                      "title,detail,status,sent_at) VALUES(?,NULL,'test',"
+                      "'Test notification','','sent',?)",
+                      (user["id"], now_iso()))
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                                        "message": "Test message sent"})
+        if path == "/api/telegram/global" and m == "POST":
+            self.require_perm(c, "settings.manage")
+            set_setting(c, "telegram_global_enabled",
+                        "1" if body.get("enabled") else "0")
+            audit(c, user["username"], "telegram.global", "",
+                  f"enabled={bool(body.get('enabled'))}", self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                "global_enabled": telegram_global_enabled(c)})
+        if path == "/api/telegram/preview" and m == "POST":
+            event = {"title": "VM web-01 stopped unexpectedly",
+                     "detail": "Example event", "vm_name": "web-01",
+                     "host_name": "demo-host", "severity": "warning",
+                     "action": "vm.stop", "username": user["username"],
+                     "time": now_iso()}
+            return self.send_json(200, {"preview":
+                render_telegram_template(str(body.get("template") or ""), event)})
+        if path == "/api/telegram/rules" and m == "POST":
+            trigger = str(body.get("trigger_kind") or "alert")
+            if trigger not in TELEGRAM_TRIGGERS:
+                raise ApiError(400, "Unknown trigger")
+            pattern = str(body.get("pattern") or "")
+            if pattern:
+                try:
+                    re.compile(pattern)
+                except re.error as exc:
+                    raise ApiError(400, f"Invalid regex: {exc}")
+            cur = c.execute(
+                "INSERT INTO telegram_rules(user_id,name,enabled,trigger_kind,"
+                "severity_min,vm_filter,folder,host_id,owner,pattern,"
+                "cooldown_min,template,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (user["id"], str(body.get("name") or trigger),
+                 1 if body.get("enabled", True) else 0, trigger,
+                 str(body.get("severity_min") or "warning"),
+                 str(body.get("vm_filter") or ""),
+                 str(body.get("folder") or ""),
+                 int(body["host_id"]) if body.get("host_id") else None,
+                 str(body.get("owner") or ""), pattern,
+                 max(0, min(10080, int(body.get("cooldown_min") or 30))),
+                 str(body.get("template") or ""), now_iso()))
+            c.commit()
+            return self.send_json(200, {"ok": True, "id": cur.lastrowid})
+        tg_rule = re.match(r"^/api/telegram/rules/(\d+)$", path)
+        if tg_rule and m in ("PATCH", "DELETE"):
+            rid = int(tg_rule.group(1))
+            row = c.execute("SELECT * FROM telegram_rules WHERE id=? AND "
+                            "user_id=?", (rid, user["id"])).fetchone()
+            if not row:
+                raise ApiError(404, "Rule not found")
+            if m == "DELETE":
+                c.execute("DELETE FROM telegram_rules WHERE id=?", (rid,))
+            else:
+                c.execute("UPDATE telegram_rules SET enabled=? WHERE id=?",
+                          (1 if body.get("enabled") else 0, rid))
+            c.commit()
+            return self.send_json(200, {"ok": True})
         if path == "/api/filter-views" and m == "GET":
             scope = params.get("scope", "")
             rows = c.execute(

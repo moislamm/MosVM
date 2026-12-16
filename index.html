@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.7">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.4.8">
 <style>
 /* MosSuite design tokens — shared across the suite. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -351,7 +351,7 @@ border-right:1px solid var(--line);border-bottom:0}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.4.7" alt="MosVM"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.4.8" alt="MosVM"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -392,7 +392,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,filters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',filters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
  networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
@@ -686,7 +686,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.4.7" alt="MosVM"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.4.8" alt="MosVM"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -694,7 +694,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.7" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.8" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -723,7 +723,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.4.7" alt="MosVM"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.4.8" alt="MosVM"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -802,6 +802,7 @@ const PAGES=[['vms','Virtual Machines'],['wall','Screen wall'],
  ['templates','Templates'],['isos','ISO library'],['networks','Networks'],
  ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
  ['policies','Snapshot policies'],['alerts','Alerts'],
+ ['telegram','Telegram notifications'],
  ['backups','Backups'],['maintenance','Maintenance & windows'],
  ['chargeback','Chargeback'],['ovf','OVF & migration'],
  ['api','API & webhooks'],['identity','Identity (SSO/TOTP)'],
@@ -824,7 +825,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.4.7" alt="MosVM">
+  <div class="brand"><img src="/icon.png?v=1.4.8" alt="MosVM">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Global search — VMs, guest OS, IP, owner, tag…  (Ctrl+K)"
@@ -940,7 +941,7 @@ const PAGE_ICONS={vms:'\u25A6',wall:'\u25A4',consoles:'\u229E',hosts:'\u25A5',
  snapshots:'\u21BA',schedules:'\u25F7',policies:'\u00A7',alerts:'\u26A0',
  backups:'\u2913',maintenance:'\u2699',chargeback:'\u00A3',ovf:'\u21C4',
  api:'{}',identity:'\u26BF',reports:'\u25A5',logs:'\u2630',users:'\u265F',
- approvals:'\u2713',tasks:'\u2611',host:'\u2318',help:'?'};
+ approvals:'\u2713',tasks:'\u2611',host:'\u2318',help:'?',telegram:'\u2708'};
 function treeBtn(attrs,icon,label,count,sel,extra='',ariaLabel=''){
  const aria=(ariaLabel||label)+(count!==''&&count!=null?' ('+count+')':'');
  return `<button ${attrs} class="${sel?'sel':''}" title="${esc(aria)}"
@@ -1083,7 +1084,7 @@ function renderCentre(){const el=$('#centre');if(!el)return;
   alerts:viewAlerts,backups:viewBackups,maintenance:viewMaintenance,
   chargeback:viewChargeback,ovf:viewOvf,api:viewApi,identity:viewIdentity,
   reports:viewReports,logs:viewLogs,users:viewUsers,
-  approvals:viewApprovals,tasks:viewTasks,host:viewHost,
+  approvals:viewApprovals,tasks:viewTasks,host:viewHost,telegram:viewTelegram,
   help:viewHelp}[S.page]||viewVms;
  el.innerHTML=maintenanceBanner()+fn();bindCentre();rebindCanvases();
  if(focusedCanvasId){const c=document.getElementById(focusedCanvasId);
@@ -1107,7 +1108,8 @@ function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='chargeback'&&S.chargeback===null)loadChargeback();
  if(S.page==='api'&&S.apiTokens===null)loadApiPage();
  if(S.page==='identity'&&S.identity===null)loadIdentity();
- if(S.page==='ovf'&&S.ovfJobs===null)loadOvf();}
+ if(S.page==='ovf'&&S.ovfJobs===null)loadOvf();
+ if(S.page==='telegram'&&S.telegram===null)loadTelegram();}
 function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
@@ -2745,6 +2747,93 @@ function viewAlerts(){
  return main+settings;}
 
 
+
+/* ---------- Telegram notifications, per user (1.4.8) ---------- */
+async function loadTelegram(){try{S.telegram=await api('/api/telegram');}
+ catch(e){S.telegram={error:e.message};toast(e.message,'err');}
+ if(S.page==='telegram')renderCentre();}
+const TG_TRIGGERS=[['alert','Alert raised'],['vm_power','VM power action'],
+ ['vm_down','VM down / stopped unexpectedly'],['host','Host unreachable / disk / CPU / memory'],
+ ['task_failed','Task failed'],['task_succeeded','Task succeeded'],
+ ['audit_match','Audit / log text match (regex)'],['snapshot','Snapshot events'],
+ ['backup','Backup events'],['policy','Snapshot-policy events']];
+function viewTelegram(){const d=S.telegram;
+ if(d===null)return loadingCard('Telegram notifications');
+ if(d.error)return card('tg','Telegram notifications','',
+  `<div class="error">${esc(d.error)}</div>`);
+ const st=d.settings||{};
+ const settings=card('tg-settings','My Telegram notifications',
+  'Per-user: your own bot, chat, rules and quiet hours. Only events matching your rules and your MosVM permissions are sent to you. Off until you configure and enable it.',
+  (d.global_enabled?'':'<div class="warnbox">Telegram notifications are currently <b>disabled globally</b> by an administrator.</div>')
+  +`<form id="tgSettingsForm"><div class="formgrid">
+   <div><label>Bot token ${st.has_token?'(saved — leave blank to keep)':''}</label>
+    <input name="bot_token" type="password" autocomplete="new-password"
+     placeholder="${st.has_token?'saved — write-only':'123456:ABC-… from @BotFather'}"></div>
+   <div><label>Chat ID</label><input name="chat_id" value="${esc(st.chat_id||'')}"
+     placeholder="e.g. 123456789"></div>
+   <div><label>Quiet hours start</label><input name="quiet_start" type="time"
+     value="${esc(st.quiet_start||'')}"></div>
+   <div><label>Quiet hours end</label><input name="quiet_end" type="time"
+     value="${esc(st.quiet_end||'')}"></div>
+  </div>
+  <label class="check"><input type="checkbox" name="enabled" ${st.enabled?'checked':''}>
+   Enable my Telegram notifications</label>
+  <label class="check"><input type="checkbox" name="clear_token"> Clear saved bot token</label>
+  <div class="actions"><button class="btn primary" type="submit">Save my settings</button>
+   <button class="btn" type="button" data-act="tg-test">Send test message</button>
+   ${d.can_admin?`<button class="btn ${d.global_enabled?'danger':''}" type="button"
+     data-act="tg-global" data-enabled="${d.global_enabled?'0':'1'}">
+     ${d.global_enabled?'Disable Telegram globally (admin)':'Enable Telegram globally (admin)'}</button>`:''}
+  </div>
+  <p class="small muted">Create a bot with @BotFather, message it once, then use your chat ID. The token is encrypted at rest, write-only, and never shown or logged.</p>
+  </form>`);
+ const rules=card('tg-rules','My notification rules',
+  'A message is sent only when an enabled rule matches (trigger, severity, VM/folder/host/owner filters, optional regex) and the cooldown has passed.',
+  ((d.rules||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+    <th>Name</th><th>Trigger</th><th>Severity ≥</th><th>Filters</th>
+    <th>Cooldown</th><th>Enabled</th><th></th></tr></thead><tbody>
+    ${d.rules.map(r=>`<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.trigger_kind)}</td>
+     <td>${esc(r.severity_min)}</td>
+     <td class="small">${esc([r.vm_filter&&'VM~'+r.vm_filter,r.folder&&'folder='+r.folder,
+       r.owner&&'owner~'+r.owner,r.pattern&&'/'+r.pattern+'/'].filter(Boolean).join(' · ')||'—')}</td>
+     <td>${esc(r.cooldown_min)}m</td>
+     <td>${r.enabled?'<span class="pill">on</span>':'<span class="pill grey">off</span>'}</td>
+     <td><span class="row">
+      <button class="btn sm" data-act="tg-rule-toggle" data-id="${esc(r.id)}"
+       data-enabled="${r.enabled?'0':'1'}">${r.enabled?'Disable':'Enable'}</button>
+      <button class="btn sm danger" data-act="tg-rule-del" data-id="${esc(r.id)}">Delete</button>
+     </span></td></tr>`).join('')}</tbody></table></div>`
+   :'<p class="small muted">No rules yet — nothing will be sent until you add one.</p>')
+  +`<form id="tgRuleForm"><div class="formgrid">
+   <div><label>Rule name</label><input name="name" required placeholder="e.g. Critical alerts"></div>
+   <div><label>Trigger</label><select name="trigger_kind">
+    ${TG_TRIGGERS.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></div>
+   <div><label>Severity at least</label><select name="severity_min">
+    <option>info</option><option selected>warning</option><option>critical</option></select></div>
+   <div><label>VM name contains</label><input name="vm_filter" placeholder="Any VM"></div>
+   <div><label>Folder</label><select name="folder"><option value="">All folders</option>
+    ${folders().map(([f])=>`<option>${esc(f)}</option>`).join('')}</select></div>
+   <div><label>Host</label><select name="host_id">${hostOptions('','All hosts')}</select></div>
+   <div><label>Owner contains</label><input name="owner" placeholder="Any owner"></div>
+   <div><label>Text / regex match</label><input name="pattern" placeholder="e.g. failed|error"></div>
+   <div><label>Cooldown (minutes)</label><input name="cooldown_min" type="number"
+     min="0" max="10080" value="30"></div>
+   <div><label>Message template</label><input name="template" id="tgTemplate"
+     placeholder="{icon} {title} — {detail} ({vm} {severity} {time})"></div>
+  </div><div class="actions">
+   <button class="btn primary" type="submit">Add rule</button>
+   <button class="btn" type="button" data-act="tg-preview">Preview template</button>
+   ${S.tgPreview?`<span class="small mono">${esc(S.tgPreview)}</span>`:''}
+  </div></form>`);
+ const hist=card('tg-history','My notification history','',
+  (d.history||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>When</th><th>Title</th><th>Status</th></tr></thead><tbody>
+   ${d.history.map(h=>`<tr><td>${esc(fmtDate(h.sent_at))}</td>
+    <td><b>${esc(h.title)}</b><div class="small muted">${esc(h.detail||'')}</div></td>
+    <td>${esc(h.status)}</td></tr>`).join('')}</tbody></table></div>`
+  :'<p class="small muted">Nothing sent yet.</p>');
+ return settings+rules+hist;}
+
 /* ---------- actions ---------- */
 const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
  suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',power_cycle:'Power cycle',
@@ -2850,7 +2939,22 @@ document.addEventListener('click',async e=>{
     &&el.dataset.act!=='vm-menu'&&el.dataset.act!=='col-menu')
   closePortal();
  const act=el.dataset.act;
- if(act==='filter-clear'){S.filters[el.dataset.scope]={page:1};
+ if(act==='tg-test'){try{const r=await api('/api/telegram/test',
+     {method:'POST',body:{}});toast(r.message);S.telegram=null;loadTelegram();}
+    catch(err){toast(err.message,'err');}}
+  else if(act==='tg-global'){try{await api('/api/telegram/global',
+     {method:'POST',body:{enabled:el.dataset.enabled==='1'}});
+    S.telegram=null;loadTelegram();}catch(err){toast(err.message,'err');}}
+  else if(act==='tg-preview'){try{const r=await api('/api/telegram/preview',
+     {method:'POST',body:{template:document.querySelector('#tgTemplate')?.value||''}});
+    S.tgPreview=r.preview;renderCentre();}catch(err){toast(err.message,'err');}}
+  else if(act==='tg-rule-toggle'){try{await api('/api/telegram/rules/'+el.dataset.id,
+     {method:'PATCH',body:{enabled:el.dataset.enabled==='1'}});
+    S.telegram=null;loadTelegram();}catch(err){toast(err.message,'err');}}
+  else if(act==='tg-rule-del'){try{await api('/api/telegram/rules/'+el.dataset.id,
+     {method:'DELETE'});S.telegram=null;loadTelegram();}
+    catch(err){toast(err.message,'err');}}
+  else if(act==='filter-clear'){S.filters[el.dataset.scope]={page:1};
    reloadScope(el.dataset.scope);renderCentre();}
   else if(act==='filter-page'){const sc=el.dataset.scope;
    S.filters[sc].page=Math.max(1,(S.filters[sc].page||1)+(+el.dataset.dir));
@@ -3241,6 +3345,20 @@ document.addEventListener('submit',async e=>{const form=e.target;
    actionToast(r,'Report definition saved.');
    S.definitions=null;loadDefinitions();
   }catch(err){toast(err.message,'err');}});}
+ else if(form.id==='tgSettingsForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  try{const r=await api('/api/telegram/settings',{method:'POST',body:{
+    enabled:!!form.elements.enabled.checked,bot_token:d.bot_token||'',
+    clear_token:!!form.elements.clear_token.checked,chat_id:d.chat_id||'',
+    quiet_start:d.quiet_start||'',quiet_end:d.quiet_end||''}});
+   toast(r.message);S.telegram=null;loadTelegram();}
+  catch(err){toast(err.message,'err');}}
+ else if(form.id==='tgRuleForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  try{await api('/api/telegram/rules',{method:'POST',body:{...d,
+    cooldown_min:+d.cooldown_min||30,enabled:true}});
+   toast('Rule added');S.telegram=null;loadTelegram();}
+  catch(err){toast(err.message,'err');}}
  else if(form.classList.contains('filterForm')){e.preventDefault();
   const scope=form.dataset.scope;const d=Object.fromEntries(new FormData(form));
   S.filters[scope]={...d,page:1};
