@@ -2394,7 +2394,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
           == "demo-clone" and bool(backup))
-    check("143 version", app.VERSION == "1.4.6")
+    check("143 version", app.VERSION == "1.4.7")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.4.6")
+    check("144 version", app.VERSION == "1.4.7")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.4.6")
+    check("145 version", app.VERSION == "1.4.7")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,8 +2506,45 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION=="1.4.6")
+    check("146 version",app.VERSION=="1.4.7")
 
+
+def test_147_filters():
+    import sqlite3
+    c = sqlite3.connect(":memory:"); c.row_factory = sqlite3.Row
+    c.executescript(app.SCHEMA)
+    c.execute("INSERT INTO vms(vmx_path,name,host_id,folder,owner,tags) "
+              "VALUES('/vm/web-01.vmx','web-01',1,'Production','ops','[\"LAB\"]')")
+    c.execute("INSERT INTO vms(vmx_path,name,host_id,folder,owner,tags) "
+              "VALUES('/vm/db-01.vmx','db-01',1,'Lab','dev','[\"PROD\"]')")
+    for ts,user,act,obj in [
+            ("2026-12-01T10:00:00+00:00","admin","vm.start","web-01"),
+            ("2026-12-10T10:00:00+00:00","operator","vm.stop","db-01"),
+            ("2026-12-15T10:00:00+00:00","admin","vm.start","db-01")]:
+        c.execute("INSERT INTO audit(ts,username,action,obj,detail,ip) "
+                  "VALUES(?,?,?,?,'','')",(ts,user,act,obj))
+    where,args = app.build_filter_where(
+        {"owner":"ops","action":"start"}, app.audit_filter_spec())
+    rows,meta = app.paged(c,"SELECT a.* FROM audit a LEFT JOIN vms v "
+                          "ON v.name=a.obj",where,args,"a.id DESC",1,50)
+    check("147 audit owner+action filter", len(rows)==1 and meta["total"]==1)
+    where,args = app.build_filter_where(
+        {"from":"2026-12-05","to":"2026-12-31","user":"admin"},
+        app.audit_filter_spec())
+    rows,meta = app.paged(c,"SELECT a.* FROM audit a LEFT JOIN vms v "
+                          "ON v.name=a.obj",where,args,"a.id DESC",1,1)
+    check("147 audit date+user+pagination",
+          meta["total"]==1 and meta["pages"]==1 and len(rows)==1)
+    check("147 pagination parse", app.parse_pagination(
+        {"page":"3","per_page":"9999"})==(3,500))
+    html = (Path(__file__).resolve().parent.parent/"index.html").read_text()
+    for needle in ["filterBar('audit'","filterBar('tasks'",
+                   "filterBar('alerts'","filterBar('reports'",
+                   "filterBar('schedRuns'","filterBar('polRuns'",
+                   "filterBar('backupRuns'","Clear all","Save view",
+                   "Export filtered CSV","v=1.4.7"]:
+        check(f"147 ui {needle}", needle in html)
+    check("147 version", app.VERSION=="1.4.7")
 
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
@@ -2519,10 +2556,11 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
     failed = [n for n, ok in PASS if not ok]
     print(f"\n{len(PASS) - len(failed)}/{len(PASS)} checks passed")
     sys.exit(1 if failed else 0)
+

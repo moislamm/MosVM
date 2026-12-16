@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -1045,6 +1045,9 @@ def _vm_matches(vm, filters):
         return False
     if f.get("host_id") and str(vm.get("host_id") or 1) != str(f["host_id"]):
         return False
+    if f.get("vm") and str(f["vm"]).lower() not in str(
+            vm.get("name", "")).lower():
+        return False
     if f.get("q"):
         hay = " ".join(str(vm.get(k, "")) for k in
                        ("name", "guest_os", "ip", "owner", "folder", "vmx_path"))
@@ -1059,6 +1062,20 @@ def build_report(template, vms=None, host=None, audit=None, filters=None,
     vms = [v for v in (vms or []) if _vm_matches(v, filters)]
     host = host or {}
     audit = audit or []
+    f = filters or {}
+    if f.get("from"):
+        audit = [a for a in audit if (a.get("ts") or "") >= f["from"]]
+    if f.get("to"):
+        audit = [a for a in audit if (a.get("ts") or "") <= f["to"]]
+    if f.get("user"):
+        audit = [a for a in audit if f["user"].lower()
+                 in (a.get("username") or "").lower()]
+    if f.get("action"):
+        audit = [a for a in audit if f["action"].lower()
+                 in (a.get("action") or "").lower()]
+    if f.get("vm"):
+        audit = [a for a in audit if f["vm"].lower()
+                 in (a.get("obj") or "").lower()]
     title = REPORT_TEMPLATES.get(template, template)
     if template == "inventory":
         columns = ["Name", "Host", "State", "Guest OS", "IP", "vCPUs",
@@ -1332,6 +1349,9 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT NOT NULL DEFAUL
   ip TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS saved_views(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
   name TEXT NOT NULL DEFAULT '', filters_json TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS filter_views(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
+  scope TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+  filters_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS report_definitions(id INTEGER PRIMARY KEY,
   name TEXT NOT NULL DEFAULT '', template TEXT NOT NULL DEFAULT 'inventory',
   filters_json TEXT NOT NULL DEFAULT '{}', schedule TEXT NOT NULL DEFAULT 'none',
@@ -2136,6 +2156,105 @@ def sftp_write(client, path, text):
             fh.write(text)
     finally:
         sftp.close()
+
+
+# ------------------------------------------------- MosNIC-style filters
+FILTER_KEYS = ("q", "from", "to", "vm", "owner", "user", "username",
+               "action", "status", "severity", "host_id", "folder", "tag")
+
+def parse_pagination(params, default=50, maximum=500):
+    try:
+        page = max(1, int(params.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        per = int(params.get("per_page") or params.get("limit") or default)
+    except (TypeError, ValueError):
+        per = default
+    per = max(1, min(maximum, per))
+    return page, per
+
+def _like(v):
+    return f"%{str(v).replace('%', '').replace('_', '')}%"
+
+def build_filter_where(params, spec):
+    """spec: param -> (sql_fragment_with_?, arg_transform) or
+    ('IN', [cols]) for free-text. Dates compare ISO strings."""
+    where, args = [], []
+    for key, rule in spec.items():
+        val = params.get(key)
+        if val in (None, "", "all"):
+            continue
+        if rule[0] == "IN":
+            cols = rule[1]
+            where.append("(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")")
+            args += [_like(val)] * len(cols)
+        else:
+            where.append(rule[0])
+            args.append(rule[1](val) if len(rule) > 1 and rule[1] else val)
+    return where, args
+
+def paged(c, base_sql, where, args, order, page, per):
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    total = c.execute(f"SELECT COUNT(*) FROM ({base_sql}{clause})",
+                      args).fetchone()[0]
+    rows = c.execute(f"{base_sql}{clause} ORDER BY {order} LIMIT ? OFFSET ?",
+                     (*args, per, (page - 1) * per)).fetchall()
+    return rows, {"total": total, "page": page, "per_page": per,
+                  "pages": max(1, (total + per - 1) // per)}
+
+def audit_filter_spec():
+    return {
+        "q": ("IN", ["a.username", "a.action", "a.obj", "a.detail"]),
+        "from": ("a.ts>=?", None), "to": ("a.ts<=?", None),
+        "vm": ("a.obj LIKE ?", _like),
+        "owner": ("v.owner LIKE ?", _like),
+        "user": ("a.username LIKE ?", _like),
+        "username": ("a.username LIKE ?", _like),
+        "action": ("a.action LIKE ?", _like),
+        "host_id": ("v.host_id=?", lambda v: int(v)),
+        "folder": ("v.folder=?", None),
+        "tag": ("v.tags LIKE ?", lambda v: f'%"{v}"%'),
+    }
+
+def task_filter_spec():
+    return {
+        "q": ("IN", ["t.vm_name", "t.action", "t.kind", "t.message",
+                     "t.requested_by"]),
+        "from": ("t.created_at>=?", None), "to": ("t.created_at<=?", None),
+        "vm": ("t.vm_name LIKE ?", _like),
+        "owner": ("v.owner LIKE ?", _like),
+        "user": ("t.requested_by LIKE ?", _like),
+        "status": ("t.status=?", None),
+        "host_id": ("v.host_id=?", lambda v: int(v)),
+        "folder": ("v.folder=?", None),
+        "tag": ("v.tags LIKE ?", lambda v: f'%"{v}"%'),
+    }
+
+def alert_filter_spec():
+    return {
+        "q": ("IN", ["al.title", "al.detail", "al.category", "v.name"]),
+        "from": ("al.first_seen>=?", None),
+        "to": ("al.first_seen<=?", None),
+        "vm": ("v.name LIKE ?", _like),
+        "owner": ("v.owner LIKE ?", _like),
+        "user": ("al.acked_by LIKE ?", _like),
+        "action": ("al.category LIKE ?", _like),
+        "severity": ("al.severity=?", None),
+        "host_id": ("al.host_id=?", lambda v: int(v)),
+        "folder": ("v.folder=?", None),
+        "tag": ("v.tags LIKE ?", lambda v: f'%"{v}"%'),
+    }
+
+def run_filter_spec(ts_col="started_at", user_col="created_by",
+                    q_cols=("detail",)):
+    return {
+        "q": ("IN", list(q_cols)),
+        "from": (f"{ts_col}>=?", None), "to": (f"{ts_col}<=?", None),
+        "user": (f"{user_col} LIKE ?", _like),
+        "status": ("status=?", None),
+    }
+
 
 # ---- remote path browser (1.4.6) ----
 BROWSE_KINDS = {
@@ -7598,9 +7717,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_schedule_create(c, user, body)
         if path == "/api/schedules/runs" and m == "GET":
             self.require_perm(c, "vms.view")
-            rows = c.execute("SELECT * FROM schedule_runs ORDER BY id DESC "
-                             "LIMIT 100").fetchall()
-            return self.send_json(200, {"runs": [dict(r) for r in rows]})
+            where, args = build_filter_where(params, run_filter_spec())
+            page, per = parse_pagination(params, 100)
+            rows, meta = paged(c, "SELECT * FROM schedule_runs", where,
+                               args, "id DESC", page, per)
+            return self.send_json(200, {"runs": [dict(r) for r in rows],
+                                        **meta})
         sched_match = re.match(r"^/api/schedules/(\d+)(/run)?$", path)
         if sched_match:
             sid = int(sched_match.group(1))
@@ -7638,9 +7760,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_policy_create(c, user, body)
         if path == "/api/snapshot-policies/runs" and m == "GET":
             self.require_perm(c, "vms.view")
-            rows = c.execute("SELECT * FROM policy_runs ORDER BY id DESC "
-                             "LIMIT 100").fetchall()
-            return self.send_json(200, {"runs": [dict(r) for r in rows]})
+            where, args = build_filter_where(params, run_filter_spec())
+            page, per = parse_pagination(params, 100)
+            rows, meta = paged(c, "SELECT * FROM policy_runs", where,
+                               args, "id DESC", page, per)
+            return self.send_json(200, {"runs": [dict(r) for r in rows],
+                                        **meta})
         pol_match = re.match(r"^/api/snapshot-policies/(\d+)(/(run|dry-run))?$",
                              path)
         if pol_match:
@@ -7674,22 +7799,22 @@ class Handler(BaseHTTPRequestHandler):
             self.require_perm(c, "alerts.view")
             evaluate_alerts(c)
             status = params.get("status", "open")
-            if status == "all":
-                rows = c.execute("SELECT * FROM alerts ORDER BY id DESC "
-                                 "LIMIT 300").fetchall()
-            elif status == "open":
-                rows = c.execute(
-                    "SELECT * FROM alerts WHERE status IN "
-                    "('active','acked','snoozed') ORDER BY "
-                    "CASE severity WHEN 'critical' THEN 0 ELSE 1 END, "
-                    "id DESC LIMIT 300").fetchall()
-            else:
-                rows = c.execute("SELECT * FROM alerts WHERE status=? "
-                                 "ORDER BY id DESC LIMIT 300",
-                                 (status,)).fetchall()
+            where, args = build_filter_where(params, alert_filter_spec())
+            if status == "open":
+                where.append("al.status IN ('active','acked','snoozed')")
+            elif status != "all":
+                where.append("al.status=?")
+                args.append(status)
+            page, per = parse_pagination(params, 100)
+            rows, meta = paged(
+                c, "SELECT al.* FROM alerts al "
+                   "LEFT JOIN vms v ON v.id=al.vm_id",
+                where, args,
+                "CASE al.severity WHEN 'critical' THEN 0 ELSE 1 END, "
+                "al.id DESC", page, per)
             return self.send_json(200, {
                 "alerts": [alert_public(r) for r in rows],
-                "settings": alert_settings(c)})
+                "settings": alert_settings(c), **meta})
         if path == "/api/alerts/settings" and m == "POST":
             self.require_perm(c, "alerts.manage")
             return self.api_alert_settings_save(c, user, body)
@@ -7789,18 +7914,17 @@ class Handler(BaseHTTPRequestHandler):
                 reconcile_stale_tasks(c)
             except Exception:
                 pass
-            q = f"%{params.get('q', '')}%"
-            if params.get("status"):
-                rows = c.execute(
-                    "SELECT * FROM tasks WHERE status=? AND (vm_name LIKE ? OR "
-                    "action LIKE ? OR message LIKE ?) ORDER BY id DESC LIMIT 200",
-                    (params["status"], q, q, q)).fetchall()
-            else:
-                rows = c.execute(
-                    "SELECT * FROM tasks WHERE (vm_name LIKE ? OR action LIKE ? "
-                    "OR message LIKE ?) ORDER BY id DESC LIMIT 200",
-                    (q, q, q)).fetchall()
-            return self.send_json(200, {"tasks": [task_public(r) for r in rows]})
+            where, args = build_filter_where(params, task_filter_spec())
+            if params.get("action"):
+                where.append("(t.action LIKE ? OR t.kind LIKE ?)")
+                args += [_like(params["action"])] * 2
+            page, per = parse_pagination(params, 100)
+            rows, meta = paged(
+                c, "SELECT t.* FROM tasks t "
+                   "LEFT JOIN vms v ON v.id=t.vm_id",
+                where, args, "t.id DESC", page, per)
+            return self.send_json(200, {
+                "tasks": [task_public(r) for r in rows], **meta})
 
         if path in ("/api/audit", "/api/audit.csv") and m == "GET":
             self.require_perm(c, "audit.view")
@@ -7826,9 +7950,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_definition_create(c, user, body)
         if path == "/api/reports/runs" and m == "GET":
             self.require_perm(c, "reports.view")
-            rows = c.execute("SELECT * FROM report_runs ORDER BY id DESC "
-                             "LIMIT 100").fetchall()
-            return self.send_json(200, {"runs": [dict(r) for r in rows]})
+            where, args = build_filter_where(params, run_filter_spec(
+                ts_col="created_at", q_cols=("template", "status")))
+            if params.get("action"):
+                where.append("template LIKE ?")
+                args.append(_like(params["action"]))
+            page, per = parse_pagination(params, 100)
+            rows, meta = paged(c, "SELECT * FROM report_runs", where,
+                               args, "id DESC", page, per)
+            return self.send_json(200, {"runs": [dict(r) for r in rows],
+                                        **meta})
         defn = re.match(r"^/api/reports/definitions/(\d+)(/run)?$", path)
         if defn and m == "DELETE" and not defn.group(2):
             self.require_perm(c, "reports.view")
@@ -7841,6 +7972,33 @@ class Handler(BaseHTTPRequestHandler):
             self.require_perm(c, "reports.view")
             return self.api_definition_run(c, user, int(defn.group(1)))
 
+        if path == "/api/filter-views" and m == "GET":
+            scope = params.get("scope", "")
+            rows = c.execute(
+                "SELECT * FROM filter_views WHERE user_id=? AND scope=? "
+                "ORDER BY name", (user["id"], scope)).fetchall()
+            return self.send_json(200, {"views": [
+                {"id": r["id"], "name": r["name"], "scope": r["scope"],
+                 "filters": json.loads(r["filters_json"] or "{}")}
+                for r in rows]})
+        if path == "/api/filter-views" and m == "POST":
+            name = str(body.get("name") or "").strip()
+            scope = str(body.get("scope") or "").strip()
+            if not name or not scope:
+                raise ApiError(400, "View name and scope are required")
+            cur = c.execute(
+                "INSERT INTO filter_views(user_id,scope,name,filters_json,"
+                "created_at) VALUES(?,?,?,?,?)",
+                (user["id"], scope, name,
+                 json.dumps(body.get("filters") or {}), now_iso()))
+            c.commit()
+            return self.send_json(200, {"ok": True, "id": cur.lastrowid})
+        fv = re.match(r"^/api/filter-views/(\d+)$", path)
+        if fv and m == "DELETE":
+            c.execute("DELETE FROM filter_views WHERE id=? AND user_id=?",
+                      (int(fv.group(1)), user["id"]))
+            c.commit()
+            return self.send_json(200, {"ok": True})
         if path == "/api/views" and m == "GET":
             rows = c.execute("SELECT * FROM saved_views WHERE user_id=? "
                              "ORDER BY name", (user["id"],)).fetchall()
@@ -7998,9 +8156,12 @@ class Handler(BaseHTTPRequestHandler):
                 "backups": [backup_public(r) for r in rows]}) or True
         if path == "/api/backups/runs" and m == "GET":
             self.require_perm(c, "vms.view")
-            rows = c.execute("SELECT * FROM backup_runs ORDER BY id DESC "
-                             "LIMIT 100").fetchall()
-            return self.send_json(200, {"runs": [dict(r) for r in rows]}) or True
+            where, args = build_filter_where(params, run_filter_spec())
+            page, per = parse_pagination(params, 100)
+            rows, meta = paged(c, "SELECT * FROM backup_runs", where,
+                               args, "id DESC", page, per)
+            return self.send_json(200, {"runs": [dict(r) for r in rows],
+                                        **meta}) or True
         if path == "/api/backups/tools" and m == "GET":
             self.require_perm(c, "vms.view")
             hid = int(params["host_id"]) if params.get("host_id") else None
@@ -8515,9 +8676,18 @@ class Handler(BaseHTTPRequestHandler):
                                         "tools": tools}) or True
         if path == "/api/ovf/jobs" and m == "GET":
             self.require_perm(c, "vms.view")
-            rows = c.execute("SELECT * FROM ovf_jobs ORDER BY id DESC "
-                             "LIMIT 50").fetchall()
-            return self.send_json(200, {"jobs": [dict(r) for r in rows]}) or True
+            spec = run_filter_spec(ts_col="created_at",
+                                   q_cols=("vm_name", "kind", "detail",
+                                           "source_path", "dest_path"))
+            spec.update({"vm": ("vm_name LIKE ?", _like),
+                         "action": ("kind=?", None),
+                         "host_id": ("host_id=?", lambda v: int(v))})
+            where, args = build_filter_where(params, spec)
+            page, per = parse_pagination(params, 50)
+            rows, meta = paged(c, "SELECT * FROM ovf_jobs", where, args,
+                               "id DESC", page, per)
+            return self.send_json(200, {"jobs": [dict(r) for r in rows],
+                                        **meta}) or True
         if path == "/api/ovf/export" and m == "POST":
             self.require_perm(c, "vms.manage")
             vm = self.get_vm(c, int(body.get("vm_id") or 0))
@@ -10385,25 +10555,13 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ audit API
     def api_audit(self, c, params, csv_out=False):
-        where, args = [], []
-        if params.get("q"):
-            where.append("(username LIKE ? OR action LIKE ? OR obj LIKE ? "
-                         "OR detail LIKE ?)")
-            args += [f"%{params['q']}%"] * 4
-        if params.get("action"):
-            where.append("action LIKE ?")
-            args.append(f"%{params['action']}%")
-        if params.get("username"):
-            where.append("username=?")
-            args.append(params["username"])
-        limit = _int_range(params.get("limit", 200), 1, 5000, "limit") \
-            if params.get("limit") else 200
-        sql = "SELECT * FROM audit"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY id DESC LIMIT ?"
-        rows = c.execute(sql, (*args, limit)).fetchall()
+        where, args = build_filter_where(params, audit_filter_spec())
+        base = ("SELECT a.* FROM audit a "
+                "LEFT JOIN vms v ON v.name=a.obj")
         if csv_out:
+            clause = (" WHERE " + " AND ".join(where)) if where else ""
+            rows = c.execute(base + clause + " ORDER BY a.id DESC LIMIT 5000",
+                             args).fetchall()
             buf = io.StringIO()
             w = csv.writer(buf)
             w.writerow(["id", "ts", "username", "action", "obj", "detail", "ip"])
@@ -10412,7 +10570,10 @@ class Handler(BaseHTTPRequestHandler):
                             r["obj"], r["detail"], r["ip"]])
             return self.send_bytes(200, buf.getvalue(), "text/csv", {
                 "Content-Disposition": 'attachment; filename="mosvm-audit.csv"'})
-        return self.send_json(200, {"audit": [audit_public(r) for r in rows]})
+        page, per = parse_pagination(params, 50)
+        rows, meta = paged(c, base, where, args, "a.id DESC", page, per)
+        return self.send_json(200, {"audit": [audit_public(r) for r in rows],
+                                    **meta})
 
     # ----------------------------------------------------------- report APIs
     def make_report(self, c, user, template, filters):
@@ -10438,7 +10599,8 @@ class Handler(BaseHTTPRequestHandler):
         if fmt not in ("csv", "pdf"):
             raise ApiError(400, "format must be csv or pdf")
         filters = {k: params[k] for k in ("state", "folder", "tag", "owner",
-                                          "q", "host_id", "group_by", "days")
+                                          "q", "host_id", "group_by", "days",
+                                          "from", "to", "vm", "user", "action")
                    if params.get(k)}
         report = self.make_report(c, user, template, filters)
         audit(c, user["username"], "report.export", template,

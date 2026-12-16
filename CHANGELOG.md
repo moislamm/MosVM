@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.7 — MosNIC-style filters everywhere
+
+- Collapsible filter bar (MosSuite style) on Audit, Tasks, Alerts, Reports
+  and snapshot-policy / schedule / backup run histories: date/time range,
+  VM name, owner, user, action/type, severity/status, host, folder, tag
+  and free-text search, with Clear all.
+- Server-side filtering + pagination (total/page/pages) for audit, tasks,
+  alerts and run histories; filtered CSV export for audit/tasks and
+  filtered CSV/PDF for reports (exports now honour the filters).
+- Saved filter views per user per page (save/apply from the filter bar).
+
 ## 1.4.6 — 2026-12-16
 - **Remote path browser**: Browse buttons beside VM folder, ISO
   folder, ISO attach/provision paths, backup target and OVF
