@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.3 — 2026-12-16
+
+- **Console VNC keys stripped on shutdown**: Workstation rewrites
+  the .vmx on shutdown from its in-memory config, dropping
+  `RemoteDisplay.vnc.*` keys added while the VM was running — so
+  enable-VNC → power cycle started the VM with no VNC listening.
+  Power cycle (and start) now re-applies the VNC keys after
+  shutdown completes and before start whenever MosVM has VNC
+  enabled for the VM (.vmx backed up, existing password kept,
+  audited). Refresh warnings now say MosVM re-applies automatically
+  on the next power cycle/start.
+
 ## 1.3.2 — 2026-12-16
 
 - **Stale operation locks**: tasks orphaned by an app restart (e.g. a

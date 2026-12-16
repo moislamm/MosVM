@@ -12,7 +12,7 @@ MosVM fills that gap. It runs in Docker anywhere on your network and drives
 your Workstation host **agentlessly over SSH** using the already-installed
 `vmrun` — **nothing is installed on the Workstation host itself.**
 
-> Current version: **1.3.2**. See [CHANGELOG.md](CHANGELOG.md).
+> Current version: **1.3.3**. See [CHANGELOG.md](CHANGELOG.md).
 
 ![MosVM Enterprise Ops console in dark mode with demo data](docs/screenshots/console-dark.png)
 

@@ -1628,9 +1628,9 @@ def test_132_stale_tasks():
             "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
             "message,requested_by,created_at,started_at) "
             "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
-            (kind, vm_id, "example-vm", action, status, ts, ts))
+            (kind, vm_id, "netbox-muse-clone", action, status, ts, ts))
         c.commit(); return cur.lastrowid
-    vm = {"id": 999001, "name": "example-vm"}
+    vm = {"id": 999001, "name": "netbox-muse-clone"}
     # fresh snapshot task blocks, message names kind+action
     t1 = ins("snapshot", "create", 999001, 60)
     try:
@@ -1665,6 +1665,69 @@ def test_132_stale_tasks():
     c.commit(); c.close()
 
 
+def test_133_vnc_reapply():
+    import inspect
+    # Ordering: shutdown -> re-apply keys -> start, in _power_cycle.
+    src = inspect.getsource(app._power_cycle)
+    check("133 cycle ordering shutdown<reapply<start",
+          src.index('"shutdown"') < src.index("reapply_vnc_keys")
+          < src.index("start_vm_resilient"))
+    src2 = inspect.getsource(app.execute_vm_action)
+    check("133 start reapply before start",
+          src2.index("reapply_vnc_keys") < src2.index("start_vm_resilient"))
+    # Functional: stripped .vmx gets keys restored, password kept.
+    app.init_db()
+    c = app.connect()
+    written = {}
+    orig = (app.sftp_read, app.sftp_write, app.backup_vmx)
+    stripped = ('displayName = "netbox-muse-clone"\n'
+                'memsize = "4096"\n')  # RemoteDisplay stripped
+    app.sftp_read = lambda client, path: stripped
+    app.sftp_write = lambda client, path, text: written.update(text=text)
+    app.backup_vmx = lambda client, path: path + ".mosvm-backup-test"
+    try:
+        vm = {"id": 999002, "name": "netbox-muse-clone",
+              "vmx_path": "/vm/netbox-muse-clone/netbox-muse-clone.vmx",
+              "vnc_enabled": 1, "vnc_port": 5901,
+              "vnc_password_enc": app.encrypt_secret("keep-me-pw")}
+        changed = app.reapply_vnc_keys(c, None, vm,
+                                       {"username": "youruser"})
+        kv = app.parse_vmx(written.get("text", ""))
+        check("133 reapply writes keys", changed
+              and kv.get("remotedisplay.vnc.enabled") == "TRUE"
+              and kv.get("remotedisplay.vnc.port") == "5901"
+              and kv.get("remotedisplay.vnc.ip") == "127.0.0.1")
+        check("133 reapply keeps password",
+              kv.get("remotedisplay.vnc.password") == "keep-me-pw")
+        # Already-correct .vmx: no rewrite.
+        written.clear()
+        app.sftp_read = lambda client, path: app.set_vmx_keys(stripped, {
+            "RemoteDisplay.vnc.enabled": "TRUE",
+            "RemoteDisplay.vnc.port": "5901",
+            "RemoteDisplay.vnc.password": "keep-me-pw",
+            "RemoteDisplay.vnc.ip": "127.0.0.1"})
+        check("133 no rewrite when correct",
+              app.reapply_vnc_keys(c, None, vm,
+                                   {"username": "youruser"}) is False
+              and not written)
+        # Disabled in DB: never writes.
+        vm_off = dict(vm, vnc_enabled=0)
+        app.sftp_read = lambda client, path: stripped
+        check("133 disabled no-op",
+              app.reapply_vnc_keys(c, None, vm_off,
+                                   {"username": "youruser"}) is False
+              and not written)
+        # Audit recorded without password.
+        row = c.execute("SELECT detail FROM audit WHERE "
+                        "action='vm.console.reapply' ORDER BY id DESC "
+                        "LIMIT 1").fetchone()
+        check("133 audit no password", row and "5901" in row[0]
+              and "keep-me-pw" not in row[0], str(row))
+    finally:
+        app.sftp_read, app.sftp_write, app.backup_vmx = orig
+        c.close()
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -1675,7 +1738,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

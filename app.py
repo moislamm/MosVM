@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -2120,8 +2120,9 @@ def refresh_host(c, user, ip="", host_id=None):
                 vnc_port_keep = old["vnc_port"]
                 warnings.append(
                     f"{name}: VNC keys missing from .vmx (Workstation "
-                    "may have rewritten it) — keeping MosVM VNC state; "
-                    "re-enable in Console tab + power cycle to repair")
+                    "rewrote it on shutdown) — keeping MosVM VNC state; "
+                    "MosVM re-applies the keys automatically on the "
+                    "next power cycle/start, then Connect")
             else:
                 vnc_port_keep = None
             try:
@@ -2422,6 +2423,55 @@ def ensure_no_running_task(c, vm, what="operation"):
                        "Clear stale operation.")
 
 # --------------------------------------------------------- VM power actions
+def reapply_vnc_keys(c, client, vm, user, ip=""):
+    """Re-apply RemoteDisplay.vnc.* to the .vmx when DB says VNC on.
+
+    Workstation rewrites the .vmx on shutdown from its in-memory
+    config, stripping RemoteDisplay keys that were added (via SFTP)
+    while the VM was running. So enabling VNC on a running VM and
+    then power-cycling used to start the VM with no VNC at all.
+    Callers must invoke this while the VM is STOPPED, after shutdown
+    completes and before start. Existing password is kept (DB first,
+    then .vmx); a new one is generated+stored only if neither has
+    one. Returns True if keys were (re)written, False if already
+    correct or VNC disabled in DB. Audited; password never logged.
+    """
+    if not vm["vnc_enabled"]:
+        return False
+    port = int(vm["vnc_port"] or 0) or allocate_vnc_port(c)
+    text = sftp_read(client, vm["vmx_path"])
+    kv = parse_vmx(text)
+    password = decrypt_secret(vm["vnc_password_enc"]) \
+        if vm["vnc_password_enc"] else ""
+    if not password:
+        password = kv.get("remotedisplay.vnc.password", "")
+    generated = False
+    if not password:
+        password = secrets.token_urlsafe(12)[:16]
+        generated = True
+    want = {"remotedisplay.vnc.enabled": "TRUE",
+            "remotedisplay.vnc.port": str(port),
+            "remotedisplay.vnc.password": password,
+            "remotedisplay.vnc.ip": "127.0.0.1"}
+    if all(kv.get(k, "").lower() == v.lower() if k.endswith("enabled")
+           else kv.get(k, "") == v for k, v in want.items()):
+        return False
+    backup = backup_vmx(client, vm["vmx_path"])
+    sftp_write(client, vm["vmx_path"], set_vmx_keys(text, {
+        "RemoteDisplay.vnc.enabled": "TRUE",
+        "RemoteDisplay.vnc.port": str(port),
+        "RemoteDisplay.vnc.password": password,
+        "RemoteDisplay.vnc.ip": "127.0.0.1"}))
+    if generated or not vm["vnc_password_enc"] or not vm["vnc_port"]:
+        c.execute("UPDATE vms SET vnc_port=?,vnc_password_enc=? WHERE id=?",
+                  (port, encrypt_secret(password), vm["id"]))
+    audit(c, user["username"], "vm.console.reapply", vm["name"],
+          f"RemoteDisplay.vnc.* re-applied to .vmx before start "
+          f"(loopback port {port}; Workstation had stripped the keys "
+          f"on shutdown; backup {posixpath.basename(backup)})", ip)
+    c.commit()
+    return True
+
 def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
     """Clean shutdown, wait for the vmx process to exit, then start.
 
@@ -2454,6 +2504,10 @@ def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
             raise SSHError("Power cycle timed out waiting for the guest "
                            "to shut down (90s) — the VM was left as-is; "
                            "check the guest or use hard power-off")
+    # VM is stopped now. Workstation rewrote the .vmx on shutdown
+    # from in-memory config, stripping RemoteDisplay keys added
+    # while running — re-apply them BEFORE start (1.3.3).
+    reapply_vnc_keys(c, client, vm, user, ip)
     ok, out, err = start_vm_resilient(c, client, vmrun, vm, user, ip)
     out_all += out or ""
     if not ok:
@@ -2507,6 +2561,10 @@ def execute_vm_action(c, user, vm, action, ip="", override_reason="",
             return _power_cycle(c, client, vmrun, vm, user, task_id,
                                 changed, ip)
         if action == "start":
+            # Re-apply VNC keys stripped by a previous shutdown
+            # rewrite, while stopped, before starting (1.3.3).
+            if vm["vmx_path"] not in running_vmx_paths(client, vmrun):
+                reapply_vnc_keys(c, client, vm, user, ip)
             ok, out, err = start_vm_resilient(c, client, vmrun, vm, user, ip)
             if not ok:
                 raise SSHError(friendly_vmrun_error(err, "start"))
@@ -8767,7 +8825,9 @@ class Handler(BaseHTTPRequestHandler):
         if vm["state"] in ("running", "paused"):
             message += ("; takes effect only after a full power off/on "
                         "— a guest restart is not enough. Use 'Power "
-                        "cycle now' in the Console tab")
+                        "cycle now' in the Console tab (MosVM re-applies "
+                        "the VNC keys after shutdown, before start, "
+                        "because Workstation strips them on shutdown)")
         return self.send_json(200, {"ok": True, "message": message,
                                     "enabled": enabled, "port": port,
                                     "vm": public_vm(c, user,
