@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """MosVM — MosSuite web UI for VMware Workstation (agentless, over SSH).
 
-Runs in Docker on the a Docker host and drives VMware Workstation on a
-Linux Workstation host over SSH using the already-installed ``vmrun -T ws`` plus
+Runs in Docker on the Docker host and drives VMware Workstation on a
+Linux host over SSH using the already-installed ``vmrun -T ws`` plus
 .vmx reads/edits over SFTP. Nothing is installed on the Workstation host.
 
 Single-file stdlib HTTP app. paramiko / argon2-cffi / cryptography exist in
@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.10.1"
+VERSION = "1.10.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -68,7 +68,7 @@ VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
 HELP = {
     "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Workstation host over SSH (vmrun + .vmx files).",
     "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
-    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation ); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
+    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
     "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
     "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Workstation host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab. Open console in new window (Actions menu, Console tab, Screen wall tile or a Multi-console pane) pops the same console into its own standalone window at /console/<vm-id> with minimal chrome, auto-connect, fullscreen and Ctrl+Alt+Del; it needs the same operate permission, counts toward the same console session limits (4 per user, 8 total) and its connect/disconnect are audited as a pop-out.",
     "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
@@ -336,7 +336,7 @@ def build_vmx(name, vcpus=2, ram_mb=4096, guest_os="ubuntu-64",
               network="nat", vmnet="", iso_path="", firmware="bios",
               vnc_enabled=False, vnc_port=None, vnc_password="",
               disk_file=None):
-    """Pure: .vmx text for a blank VM (conservative for Workstation )."""
+    """Pure: .vmx text for a blank VM (conservative for Workstation)."""
     conn = {"bridged": "bridged", "nat": "nat", "hostonly": "hostonly",
             "host-only": "hostonly", "custom": "custom"}.get(str(network or "nat").lower(), "nat")
     lines = [
@@ -12844,11 +12844,11 @@ class Handler(BaseHTTPRequestHandler):
                      "scope": "admin"}],
                 "examples": [
                     "curl -H 'Authorization: Bearer mosvm_…' "
-                    "http://192.168.1.20:8092/api/v1/vms",
+                    "http://192.168.1.100:8092/api/v1/vms",
                     "curl -X POST -H 'Authorization: Bearer mosvm_…' "
                     "-H 'Content-Type: application/json' "
                     "-d '{\"action\":\"start\"}' "
-                    "http://192.168.1.20:8092/api/v1/vms/1/action"]}) or True
+                    "http://192.168.1.100:8092/api/v1/vms/1/action"]}) or True
         # ---- webhooks
         if path == "/api/webhooks" and m == "GET":
             self.require_perm(c, "api.manage")
@@ -15210,7 +15210,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("192.168.1.20"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())

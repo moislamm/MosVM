@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.10.1**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.10.2**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -51,9 +51,13 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Sticky header](docs/screenshots/sticky-header-dark.png) | ![Actions menu](docs/screenshots/actions-menu-compact-dark.png) |
 
+| Manage menu groups (1.10.2) | Manage groups collapsed |
+|---|---|
+| ![Manage groups](docs/screenshots/manage-groups-expanded-dark.png) | ![Manage groups collapsed](docs/screenshots/manage-groups-collapsed-dark.png) |
+
 | Collapsible sidebar sections | Collapsed icon rail |
 |---|---|
-| ![Sidebar sections](docs/screenshots/tree-sections-collapsed-dark.png) | ![Icon rail](docs/screenshots/sidebar-collapsed-dark.png) |
+| ![Sidebar sections](docs/screenshots/tree-sections-collapsed-dark.png) | ![Icon rail](docs/screenshots/manage-groups-rail-dark.png) |
 
 | Collapsible inspector | Inspector expanded |
 |---|---|
@@ -257,7 +261,11 @@ persists in the `mosvm_mosvm-data` volume.
 - **Collapsible sidebar sections (1.4.4)**: Inventory, Folders, Tags,
   Manage and Hosts each collapse/expand independently via chevron
   headers, persisted per section; the icon rail keeps every
-  destination reachable.
+  destination reachable. **Manage regrouped (1.10.2)**
+  into collapsible sub-sections — Workloads, Infrastructure,
+  Operations, Monitoring, Access, Integrations, System — each page
+  in exactly one group, groups with no RBAC-visible items hidden,
+  state persisted.
 - **Console input fix + collapsible sidebar + pinned logs (1.4.1)**:
   console clicks/keys survive the 30s auto-refresh and reconnects
   (canvas listeners delegate to the current session; the inspector is

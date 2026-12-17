@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.10.2 — Manage menu regrouped
+
+- The flat Manage list is regrouped into collapsible sub-sections:
+  **Workloads** (Virtual Machines, Screen wall, Multi-console,
+  Provision, Snapshots, OVF & migration), **Infrastructure** (Hosts,
+  Virtual switches, ISO library, Templates), **Operations** (Backups,
+  Schedules & autostart, Snapshot policies, Patch compliance,
+  Maintenance & windows), **Monitoring** (Alerts, Logs & audit,
+  Reports & schedules, Tasks, Chargeback), **Access** (Users &
+  roles, Approvals, Identity (SSO/TOTP)), **Integrations** (Telegram
+  notifications, Syslog streaming, API & webhooks) and **System**
+  (Host & SSH settings, Help).
+- Every page appears in exactly one group (test-enforced); groups
+  whose items are all hidden by RBAC are not rendered. Sub-section
+  collapse state persists per browser; the icon rail keeps every
+  destination reachable with tooltips. Command palette unchanged.
+
 ## 1.10.1 — vSwitch discovery: vmnet-bridge uplinks
 
 - Live discovery showed custom bridged VMnets are absent from
@@ -698,7 +715,7 @@ opt-in or read-only until used.
 
 - First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
 - Agentless SSH/`vmrun -T ws` engine for VMware Workstation on Linux
-  Linux; SSH password and private-key auth, encrypted secrets, host-key
+  Workstation; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
   `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
@@ -710,4 +727,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.20: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.
