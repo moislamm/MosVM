@@ -2,7 +2,7 @@
 """MosVM — MosSuite web UI for VMware Workstation (agentless, over SSH).
 
 Runs in Docker on the Docker host and drives VMware Workstation on a
-Linux host over SSH using the already-installed ``vmrun -T ws`` plus
+Linux Workstation host over SSH using the already-installed ``vmrun -T ws`` plus
 .vmx reads/edits over SFTP. Nothing is installed on the Workstation host.
 
 Single-file stdlib HTTP app. paramiko / argon2-cffi / cryptography exist in
@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -5221,7 +5221,158 @@ def execute_vm_action(c, user, vm, action, ip="", override_reason="",
             except Exception:
                 pass
 
-def execute_snapshot_op(c, user, vm, op, snap_name, ip=""):
+
+# --------------------------------- snapshot timeout/reuse (1.11.1)
+# A running VM with several GB of RAM writes a multi-GB .vmem file
+# during snapshot; on a busy/nearly-full datastore that legitimately
+# takes many minutes. The old hard 180s SSH timeout declared failure
+# while vmrun kept going and completed on the host, leaving orphan
+# snapshots and a failed patch run. Default is now 30 minutes,
+# configurable in Patch compliance settings.
+def snapshot_timeout_s(c):
+    try:
+        mins = int(get_setting(c, "snapshot_timeout_minutes", "30") or 30)
+    except (TypeError, ValueError):
+        mins = 30
+    return max(1, min(240, mins)) * 60
+
+def _is_timeout_error(exc):
+    return "timed out" in str(exc).lower()
+
+def _snapshot_names(snaps):
+    return [x.get("name", "") if isinstance(x, dict) else str(x)
+            for x in (snaps or [])]
+
+def verify_snapshot_op(c, client, cfg, vmrun, vm, op, snap_name):
+    """After an SSH timeout, ask the host what actually happened.
+
+    Returns (verified: bool, snaps, client). Create is verified when
+    the snapshot now exists; delete when it no longer does. Revert
+    cannot be verified from listSnapshots, so it stays unverified.
+    A fresh SSH connection is tried if the timed-out one is dead.
+    """
+    snaps = None
+    for attempt in range(2):
+        try:
+            rc, out, _e = ssh_exec(
+                client, " ".join(shlex.quote(x) for x in
+                                 [vmrun, "-T", "ws", "listSnapshots",
+                                  vm["vmx_path"]]), timeout=60)
+            if rc == 0:
+                snaps = parse_snapshot_list(out)
+                c.execute("UPDATE vms SET snapshot_count=?,"
+                          "snapshots_json=? WHERE id=?",
+                          (len(snaps), json.dumps(snaps), vm["id"]))
+                c.commit()
+                break
+            snaps = None
+        except Exception:
+            snaps = None
+        if attempt == 0:
+            try:
+                client.close()
+            except Exception:
+                pass
+            try:
+                client, _fp = ssh_connect(cfg)
+            except Exception:
+                break
+    if snaps is None:
+        return False, _json_list(vm["snapshots_json"]), client
+    names = _snapshot_names(snaps)
+    if op == "create":
+        return snap_name in names, snaps, client
+    if op == "delete":
+        return snap_name not in names, snaps, client
+    return False, snaps, client
+
+_PREPATCH_RE = re.compile(r"^mosvm-prepatch-(\d{8})-(\d{6})$")
+
+def prepatch_snapshot_time(name):
+    m = _PREPATCH_RE.match(str(name or ""))
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1) + m.group(2),
+                                 "%Y%m%d%H%M%S").replace(
+                                     tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+def find_reusable_prepatch(c, vm, max_age_hours=None, snaps=None,
+                           now=None):
+    """Newest mosvm-prepatch-* snapshot young enough to reuse.
+
+    Pure given `snaps` (defaults to the VM's cached snapshot list).
+    Not reusable if a patch remediation already succeeded after the
+    snapshot was taken (rollback would undo that patch run too).
+    Returns {"name","age_hours","taken_at"} or None.
+    """
+    if max_age_hours is None:
+        max_age_hours = patch_settings(c)["prepatch_reuse_hours"]
+    if not max_age_hours or int(max_age_hours) <= 0:
+        return None
+    if snaps is None:
+        snaps = _json_list(vm["snapshots_json"])
+    now = now or datetime.now(timezone.utc)
+    best = None
+    for name in _snapshot_names(snaps):
+        taken = prepatch_snapshot_time(name)
+        if not taken:
+            continue
+        age_h = (now - taken).total_seconds() / 3600.0
+        if age_h < 0 or age_h > float(max_age_hours):
+            continue
+        if best is None or taken > best[0]:
+            best = (taken, name, age_h)
+    if not best:
+        return None
+    taken, name, age_h = best
+    try:
+        row = c.execute(
+            "SELECT MAX(finished_at) FROM patch_runs WHERE vm_id=? "
+            "AND kind='remediate' AND status='success' AND dry_run=0",
+            (vm["id"],)).fetchone()
+        last_ok = row[0] if row else None
+        if last_ok:
+            when = datetime.fromisoformat(last_ok)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if when > taken:
+                return None
+    except Exception:
+        pass
+    return {"name": name, "age_hours": round(age_h, 2),
+            "taken_at": taken.isoformat()}
+
+def refresh_vm_snapshots_live(c, vm):
+    """Best-effort live listSnapshots refresh; cached list on failure.
+    Used before patch remediation so a snapshot vmrun completed after
+    an earlier MosVM timeout is seen (and reused) instead of missed.
+    """
+    try:
+        _row, cfg = require_host(c, vm_host_id(vm))
+        client, _fp = ssh_connect(cfg)
+        try:
+            vmrun = resolve_vmrun(client, cfg)
+            rc, out, _e = ssh_exec(
+                client, " ".join(shlex.quote(x) for x in
+                                 [vmrun, "-T", "ws", "listSnapshots",
+                                  vm["vmx_path"]]), timeout=60)
+            if rc == 0:
+                snaps = parse_snapshot_list(out)
+                c.execute("UPDATE vms SET snapshot_count=?,"
+                          "snapshots_json=? WHERE id=?",
+                          (len(snaps), json.dumps(snaps), vm["id"]))
+                c.commit()
+                return snaps
+        finally:
+            client.close()
+    except Exception:
+        pass
+    return _json_list(vm["snapshots_json"])
+
+def execute_snapshot_op(c, user, vm, op, snap_name, ip="", progress_cb=None, timeout_s=None):
     """op: create|revert|delete. Returns result dict; raises ApiError."""
     if not valid_snapshot_name(snap_name or ""):
         raise ApiError(400, "Invalid snapshot name")
@@ -5238,26 +5389,62 @@ def execute_snapshot_op(c, user, vm, op, snap_name, ip=""):
         vmrun = resolve_vmrun(client, cfg)
         cmd = " ".join(shlex.quote(x) for x in
                        [vmrun, "-T", "ws", vmrun_op, vm["vmx_path"], snap_name])
-        rc, out, err = ssh_exec(client, cmd, timeout=180)
+        timeout_s = int(timeout_s or snapshot_timeout_s(c))
+        verified_note = ""
+        stop_beat = threading.Event()
+        started = time.monotonic()
+        def _beat():
+            while not stop_beat.wait(15):
+                elapsed = int(time.monotonic() - started)
+                msg = (f"{op} snapshot {snap_name} on {vm['name']} "
+                       f"— {elapsed}s elapsed "
+                       f"(timeout {timeout_s // 60} min)")
+                try:
+                    with connect() as cc:
+                        cc.execute(
+                            "UPDATE tasks SET message=? WHERE id=?",
+                            (msg[:500], task_id))
+                        cc.commit()
+                except Exception:
+                    pass
+                if progress_cb:
+                    try:
+                        progress_cb(elapsed)
+                    except Exception:
+                        pass
+        beat = threading.Thread(target=_beat, daemon=True)
+        beat.start()
+        try:
+            rc, out, err = ssh_exec(client, cmd, timeout=timeout_s)
+        except SSHError as exc:
+            stop_beat.set()
+            if not _is_timeout_error(exc):
+                raise
+            # vmrun may still be working (or may have finished) on
+            # the host: verify before declaring failure.
+            ok, snaps, client = verify_snapshot_op(
+                c, client, cfg, vmrun, vm, op, snap_name)
+            if not ok:
+                raise SSHError(
+                    f"Snapshot {op} timed out after {timeout_s}s and "
+                    f"could not be verified via listSnapshots — "
+                    f"vmrun may still be running on the host; check "
+                    f"the VM's snapshots before retrying")
+            verified_note = (f" (SSH timed out after {timeout_s}s; "
+                             f"verified via listSnapshots)")
+            rc, out, err = 0, "", ""
+            snaps = refresh_snapshots(c, client, vmrun, vm)
+            return _finish_snapshot_op(
+                c, user, vm, op, snap_name, task_id, snaps, out,
+                verified_note, ip)
+        finally:
+            stop_beat.set()
         if rc != 0:
             raise SSHError((err or out).strip()[:500] or
                            f"vmrun {vmrun_op} failed (exit {rc})")
         snaps = refresh_snapshots(c, client, vmrun, vm)
-        if op == "revert":
-            c.execute("UPDATE vms SET state='stopped' WHERE id=?", (vm["id"],))
-            c.commit()
-        message = f"Snapshot '{snap_name}' {op} completed on {vm['name']}"
-        finish_task(c, task_id, True, message, out)
-        audit(c, user["username"], f"snapshot.{op}", vm["name"],
-              f"snapshot '{snap_name}'", ip)
-        c.commit()
-        emit_webhook_event(c, "vm.snapshot",
-                           {"vm": vm["name"], "vm_id": vm["id"],
-                            "op": op, "snapshot": snap_name,
-                            "by": user["username"]})
-        fresh = c.execute("SELECT * FROM vms WHERE id=?", (vm["id"],)).fetchone()
-        return {"ok": True, "task_id": task_id, "message": message,
-                "snapshots": snaps, "vm": public_vm(c, user, fresh)}
+        return _finish_snapshot_op(c, user, vm, op, snap_name, task_id,
+                                   snaps, out, verified_note, ip)
     except (SSHError, ApiError) as exc:
         msg = exc.message if isinstance(exc, ApiError) else str(exc)
         finish_task(c, task_id, False, msg)
@@ -5271,6 +5458,25 @@ def execute_snapshot_op(c, user, vm, op, snap_name, ip=""):
                 client.close()
             except Exception:
                 pass
+
+def _finish_snapshot_op(c, user, vm, op, snap_name, task_id, snaps, out,
+                    verified_note, ip):
+    if op == "revert":
+        c.execute("UPDATE vms SET state='stopped' WHERE id=?", (vm["id"],))
+        c.commit()
+    message = (f"Snapshot '{snap_name}' {op} completed on "
+               f"{vm['name']}{verified_note}")
+    finish_task(c, task_id, True, message, out)
+    audit(c, user["username"], f"snapshot.{op}", vm["name"],
+          f"snapshot '{snap_name}'", ip)
+    c.commit()
+    emit_webhook_event(c, "vm.snapshot",
+                       {"vm": vm["name"], "vm_id": vm["id"],
+                        "op": op, "snapshot": snap_name,
+                        "by": user["username"]})
+    fresh = c.execute("SELECT * FROM vms WHERE id=?", (vm["id"],)).fetchone()
+    return {"ok": True, "task_id": task_id, "message": message,
+            "snapshots": snaps, "vm": public_vm(c, user, fresh)}
 
 def execute_delete_vm(c, user, vm, ip=""):
     row, cfg = require_host(c, vm_host_id(vm))
@@ -5363,11 +5569,22 @@ def execute_clone(c, user, source, name, mode="full", snapshot=None,
             snapshot = ("mosvm-linked-"
                         + datetime.now(timezone.utc).strftime(
                             "%Y%m%d-%H%M%S"))
-            rc, out, err = ssh_exec(
-                client, " ".join(shlex.quote(x) for x in
-                                 [vmrun, "-T", "ws", "snapshot",
-                                  source["vmx_path"], snapshot]),
-                timeout=900)
+            try:
+                rc, out, err = ssh_exec(
+                    client, " ".join(shlex.quote(x) for x in
+                                     [vmrun, "-T", "ws", "snapshot",
+                                      source["vmx_path"], snapshot]),
+                    timeout=snapshot_timeout_s(c))
+            except SSHError as exc:
+                if not _is_timeout_error(exc):
+                    raise
+                ok, _snaps, client = verify_snapshot_op(
+                    c, client, cfg, vmrun, source, "create", snapshot)
+                if not ok:
+                    raise SSHError(
+                        "Auto-snapshot for linked clone timed out and "
+                        "could not be verified via listSnapshots")
+                rc, out, err = 0, "", ""
             if rc != 0:
                 raise SSHError(
                     "Could not snapshot the current state for the linked "
@@ -9574,6 +9791,10 @@ def patch_settings(c):
         "cache_allowlist": [x.strip().lower() for x in get_setting(
             c, "patch_cache_allowlist", "").split(",") if x.strip()],
         "cache_token_set": bool(get_setting(c, "patch_cache_token", "")),
+        "snapshot_timeout_minutes": max(1, min(240, gi(
+            "snapshot_timeout_minutes", 30))),
+        "prepatch_reuse_hours": max(0, min(720, gi(
+            "prepatch_reuse_hours", 24))),
     }
 
 def validate_patch_settings(body, existing):
@@ -9611,6 +9832,12 @@ def validate_patch_settings(body, existing):
         if not re.match(r"^[a-z0-9.-]+$", host.lower()):
             raise ApiError(400, f"Invalid allowlist host suffix: {host}")
     out["cache_allowlist"] = allow.lower()[:1000]
+    out["snapshot_timeout_minutes"] = _int_range(
+        b.get("snapshot_timeout_minutes", 30), 1, 240,
+        "snapshot_timeout_minutes")
+    out["prepatch_reuse_hours"] = _int_range(
+        b.get("prepatch_reuse_hours", 24), 0, 720,
+        "prepatch_reuse_hours")
     return out
 
 def save_patch_settings(c, f):
@@ -9628,6 +9855,8 @@ def save_patch_settings(c, f):
         "cache_retention_days": "patch_cache_retention_days",
         "cache_path": "patch_cache_path",
         "cache_allowlist": "patch_cache_allowlist",
+        "snapshot_timeout_minutes": "snapshot_timeout_minutes",
+        "prepatch_reuse_hours": "prepatch_reuse_hours",
     }
     for k, sk in mapping.items():
         v = f[k]
@@ -9692,6 +9921,7 @@ def patch_rows(c, filters=None):
     rows = c.execute(
         "SELECT v.id AS vm_id, v.name AS vm_name, v.folder, v.owner, "
         "v.state, v.ip, v.guest_os, v.host_id, v.critical, v.tags, "
+        "v.snapshots_json, "
         "v.guest_pass_enc, h.name AS host_name, p.* "
         "FROM vms v LEFT JOIN hosts h ON h.id=v.host_id "
         "LEFT JOIN patch_status p ON p.vm_id=v.id "
@@ -9727,6 +9957,10 @@ def patch_rows(c, filters=None):
             "rag": rag, "waiver_until": waiver["expires_at"] if waiver else "",
             "waiver_reason": waiver["reason"] if waiver else "",
             "packages": packages[:100], **status,
+            "reusable_prepatch": find_reusable_prepatch(
+                c, {"id": d["vm_id"],
+                    "snapshots_json": d.get("snapshots_json") or "[]"},
+                cfg["prepatch_reuse_hours"]),
         }
         if not row["detail"] and rag == "unknown":
             row["detail"] = ("No guest credentials in vault"
@@ -10422,6 +10656,33 @@ class PatchProgress:
             if row and row[0]:
                 raise PatchCancelled("Cancelled by user")
 
+    def snapshot_heartbeat(self, snap, elapsed):
+        """Elapsed note during a long snapshot, from the heartbeat
+        thread: persist via a fresh DB connection (sqlite objects
+        are thread-bound) and keep the in-memory output in sync."""
+        line = f"Snapshot {snap} still creating — {elapsed}s elapsed"
+        self._output = (self._output + line + "\n")[-30000:]
+        try:
+            with connect() as cc:
+                cc.execute(
+                    "UPDATE patch_runs SET output=?,updated_at=? "
+                    "WHERE id=?",
+                    (redact_text(self._output)[-30000:], now_iso(),
+                     self.run_id))
+                cc.execute(
+                    "INSERT INTO patch_run_events(run_id,ts,stage,"
+                    "progress,current_package,message,line) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (self.run_id, now_iso(), self.stage, self.progress,
+                     self.package, line[:500], line[:4000]))
+                if self.task_id:
+                    cc.execute(
+                        "UPDATE tasks SET message=? WHERE id=?",
+                        (line[:500], self.task_id))
+                cc.commit()
+        except Exception:
+            pass
+
     def finish(self, status, detail, output=""):
         if output:
             for ln in str(output).splitlines()[-200:]:
@@ -10595,6 +10856,13 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                                            dry_run=True)
         prog = PatchProgress(c, run_id, task_id, "remediate")
         prog.stage_to("snapshot", 20, "Dry run — guest not contacted")
+        reuse = find_reusable_prepatch(c, vm, cfg["prepatch_reuse_hours"])
+        if reuse:
+            plan = dict(plan)
+            plan["steps"] = [f"reuse recent pre-patch snapshot "
+                             f"{reuse['name']} ({reuse['age_hours']}h "
+                             f"old)"] + plan["steps"][1:]
+            plan["reusable_prepatch"] = reuse
         detail = "dry-run plan: " + "; ".join(plan["steps"])
         prog.finish("success", detail)
         audit(c, user["username"], "patch.remediate", vm["name"],
@@ -10628,16 +10896,44 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
     if vm["state"] not in ("running", "paused"):
         raise ApiError(409, f"VM is {vm['state']}; start it before "
                             "patching")
-    snap = "mosvm-prepatch-" + datetime.now(timezone.utc).strftime(
-        "%Y%m%d-%H%M%S")
+    # Reuse a recent pre-patch snapshot (e.g. one vmrun completed
+    # after an earlier MosVM timeout) instead of creating another
+    # multi-GB memory snapshot. Live-refresh the list first so a
+    # snapshot MosVM never recorded is still seen.
+    reusable = None
+    if not body.get("force_new_snapshot"):
+        snaps_live = refresh_vm_snapshots_live(c, vm)
+        reusable = find_reusable_prepatch(
+            c, vm, cfg["prepatch_reuse_hours"], snaps=snaps_live)
+    snap_reused = bool(reusable)
+    snap = reusable["name"] if reusable else (
+        "mosvm-prepatch-" + datetime.now(timezone.utc).strftime(
+            "%Y%m%d-%H%M%S"))
     run_id, task_id = _patch_start_run(c, user, vm, "remediate",
                                        snapshot_name=snap)
     prog = PatchProgress(c, run_id, task_id, "remediate")
     try:
-        prog.stage_to("snapshot", 5, f"Creating snapshot {snap}",
-                      cancel_safe=False)
-        execute_snapshot_op(c, user, vm, "create", snap, ip)
-        prog.stage_to("download", 12, "Snapshot complete; preparing "
+        if snap_reused:
+            prog.stage_to(
+                "snapshot", 10,
+                f"Reusing recent pre-patch snapshot {snap} "
+                f"({reusable['age_hours']}h old, reuse window "
+                f"{cfg['prepatch_reuse_hours']}h) — no new snapshot",
+                cancel_safe=False)
+            audit(c, user["username"], "patch.snapshot_reuse",
+                  vm["name"], f"reused {snap} "
+                  f"({reusable['age_hours']}h old)", ip)
+            c.commit()
+        else:
+            prog.stage_to("snapshot", 5, f"Creating snapshot {snap} "
+                          f"(timeout {cfg['snapshot_timeout_minutes']} "
+                          f"min; large running VMs can take several "
+                          f"minutes)", cancel_safe=False)
+            execute_snapshot_op(
+                c, user, vm, "create", snap, ip,
+                progress_cb=lambda elapsed:
+                    prog.snapshot_heartbeat(snap, elapsed))
+        prog.stage_to("download", 12, "Snapshot ready; preparing "
                       "guest patch", cancel_safe=True)
         if transport is not None:
             output = transport(vm, username, password, plan)
@@ -10694,7 +10990,8 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                           cancel_safe=True)
             check = execute_patch_check(c, user, vm, ip=ip)
             row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
-        detail = (f"patched; snapshot {snap}; "
+        detail = (f"patched; snapshot {snap}"
+                  f"{' (reused)' if snap_reused else ''}; "
                   f"{'rebooted; ' if rebooted else ''}"
                   f"re-check: {check.get('message', '')}")
         prog.finish("success", detail, str(output))
@@ -10702,7 +10999,7 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
               detail, ip)
         c.commit()
         return {"ok": True, "run_id": run_id, "task_id": task_id,
-                "snapshot_name": snap,
+                "snapshot_name": snap, "snapshot_reused": snap_reused,
                 "rebooted": rebooted, "patch": row,
                 "rollback": {"snapshot_name": snap,
                              "endpoint": f"/api/patch/vms/{vm['id']}/rollback"},
@@ -13249,11 +13546,11 @@ class Handler(BaseHTTPRequestHandler):
                      "scope": "admin"}],
                 "examples": [
                     "curl -H 'Authorization: Bearer mosvm_…' "
-                    "http://192.168.1.100:8092/api/v1/vms",
+                    "http://192.168.1.20:8092/api/v1/vms",
                     "curl -X POST -H 'Authorization: Bearer mosvm_…' "
                     "-H 'Content-Type: application/json' "
                     "-d '{\"action\":\"start\"}' "
-                    "http://192.168.1.100:8092/api/v1/vms/1/action"]}) or True
+                    "http://192.168.1.20:8092/api/v1/vms/1/action"]}) or True
         # ---- webhooks
         if path == "/api/webhooks" and m == "GET":
             self.require_perm(c, "api.manage")
@@ -15615,7 +15912,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.20"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())

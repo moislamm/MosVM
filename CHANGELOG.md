@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.11.1 — Snapshot timeout + pre-patch snapshot reuse
+
+- Snapshot create/revert/delete SSH timeout raised from a hard 180s
+  to 30 minutes by default (configurable 1–240 min in Patch
+  compliance settings; applies to patch pre-patch snapshots, general
+  snapshot operations and linked-clone auto-snapshots). A running VM
+  with several GB of RAM writes a multi-GB memory file during
+  snapshot and can legitimately take many minutes; MosVM previously
+  declared failure at 180s while vmrun completed on the host.
+- On SSH timeout MosVM now verifies via `listSnapshots` (fresh
+  connection if needed) before declaring failure: create is success
+  if the snapshot exists, delete if it is gone, with the verification
+  noted in the result/audit. Unverified timeouts say vmrun may still
+  be running and to check before retrying.
+- Patch remediation reuses a recent `mosvm-prepatch-*` snapshot
+  (default within 24h, configurable, 0 = never) instead of creating
+  another, after live-refreshing the snapshot list so one completed
+  after an earlier timeout is seen. Not reused if a patch already
+  succeeded after it. UI notes the reuse; dry-run plan shows it;
+  `force_new_snapshot` bypasses.
+- Snapshot stage shows elapsed time live (heartbeat every 15s in
+  patch progress, task message and run events).
+
 ## 1.11.0 — Live patch progress
 
 - Patch check/remediation now stream progress live: per-VM progress
@@ -760,4 +783,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.20: HTTP 8092, HTTPS 8446.
