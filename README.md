@@ -59,6 +59,18 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Inspector collapsed](docs/screenshots/inspector-collapsed-dark.png) | ![Inspector expanded](docs/screenshots/inspector-expanded-dark.png) |
 
+| Enterprise report builder | Report charts (live preview) |
+|---|---|
+| ![Report builder](docs/screenshots/reports-builder-controls-dark.png) | ![Report charts](docs/screenshots/reports-charts-dark.png) |
+
+| Report PDF cover | Report PDF charts |
+|---|---|
+| ![Report PDF cover](docs/screenshots/reports-pdf-cover-dark.png) | ![Report PDF charts](docs/screenshots/reports-pdf-charts-dark.png) |
+
+| Report PDF table (no truncation) | Report preview (light theme) |
+|---|---|
+| ![Report PDF table](docs/screenshots/reports-pdf-table-dark.png) | ![Report light](docs/screenshots/reports-builder-light.png) |
+
 | Syslog streaming | Telegram notifications (per user) |
 |---|---|
 | ![Syslog streaming](docs/screenshots/syslog-dark.png) | ![Telegram](docs/screenshots/telegram-dark.png) |
