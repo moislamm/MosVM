@@ -459,7 +459,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.8.0" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.9.0" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -509,7 +509,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,patch:null,patchFilters:{},listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
  networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
@@ -926,7 +926,7 @@ const PAGES=[['vms','Virtual Machines'],['wall','Screen wall'],
  ['consoles','Multi-console'],['hosts','Hosts'],['provision','Provision'],
  ['templates','Templates'],['isos','ISO library'],['networks','Networks'],
  ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
- ['policies','Snapshot policies'],['alerts','Alerts'],
+ ['policies','Snapshot policies'],['patch','Patch compliance'],['alerts','Alerts'],
  ['telegram','Telegram notifications'],['syslog','Syslog streaming'],
  ['backups','Backups'],['maintenance','Maintenance & windows'],
  ['chargeback','Chargeback'],['ovf','OVF & migration'],
@@ -942,6 +942,7 @@ function pageVisible(p){if(p==='users')return can('users.manage');
  if(p==='alerts')return can('alerts.view');
  if(p==='api')return can('api.manage')||can('vms.view');
  if(p==='syslog')return can('settings.manage');
+ if(p==='patch')return can('patch.view');
  return true;}
 function renderShell(){const u=S.user||{};
  $('#app').innerHTML=`
@@ -1162,10 +1163,10 @@ function hostForm(prefix){const h={...host(),...(S.hostDraft[prefix]||{})};
     placeholder="Leave blank if none / to keep saved" ${ro?'disabled':''}>`}
   <div class="formgrid">
    <div><label>VM folder</label>
-    <span class="pathrow"><input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/vmware')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+    <span class="pathrow"><input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/VMWare')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>ISO folder</label>
-    <span class="pathrow"><input name="iso_folder" value="${esc(h.iso_folder||'/home/you/vmware')}"
-     placeholder="/home/you/vmware" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+    <span class="pathrow"><input name="iso_folder" value="${esc(h.iso_folder||'/home/you/VMWare')}"
+     placeholder="/home/you/VMWare" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>vmrun path</label>
     <input name="vmrun_path" value="${esc(h.vmrun_path||'')}" placeholder="Auto-detect" ${ro?'disabled':''}></div>
    <div><label>Saved host key fingerprint</label>
@@ -1214,7 +1215,7 @@ function renderCentre(){const el=$('#centre');if(!el)return;
   alerts:viewAlerts,backups:viewBackups,maintenance:viewMaintenance,
   chargeback:viewChargeback,ovf:viewOvf,api:viewApi,identity:viewIdentity,
   reports:viewReports,logs:viewLogs,users:viewUsers,
-  approvals:viewApprovals,tasks:viewTasks,host:viewHost,telegram:viewTelegram,syslog:viewSyslog,
+  approvals:viewApprovals,tasks:viewTasks,host:viewHost,telegram:viewTelegram,syslog:viewSyslog,patch:viewPatch,
   help:viewHelp}[S.page]||viewVms;
  try{el.innerHTML=maintenanceBanner()+fn();}
  catch(err){/* never leave a stale/wrong centre on a render fault */
@@ -1247,7 +1248,8 @@ function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='identity'&&S.identity===null)loadIdentity();
  if(S.page==='ovf'&&S.ovfJobs===null)loadOvf();
  if(S.page==='telegram'&&S.telegram===null)loadTelegram();
- if(S.page==='syslog'&&S.syslog===null)loadSyslog();}
+ if(S.page==='syslog'&&S.syslog===null)loadSyslog();
+ if(S.page==='patch'&&S.patch===null)loadPatch();}
 function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
@@ -2412,7 +2414,7 @@ function viewProvision(){if(!can('vms.provision'))
       </select></div>
     </div>`
    :`<label>ISO path on the host</label>
-     <span class="pathrow"><input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/vmware')+'/ubuntu-24.04.iso')}">${browseBtn('iso')}</span>
+     <span class="pathrow"><input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/VMWare')+'/ubuntu-24.04.iso')}">${browseBtn('iso')}</span>
      <datalist id="isoList">${(S.isos||[]).map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
      <p class="small muted">Path as seen on the Workstation host${host().iso_folder?' (ISO folder: <span class="mono">'+esc(host().iso_folder)+'</span>)':''}. Leave blank for a truly blank VM.</p>
      <label>Guest OS hint</label><input name="guest_os" placeholder="e.g. Ubuntu 64-bit">`}
@@ -2470,7 +2472,8 @@ function viewSnapshots(){const list=sortedRows(vms(),'snapshots',
 const REPORT_TEMPLATES=[['inventory','VM inventory'],['host_capacity','Host capacity'],
  ['capacity_trend','Capacity trend'],
  ['snapshot_age','Snapshot age'],['user_activity','User activity'],
- ['power_events','Power events'],['chargeback','Ownership, usage & chargeback']];
+ ['power_events','Power events'],['chargeback','Ownership, usage & chargeback'],
+ ['patch_compliance','Patch compliance & cache']];
 const REPORT_PALETTES={
  vibrant:['#14b8a6','#38bdf8','#a78bfa','#f472b6','#fbbf24','#34d399','#fb7185','#60a5fa','#facc15','#2dd4bf'],
  teal:['#0d9488','#14b8a6','#2dd4bf','#0891b2','#22d3ee','#0f766e','#5eead4','#0369a1','#34d399','#67e8f9'],
@@ -3011,7 +3014,7 @@ function hostAdminForm(h){
  return `<form id="hostAdminForm" data-id="${h?esc(h.id):''}">
   <div class="formgrid">
    <div><label>Display name</label><input name="name" value="${esc(h?.name||'')}"
-     placeholder="e.g. Workstation host" ${ro?'disabled':''}></div>
+     placeholder="e.g. Linux workstation" ${ro?'disabled':''}></div>
    <div><label>Host address</label><input name="address" required
      value="${esc(h?.address||'')}" placeholder="192.168.1.10" ${ro?'disabled':''}></div>
    <div><label>SSH port</label><input name="port" type="number" min="1" max="65535"
@@ -3033,7 +3036,7 @@ function hostAdminForm(h){
   <input name="passphrase" type="password" autocomplete="new-password" ${ro?'disabled':''}>
   <div class="formgrid">
    <div><label>VM folder</label><span class="pathrow"><input name="vm_folder" required
-     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/VMWare" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>ISO folder</label><span class="pathrow"><input name="iso_folder"
      value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>vmrun path</label><input name="vmrun_path"
@@ -3748,6 +3751,145 @@ function viewSyslog(){const d=S.syslog;
   :'<p class="small muted">Nothing streamed yet.</p>');
  return list+form+hist;}
 
+/* ---------- Patch compliance & cache (1.9.0) ---------- */
+async function loadPatch(){try{
+  const qs=new URLSearchParams(Object.entries(S.patchFilters||{})
+   .filter(([k,v])=>v)).toString();
+  S.patch=await api('/api/patch'+(qs?'?'+qs:''));}
+ catch(e){S.patch={error:e.message};toast(e.message,'err');}
+ if(S.page==='patch')renderCentre();}
+function ragPill(rag){const cls={green:'',amber:'warn',red:'bad',
+ unknown:'grey',waived:'grey'}[rag]||'grey';
+ return `<span class="pill ${cls}">${esc(rag)}</span>`;}
+function fmtBytes(n){n=+n||0;if(n>=1073741824)return (n/1073741824).toFixed(2)+' GB';
+ if(n>=1048576)return (n/1048576).toFixed(1)+' MB';
+ if(n>=1024)return (n/1024).toFixed(1)+' KB';return n+' B';}
+function viewPatch(){const d=S.patch;
+ if(d===null)return loadingCard('Patch compliance');
+ if(d.error)return card('patch','Patch compliance','',
+  `<div class="error">${esc(d.error)}</div>`);
+ const s=d.settings,sum=d.summary,cache=d.cache,f=S.patchFilters||{};
+ const rag=sum.rag||{};
+ const bar=(label,n,color)=>`<div class="row" style="gap:8px;align-items:center">
+   <span style="width:90px">${label}</span>
+   <span style="flex:1;background:var(--mosnic-surface-muted);border-radius:6px;height:14px;overflow:hidden">
+   <span style="display:block;height:100%;width:${sum.total?Math.round(100*n/sum.total):0}%;background:${color}"></span></span>
+   <b>${n}</b></div>`;
+ const summary=card('patch-summary','Patch compliance',
+  'Agentless guest checks: Linux over SSH (apt/dnf), Windows via VMware Tools guest operations. Credentials from the encrypted per-VM vault; no credentials / VM off / unreachable = Unknown, never assumed patched. Everything is OFF by default.',
+  `<div class="row" style="flex-wrap:wrap;gap:18px">
+    <div><div class="small muted">Compliant</div><b style="font-size:26px">${sum.compliant_pct}%</b></div>
+    <div><div class="small muted">Pending updates</div><b style="font-size:26px">${sum.pending_total}</b></div>
+    <div><div class="small muted">Security</div><b style="font-size:26px">${sum.security_total}</b></div>
+    <div><div class="small muted">Reboot pending</div><b style="font-size:26px">${sum.reboot_pending}</b></div>
+    <div><div class="small muted">End-of-life</div><b style="font-size:26px">${sum.eol}</b></div>
+   </div>
+   <div style="display:grid;gap:6px;margin-top:12px">
+    ${bar('Green',rag.green||0,'#14b8a6')}${bar('Amber',rag.amber||0,'#fbbf24')}
+    ${bar('Red',rag.red||0,'#f87171')}${bar('Unknown',rag.unknown||0,'#94a3b8')}
+    ${bar('Waived',rag.waived||0,'#a78bfa')}
+   </div>
+   ${can('patch.manage')?`<div class="actions">
+     <button class="btn" data-act="patch-check-all" data-dry="1">Dry-run check all</button>
+     <button class="btn primary" data-act="patch-check-all">Check all now</button>
+     <button class="btn" data-act="goto" data-page="reports">Patch report…</button>
+    </div>`:''}`);
+ const filters=card('patch-filters','Filter','',
+  `<form id="patchFilterForm"><div class="formgrid">
+    <div><label>Search</label><input name="q" value="${esc(f.q||'')}" placeholder="VM, OS, folder, owner…"></div>
+    <div><label>RAG status</label><select name="status">
+     <option value="">Any</option>${['green','amber','red','unknown','waived'].map(x=>
+      `<option ${f.status===x?'selected':''}>${x}</option>`).join('')}</select></div>
+    <div><label>Folder</label><input name="folder" value="${esc(f.folder||'')}"></div>
+    <div><label>Owner</label><input name="owner" value="${esc(f.owner||'')}"></div>
+    <div><label>OS contains</label><input name="os" value="${esc(f.os||'')}"></div>
+   </div><div class="actions"><button class="btn primary" type="submit">Apply filters</button>
+   <button class="btn" type="button" data-act="patch-filter-clear">Clear</button></div></form>`);
+ const table=card('patch-vms','Guests','',
+  d.rows.length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>VM</th><th>RAG</th><th>OS</th><th>Pending</th><th>Security</th>
+   <th>Reboot</th><th>Last patch</th><th>Last checked</th><th>EOL</th>
+   <th>Detail</th><th></th></tr></thead><tbody>
+   ${d.rows.map(r=>`<tr><td><b>${esc(r.vm_name)}</b>
+     <div class="small muted">${esc(r.folder||'')} ${r.owner?'· '+esc(r.owner):''} · ${esc(r.state)}${r.has_vault?'':' · no vault credentials'}</div></td>
+    <td>${ragPill(r.rag)}${r.waiver_until?`<div class="small muted">waived to ${esc(r.waiver_until)}</div>`:''}</td>
+    <td>${esc(r.os_name||r.guest_os||'—')}<div class="small muted">${esc(r.os_version||'')}</div></td>
+    <td>${r.pending_count}</td><td>${r.security_count}</td>
+    <td>${r.reboot_pending?'<span class="pill warn">yes</span>':'no'}</td>
+    <td class="small">${esc(r.last_patch_at?fmtDate(r.last_patch_at):'—')}</td>
+    <td class="small">${esc(r.last_checked_at?fmtDate(r.last_checked_at):'never')}</td>
+    <td class="small">${esc(r.eol_date||r.eol_status||'unknown')}</td>
+    <td class="small">${esc(r.detail||r.error||'')}
+     ${(r.packages||[]).length?`<div class="muted">${esc(r.packages.slice(0,5).map(p=>p.name).join(', '))}${r.packages.length>5?'…':''}</div>`:''}</td>
+    <td>${can('patch.manage')?`<span class="row">
+      <button class="btn sm" data-act="patch-check" data-id="${r.vm_id}" data-dry="1">Dry check</button>
+      <button class="btn sm" data-act="patch-check" data-id="${r.vm_id}">Check</button>
+      <button class="btn sm" data-act="patch-remediate" data-id="${r.vm_id}" data-dry="1">Dry patch</button>
+      <button class="btn sm primary" data-act="patch-remediate" data-id="${r.vm_id}">Patch…</button>
+      <button class="btn sm" data-act="patch-waiver" data-id="${r.vm_id}">Waive…</button>
+     </span>`:''}</td></tr>`).join('')}
+   </tbody></table></div>`
+  :'<p class="small muted">No VMs match.</p>');
+ const settings=can('patch.manage')?card('patch-settings','Policy, schedule & remediation',
+  'SLA: security patches red after the critical SLA, any pending red after the important SLA. Remediation snapshots first, respects the patch/change window, needs approval for critical/production-tagged VMs, and offers snapshot rollback.',
+  `<form id="patchSettingsForm"><div class="formgrid">
+    <div><label>Critical/security SLA (days)</label><input name="sla_critical_days" type="number" min="0" max="365" value="${s.sla_critical_days}"></div>
+    <div><label>Important SLA (days)</label><input name="sla_important_days" type="number" min="0" max="365" value="${s.sla_important_days}"></div>
+    <div><label>Check interval (hours)</label><input name="check_interval_hours" type="number" min="1" max="720" value="${s.check_interval_hours}"></div>
+    <div><label>Patch window start</label><input name="window_start" type="time" value="${esc(s.window_start)}"></div>
+    <div><label>Patch window end</label><input name="window_end" type="time" value="${esc(s.window_end)}"></div>
+    <div><label>Cache cap (MB)</label><input name="cache_cap_mb" type="number" min="64" max="102400" value="${s.cache_cap_mb}"></div>
+    <div><label>Cache retention (days)</label><input name="cache_retention_days" type="number" min="1" max="365" value="${s.cache_retention_days}"></div>
+    <div><label>Cache path (blank = /data/patch-cache)</label><input name="cache_path" value="${esc(s.cache_path||'')}" placeholder="/mnt/nas/mosvm-patch-cache"></div>
+    <div><label>Cache upstream allowlist (suffixes)</label><input name="cache_allowlist" value="${esc((s.cache_allowlist||[]).join(','))}"></div>
+    <div><label>Cache token (blank = none; LAN only)</label><input name="cache_token" type="password" placeholder="${s.cache_token_set?'set — type to replace, blank keeps? no: blank clears on save if typed':''}"></div>
+   </div>
+   <p class="small muted">Cache path is inside the MosVM container — mount NAS storage into the container first, then set that mount path here. The host path browser browses the Workstation host, not the container, so it does not apply here.</p>
+   <label class="check"><input type="checkbox" name="enabled" ${s.enabled?'checked':''}> Enable patch compliance</label>
+   <label class="check"><input type="checkbox" name="schedule_enabled" ${s.schedule_enabled?'checked':''}> Scheduled checks</label>
+   <label class="check"><input type="checkbox" name="remediate_enabled" ${s.remediate_enabled?'checked':''}> Allow remediation (live patching)</label>
+   <label class="check"><input type="checkbox" name="cache_enabled" ${s.cache_enabled?'checked':''}> Enable patch cache for guests</label>
+   <div class="actions"><button class="btn primary" type="submit">Save patch settings</button></div>
+  </form>`):'';
+ const cacheCard=card('patch-cache','MosVM patch cache (model 2)',
+  'MosVM downloads packages once and serves guests on the LAN. Point apt/dnf at MosVM as HTTP proxy, or use the reverse-proxy URL. Windows .msu/.cab can be pre-fetched/staged with SHA-256 — MosVM is not a WSUS server.',
+  `<div class="row" style="flex-wrap:wrap;gap:18px">
+    <div><div class="small muted">Status</div><b>${cache.enabled?'Enabled':'Disabled'}</b></div>
+    <div><div class="small muted">Cached</div><b>${fmtBytes(cache.size_bytes)} / ${fmtBytes(cache.cap_bytes)}</b></div>
+    <div><div class="small muted">Items / hits</div><b>${cache.item_count} / ${cache.hits}</b></div>
+    <div><div class="small muted">Path</div><span class="mono small">${esc(cache.path)}</span></div>
+    <div><div class="small muted">Disk free</div><b>${fmtBytes(cache.disk?.free_bytes)}</b></div>
+   </div>
+   <p class="small muted">${esc(cache.note)}</p>
+   <div style="background:var(--mosnic-surface-muted);border-radius:8px;height:14px;overflow:hidden;margin:8px 0">
+    <div style="height:100%;width:${cache.cap_bytes?Math.min(100,Math.round(100*cache.size_bytes/cache.cap_bytes)):0}%;background:#14b8a6"></div></div>
+   <pre class="small mono" style="white-space:pre-wrap">${esc(d.apt_config)}\n${esc(d.dnf_config)}\n${esc(d.windows_guidance)}</pre>
+   ${can('patch.manage')?`<form id="patchPrefetchForm"><div class="formgrid">
+     <div><label>Pre-fetch package URL (allowlisted upstream)</label>
+      <input name="url" required placeholder="https://archive.ubuntu.com/ubuntu/pool/…/package.deb"></div>
+     <div><label>Expected SHA-256 (optional)</label><input name="sha256" placeholder="64 hex chars"></div>
+    </div><div class="actions">
+     <button class="btn primary" type="submit">Download into cache</button>
+     <button class="btn" type="button" data-act="patch-cache-prune">Prune expired / over-cap</button>
+     <button class="btn danger" type="button" data-act="patch-cache-purge">Purge all</button>
+    </div></form>`:''}
+   ${(cache.items||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+     <th>File</th><th>Size</th><th>Hits</th><th>SHA-256</th><th>Last used</th></tr></thead><tbody>
+     ${cache.items.map(i=>`<tr><td><b>${esc(i.filename)}</b><div class="small muted mono">${esc(i.url)}</div></td>
+      <td>${fmtBytes(i.size_bytes)}</td><td>${i.hits}</td>
+      <td class="mono small">${esc((i.sha256||'').slice(0,16))}…</td>
+      <td class="small">${esc(fmtDate(i.last_access_at))}</td></tr>`).join('')}
+     </tbody></table></div>`:'<p class="small muted">Cache is empty.</p>'}`);
+ const runs=card('patch-runs','Patch run history','',
+  (d.runs||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>When</th><th>VM</th><th>Kind</th><th>Status</th><th>By</th><th>Detail</th></tr></thead><tbody>
+   ${d.runs.map(r=>`<tr><td class="small">${esc(fmtDate(r.started_at))}</td>
+    <td><b>${esc(r.vm_name)}</b></td><td>${esc(r.kind)}${r.dry_run?' (dry)':''}</td>
+    <td>${esc(r.status)}</td><td>${esc(r.requested_by)}</td>
+    <td class="small">${esc(r.detail||'')}${r.snapshot_name?`<div class="muted">snapshot ${esc(r.snapshot_name)}</div>`:''}</td></tr>`).join('')}
+   </tbody></table></div>`:'<p class="small muted">No patch runs yet.</p>');
+ return summary+filters+table+settings+cacheCard+runs;}
+
 /* ---------- actions ---------- */
 const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
  suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',power_cycle:'Power cycle',
@@ -4256,6 +4398,35 @@ document.addEventListener('click',async e=>{
      name:d.name,host:d.host,port:+d.port,protocol:d.protocol,
      format:d.format,facility:+d.facility,severity_min:d.severity_min}});
      S.syslogPreview=r.preview;renderCentre();}
+    catch(err){toast(err.message,'err');}}
+  else if(act==='patch-filter-clear'){S.patchFilters={};S.patch=null;loadPatch();}
+  else if(act==='patch-check-all'){const dry=el.dataset.dry==='1';
+    if(!dry&&!confirm('Run read-only patch checks on all VMs with vault credentials?'))return;
+    try{const r=await api('/api/patch/check',{method:'POST',body:{all:true,dry_run:dry}});
+     toast(dry?'Dry-run checks recorded — guests not contacted':'Patch checks complete');
+     S.patch=null;loadPatch();}catch(err){toast(err.message,'err');}}
+  else if(act==='patch-check'){const dry=el.dataset.dry==='1';
+    try{const r=await api('/api/patch/vms/'+el.dataset.id+'/check',
+     {method:'POST',body:{dry_run:dry}});toast(r.message);
+     S.patch=null;loadPatch();}catch(err){toast(err.message,'err');}}
+  else if(act==='patch-remediate'){const dry=el.dataset.dry==='1';
+    if(!dry&&!confirm('Patch this VM live? MosVM snapshots first, patches in the guest, reboots if needed, then re-checks. Critical/production VMs need approval.'))return;
+    try{const r=await api('/api/patch/vms/'+el.dataset.id+'/remediate',
+     {method:'POST',body:{dry_run:dry,reboot_if_needed:true}});
+     toast(r.message);S.patch=null;loadPatch();}
+    catch(err){toast(err.message,'err');S.patch=null;loadPatch();}}
+  else if(act==='patch-waiver'){const reason=prompt('Waiver reason:');if(!reason)return;
+    const expires=prompt('Waiver expiry (YYYY-MM-DD):',
+     new Date(Date.now()+30*864e5).toISOString().slice(0,10));if(!expires)return;
+    try{await api('/api/patch/waivers',{method:'POST',
+     body:{vm_id:+el.dataset.id,reason,expires_at:expires}});
+     toast('Waiver saved');S.patch=null;loadPatch();}
+    catch(err){toast(err.message,'err');}}
+  else if(act==='patch-cache-prune'||act==='patch-cache-purge'){
+    const all=act==='patch-cache-purge';
+    if(all&&!confirm('Purge the entire patch cache?'))return;
+    try{const r=await api('/api/patch/cache/prune',{method:'POST',body:{all}});
+     toast('Removed '+r.removed+' item(s)');S.patch=null;loadPatch();}
     catch(err){toast(err.message,'err');}}
   else if(act==='filter-clear'){S.listFilters[el.dataset.scope]={page:1};
    reloadScope(el.dataset.scope);renderCentre();}
@@ -4775,6 +4946,30 @@ document.addEventListener('submit',async e=>{const form=e.target;
    toast(r.message||'Destination saved');S.editingSyslog=null;
    S.syslog=null;loadSyslog();}
   catch(err){toast(err.message,'err');}}
+ else if(form.id==='patchFilterForm'){e.preventDefault();
+  S.patchFilters=Object.fromEntries(new FormData(form));
+  S.patch=null;loadPatch();}
+ else if(form.id==='patchSettingsForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  const body={enabled:!!form.elements.enabled.checked,
+   schedule_enabled:!!form.elements.schedule_enabled.checked,
+   remediate_enabled:!!form.elements.remediate_enabled.checked,
+   cache_enabled:!!form.elements.cache_enabled.checked,
+   sla_critical_days:+d.sla_critical_days,sla_important_days:+d.sla_important_days,
+   check_interval_hours:+d.check_interval_hours,
+   window_start:d.window_start,window_end:d.window_end,
+   cache_cap_mb:+d.cache_cap_mb,cache_retention_days:+d.cache_retention_days,
+   cache_path:d.cache_path,cache_allowlist:d.cache_allowlist};
+  if(d.cache_token)body.cache_token=d.cache_token;
+  try{await api('/api/patch/settings',{method:'POST',body});
+   toast('Patch settings saved');S.patch=null;loadPatch();}
+  catch(err){toast(err.message,'err');}}
+ else if(form.id==='patchPrefetchForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  try{const r=await api('/api/patch/cache/prefetch',{method:'POST',
+   body:{url:d.url,sha256:d.sha256||''}});
+   toast((r.cache_hit?'Cache hit: ':'Downloaded: ')+r.item.filename);
+   S.patch=null;loadPatch();}catch(err){toast(err.message,'err');}}
  else if(form.classList.contains('filterForm')){e.preventDefault();
   const scope=form.dataset.scope;const d=Object.fromEntries(new FormData(form));
   S.listFilters[scope]={...d,page:1};
@@ -5173,7 +5368,7 @@ function viewTemplates(){
     </div>
     <label>Guest customisation notes (stored and shown on the new VM)</label>
     <textarea name="customisation_notes" style="min-height:56px"
-     placeholder="e.g. set hostname, join domain, static IP 192.168.1.x"></textarea>
+     placeholder="e.g. set hostname, join domain, static IP 10.0.0.x"></textarea>
     <label class="check"><input type="checkbox" name="start_after">
      Start after deploy</label>
     <div class="actions"><button class="btn primary" type="submit">Deploy VM</button></div>
@@ -5977,14 +6172,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="source_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="source_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)

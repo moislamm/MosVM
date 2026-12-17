@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """MosVM — MosSuite web UI for VMware Workstation (agentless, over SSH).
 
-Runs in Docker anywhere on your network and drives VMware Workstation on a
-Linux host over SSH using the already-installed ``vmrun -T ws`` plus
+Runs in Docker on the a Docker host and drives VMware Workstation on a
+Linux Workstation host over SSH using the already-installed ``vmrun -T ws`` plus
 .vmx reads/edits over SFTP. Nothing is installed on the Workstation host.
 
 Single-file stdlib HTTP app. paramiko / argon2-cffi / cryptography exist in
@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -42,6 +42,7 @@ PERMISSIONS = [
     "reports.view", "reports.export", "audit.view", "settings.manage",
     "guest.operate", "iso.manage", "backup.manage",
     "maintenance.manage", "api.manage", "identity.manage",
+    "patch.view", "patch.manage",
 ]
 ROLES = {
     "Super Admin": list(PERMISSIONS),
@@ -49,8 +50,8 @@ ROLES = {
                  if p not in ("users.manage", "settings.manage")],
     "Operator": ["dashboard.view", "vms.view", "vms.operate",
                  "snapshots.manage", "approvals.view", "reports.view",
-                 "alerts.view", "guest.operate"],
-    "Read-only": ["dashboard.view", "vms.view", "reports.view"],
+                 "alerts.view", "guest.operate", "patch.view"],
+    "Read-only": ["dashboard.view", "vms.view", "reports.view", "patch.view"],
 }
 REPORT_TEMPLATES = {
     "inventory": "VM inventory & status",
@@ -60,13 +61,14 @@ REPORT_TEMPLATES = {
     "power_events": "Power events",
     "capacity_trend": "Capacity trend (disk-full forecast)",
     "chargeback": "Ownership, usage & chargeback",
+    "patch_compliance": "Patch compliance & cache",
 }
 VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
               "unpause", "hard_off", "power_cycle")
 HELP = {
     "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Workstation host over SSH (vmrun + .vmx files).",
     "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
-    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
+    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation ); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
     "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
     "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Workstation host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab. Open console in new window (Actions menu, Console tab, Screen wall tile or a Multi-console pane) pops the same console into its own standalone window at /console/<vm-id> with minimal chrome, auto-connect, fullscreen and Ctrl+Alt+Del; it needs the same operate permission, counts toward the same console session limits (4 per user, 8 total) and its connect/disconnect are audited as a pop-out.",
     "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
@@ -93,6 +95,7 @@ HELP = {
     "OVF/OVA & cross-host clone": "Export a VM to OVF/OVA and import OVF/OVA as a new VM using ovftool on the host when present; if ovftool is missing MosVM shows detection results and install guidance instead of failing obscurely. Clone-to-another-host copies the VM folder host-to-host through MosVM (SFTP relay) with a dry-run size estimate, name-collision guard and post-copy verification.",
     "Host actions": "Hosts page (host.manage): browser SSH terminal to the host (PTY over the saved SSH credentials, pop-out window, resize, session limits and idle timeout; session start/end audited, transcript recording OFF — metadata only), one-click diagnostics bundle (vmrun/Workstation, processes, CPU/RAM/disk, network, SSH service, journal tail, VM lock files, inventory, datastore usage) with filterable sections, run history and txt/JSON export, service actions (restart VMware services, restart SSH, clear demonstrably stale VM locks), and host reboot/shutdown with safeguards: running VMs listed, optional clean VM shutdown first, typed host-name confirmation, approval flow, maintenance flag set, audit + Telegram/syslog events. Nothing is installed on the host; everything runs over the existing SSH connection. Service/power commands use sudo -n and fail honestly when passwordless sudo is not available.",
     "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at MosLog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
+    "Patch compliance & cache": "Patch compliance (1.9.0) checks guests agentlessly: Linux over SSH to the guest IP (apt/dnf, read-only check), Windows via VMware Tools guest operations running a PowerShell update scan that writes JSON MosVM copies back. Guest credentials come from the encrypted per-VM vault; without them, or when the VM is off/unreachable, status is honestly Unknown. RAG status uses SLA policy (critical/security days, important days), EOL dates and waivers with expiry. The MosVM patch cache (model 2) downloads packages once and serves them to guests on the LAN: point apt/dnf at MosVM as an HTTP proxy, or use the reverse-proxy URL in guest repo config; Windows .msu/.cab files can be pre-fetched/staged with SHA-256 verification, but MosVM is not a WSUS server and does not speak the WSUS protocol. Cache is OFF by default with a conservative 1 GB cap — the MosVM VM disk is tight, so raise the cap only with headroom or mount NAS storage into the container and set that path. Remediation is OFF by default, snapshots first, respects maintenance/change windows, needs approval for critical/production-tagged VMs, reboots only if needed and requested, re-checks afterwards, and offers snapshot rollback. Dry-run never contacts the guest.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
 
@@ -332,7 +335,7 @@ def build_vmx(name, vcpus=2, ram_mb=4096, guest_os="ubuntu-64",
               network="nat", vmnet="", iso_path="", firmware="bios",
               vnc_enabled=False, vnc_port=None, vnc_password="",
               disk_file=None):
-    """Pure: .vmx text for a blank VM (conservative for Workstation)."""
+    """Pure: .vmx text for a blank VM (conservative for Workstation )."""
     conn = {"bridged": "bridged", "nat": "nat", "hostonly": "hostonly",
             "host-only": "hostonly", "custom": "custom"}.get(str(network or "nat").lower(), "nat")
     lines = [
@@ -1060,7 +1063,7 @@ def _vm_matches(vm, filters):
 
 def build_report(template, vms=None, host=None, audit=None, filters=None,
                  hosts=None, trends=None, alerts=None, backups=None,
-                 samples=None, options=None):
+                 samples=None, options=None, patch=None):
     """Pure report builder from already-loaded rows (dicts)."""
     vms = [v for v in (vms or []) if _vm_matches(v, filters)]
     host = host or {}
@@ -1204,16 +1207,56 @@ def build_report(template, vms=None, host=None, audit=None, filters=None,
         rows = [[a.get("ts", ""), a.get("username", ""), a.get("action", ""),
                  a.get("obj", ""), a.get("detail", "")] for a in events]
         summary = {"events": len(events)}
+    elif template == "patch_compliance":
+        columns = ["VM", "Folder", "Owner", "State", "OS", "Version",
+                   "RAG", "Pending", "Security", "Reboot pending",
+                   "Last patch", "Last checked", "EOL", "Waiver", "Detail"]
+        prows = patch or []
+        vm_by_id = {v.get("id"): v for v in vms}
+        rows = []
+        for r in prows:
+            v = vm_by_id.get(r.get("vm_id"), {})
+            if filters and not _vm_matches(v, filters):
+                continue
+            rows.append([r.get("vm_name") or v.get("name", ""),
+                         v.get("folder", ""), v.get("owner", ""),
+                         v.get("state", ""),
+                         r.get("os_name", ""), r.get("os_version", ""),
+                         r.get("rag", "unknown"), r.get("pending_count", 0),
+                         r.get("security_count", 0),
+                         "yes" if r.get("reboot_pending") else "no",
+                         r.get("last_patch_at", ""),
+                         r.get("last_checked_at", ""),
+                         r.get("eol_date", "") or r.get("eol_status", ""),
+                         r.get("waiver_until", ""),
+                         r.get("detail", "") or r.get("error", "")])
+        rag_counts = {}
+        for r in prows:
+            rag_counts[r.get("rag", "unknown")] = rag_counts.get(
+                r.get("rag", "unknown"), 0) + 1
+        total = len(rows)
+        summary = {"vms": total, "rag": rag_counts,
+                   "compliant_pct": round(100 * rag_counts.get("green", 0)
+                                          / total) if total else 0,
+                   "pending_total": sum(int(r.get("pending_count") or 0)
+                                        for r in prows),
+                   "security_total": sum(int(r.get("security_count") or 0)
+                                         for r in prows),
+                   "note": "Unknown means no vault credentials, VM off, "
+                           "or guest unreachable — never assumed patched."}
+        report_patch = prows
     else:
         raise ApiError(400, f"unknown report template: {template}")
     report = {"template": template, "title": title,
               "groups": locals().get("report_groups"),
+              "patch": locals().get("report_patch"),
               "generated_at": now_iso(), "columns": columns, "rows": rows,
               "summary": summary}
     return enrich_report(report, vms=vms,
                          hosts=hosts or ([host] if host else []),
                          audit=audit, alerts=alerts, backups=backups,
-                         samples=samples, options=options)
+                         samples=samples, options=options,
+                         patch=patch)
 
 # ------------------------------------------------- enterprise reports (1.8.0)
 REPORT_PALETTES = {
@@ -1361,7 +1404,8 @@ def _downsample(rows, limit=42):
     step = (len(rows) - 1) / float(limit - 1)
     return [rows[round(i * step)] for i in range(limit)]
 
-def _report_charts(report, vms, hosts, audit, alerts, backups, samples):
+def _report_charts(report, vms, hosts, audit, alerts, backups, samples,
+                   patch=None):
     template = report.get("template")
     charts = []
     def add(c):
@@ -1476,6 +1520,23 @@ def _report_charts(report, vms, hosts, audit, alerts, backups, samples):
                         "values": [g.get("disk_gb") for g in groups]}]))
         add(_pairs_chart("chargeback-vms", "VMs by group",
                          [(g.get("group"), g.get("vms")) for g in groups]))
+    if template == "patch_compliance":
+        prows = patch or []
+        add(_pairs_chart("patch-rag", "Patch RAG status",
+                         _count_by(prows, lambda r: r.get("rag")),
+                         "donut", semantic=True))
+        add(_pairs_chart("patch-pending-vm", "Pending updates by VM",
+                         _sum_by(prows, lambda r: r.get("vm_name"),
+                                 lambda r: r.get("pending_count"))))
+        add(_pairs_chart("patch-security-vm", "Security updates by VM",
+                         _sum_by(prows, lambda r: r.get("vm_name"),
+                                 lambda r: r.get("security_count"))))
+        add(_pairs_chart("patch-os", "Guests by OS",
+                         _count_by(prows, lambda r: r.get("os_name")),
+                         "donut"))
+        add(_pairs_chart("patch-eol", "End-of-life status",
+                         _count_by(prows, lambda r: r.get("eol_status")),
+                         "donut", semantic=True))
     # Operations charts (separately toggleable section).
     if alerts:
         add(_pairs_chart("alert-severity", "Alerts by severity",
@@ -1512,7 +1573,7 @@ def _apply_chart_style(charts, style):
     return charts
 
 def enrich_report(report, vms=None, hosts=None, audit=None, alerts=None,
-                  backups=None, samples=None, options=None):
+                  backups=None, samples=None, options=None, patch=None):
     """Attach KPI cards, chart specs, insights and builder options."""
     vms, hosts, audit = vms or [], hosts or [], audit or []
     alerts, backups, samples = alerts or [], backups or [], samples or []
@@ -1550,6 +1611,17 @@ def enrich_report(report, vms=None, hosts=None, audit=None, alerts=None,
         kpi("Backup sets", len(backups),
             _rep_fmt(sum(_rep_num(b.get("size_bytes")) for b in backups) /
                      1073741824.0, "GB"))
+    if report.get("template") == "patch_compliance":
+        prows = patch or report.get("patch") or []
+        rag = summary.get("rag") or {}
+        kpi("Compliant", f"{summary.get('compliant_pct', 0)}%",
+            f"{rag.get('green', 0)} green of {len(prows)}")
+        kpi("Red / overdue", rag.get("red", 0))
+        kpi("Amber", rag.get("amber", 0))
+        kpi("Unknown", rag.get("unknown", 0),
+            "no credentials / off / unreachable")
+        kpi("Pending updates", summary.get("pending_total", 0),
+            f"{summary.get('security_total', 0)} security")
     if report.get("template") == "chargeback":
         kpi("Monthly total",
             f"{summary.get('currency', '')} "
@@ -1561,7 +1633,8 @@ def enrich_report(report, vms=None, hosts=None, audit=None, alerts=None,
                              "value": str(v), "detail": ""})
     report["kpis"] = kpis[:8]
     report["charts"] = _apply_chart_style(
-        _report_charts(report, vms, hosts, audit, alerts, backups, samples),
+        _report_charts(report, vms, hosts, audit, alerts, backups, samples,
+                       patch or report.get("patch")),
         opts["chart_style"])
     insights = []
     if vms:
@@ -2629,6 +2702,42 @@ CREATE TABLE IF NOT EXISTS ovf_jobs(id INTEGER PRIMARY KEY,
   status TEXT NOT NULL DEFAULT 'running', detail TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
   finished_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS patch_status(vm_id INTEGER PRIMARY KEY,
+  os_name TEXT NOT NULL DEFAULT '', os_version TEXT NOT NULL DEFAULT '',
+  family TEXT NOT NULL DEFAULT '', package_manager TEXT NOT NULL DEFAULT '',
+  pending_count INTEGER NOT NULL DEFAULT 0,
+  security_count INTEGER NOT NULL DEFAULT 0,
+  critical_count INTEGER NOT NULL DEFAULT 0,
+  reboot_pending INTEGER NOT NULL DEFAULT 0,
+  last_patch_at TEXT NOT NULL DEFAULT '',
+  last_checked_at TEXT NOT NULL DEFAULT '',
+  pending_since TEXT NOT NULL DEFAULT '',
+  critical_since TEXT NOT NULL DEFAULT '',
+  rag TEXT NOT NULL DEFAULT 'unknown',
+  eol_date TEXT NOT NULL DEFAULT '', eol_status TEXT NOT NULL DEFAULT 'unknown',
+  detail TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+  packages_json TEXT NOT NULL DEFAULT '[]',
+  source TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS patch_runs(id INTEGER PRIMARY KEY,
+  vm_id INTEGER, vm_name TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'check', status TEXT NOT NULL DEFAULT 'running',
+  dry_run INTEGER NOT NULL DEFAULT 0,
+  snapshot_name TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL DEFAULT '', finished_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS patch_waivers(id INTEGER PRIMARY KEY,
+  vm_id INTEGER NOT NULL, vm_name TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_by TEXT NOT NULL DEFAULT '', approved_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS patch_cache_items(id INTEGER PRIMARY KEY,
+  cache_key TEXT UNIQUE NOT NULL, url TEXT NOT NULL DEFAULT '',
+  filename TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '', content_type TEXT NOT NULL DEFAULT '',
+  rel_path TEXT NOT NULL DEFAULT '', hits INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT '', last_access_at TEXT NOT NULL DEFAULT '');
 """
 DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
     "alert_cpu_warn": "85", "alert_cpu_crit": "95",
@@ -2647,6 +2756,14 @@ DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
     "cost_vcpu_month": "0", "cost_ram_gb_month": "0",
     "cost_disk_gb_month": "0", "cost_currency": "GBP",
     "ldap_enabled": "0", "ldap_server": "", "ldap_port": "389",
+    "patch_enabled": "0", "patch_schedule_enabled": "0",
+    "patch_remediate_enabled": "0", "patch_check_interval_hours": "24",
+    "patch_sla_critical_days": "7", "patch_sla_important_days": "30",
+    "patch_window_start": "02:00", "patch_window_end": "05:00",
+    "patch_cache_enabled": "0", "patch_cache_cap_mb": "1024",
+    "patch_cache_retention_days": "30", "patch_cache_path": "",
+    "patch_cache_allowlist": "ubuntu.com,canonical.com,debian.org,microsoft.com,windowsupdate.com,fedoraproject.org,rockylinux.org,almalinux.org,centos.org,epel.cloud",
+    "patch_cache_token": "", "patch_last_scheduled_check": "0",
     "ldap_use_tls": "0", "ldap_base_dn": "", "ldap_bind_dn": "",
     "ldap_bind_password_enc": "", "ldap_user_filter": "(uid={username})",
     "ldap_group_map_json": "{}", "ldap_default_role": "Read-only",
@@ -2801,8 +2918,8 @@ def init_db():
             "INSERT OR IGNORE INTO host_config(id,address,port,ssh_user,"
             "auth_method,vm_folder,iso_folder,vmrun_path,workstation_version,"
             "configured) VALUES(1,'192.168.1.10',22,'youruser','password',"
-            "'/home/you/vmware',"
-            "'/home/you/vmware','','',0)")
+            "'/home/you/VMWare',"
+            "'/home/you/VMWare','','',0)")
         migrate_db(c)
         c.commit()
 
@@ -7511,6 +7628,10 @@ def automation_tick(now_local=None):
                     run_backup_job(c, fresh, system, trigger="scheduled")
             evaluate_alerts(c)
             try:
+                patch_scheduler_tick(c, now_local)
+            except Exception:
+                pass
+            try:
                 last_q = int(get_setting(
                     c, "last_inventory_queue", "0") or 0)
                 if now_ts() - last_q >= 120 and c.execute(
@@ -9287,6 +9408,989 @@ def static_file(name):
             return p.read_bytes()
     return None
 
+# ------------------------------------------------- patch compliance (1.9.0)
+# Agentless guest patch checks + MosVM patch cache (model 2: MosVM
+# downloads packages once, guests fetch from MosVM on the LAN).
+# Safety defaults: everything OFF. Checks are read-only. Remediation
+# snapshots first, respects windows, approvals for critical/production.
+# Windows staging is cache/proxy + SHA-256 pre-fetch only: MosVM is
+# NOT a WSUS server and does not speak the WSUS protocol.
+PATCH_EOL = {
+    ("ubuntu", "20.04"): "2025-04-30", ("ubuntu", "22.04"): "2027-04-30",
+    ("ubuntu", "24.04"): "2029-04-30", ("ubuntu", "18.04"): "2023-04-30",
+    ("debian", "11"): "2026-08-31", ("debian", "12"): "2028-06-30",
+    ("debian", "10"): "2024-06-30",
+    ("windows", "10"): "2025-10-14", ("windows", "2016"): "2027-01-12",
+    ("windows", "2019"): "2029-01-09", ("windows", "2022"): "2031-10-14",
+    ("centos", "7"): "2024-06-30", ("rhel", "8"): "2029-05-31",
+    ("rhel", "9"): "2032-05-31", ("rocky", "8"): "2029-05-31",
+    ("rocky", "9"): "2032-05-31",
+}
+PATCH_CACHE_MAX_ITEM = 2 * 1024 * 1024 * 1024
+
+def parse_os_release(text):
+    out = {}
+    for line in str(text or "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+def patch_eol(os_name, os_version):
+    """(eol_date, status) from the built-in table; honest unknown."""
+    name = str(os_name or "").lower()
+    ver = str(os_version or "").lower()
+    for (fam, v), date in PATCH_EOL.items():
+        if fam in name and (ver.startswith(v) or v in ver or v in name):
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            soon = (datetime.now(timezone.utc)
+                    + timedelta(days=180)).strftime("%Y-%m-%d")
+            if date < today:
+                return date, "eol"
+            if date < soon:
+                return date, "eol-soon"
+            return date, "supported"
+    return "", "unknown"
+
+def parse_apt_upgradable(text):
+    """`apt list --upgradable` -> package dicts (security flagged)."""
+    pkgs = []
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("Listing", "WARNING")):
+            continue
+        m = re.match(r"^([^/\s]+)/(\S+)\s+(\S+)\s+(\S+)(?:\s+\[upgradable from: ([^\]]+)\])?",
+                     line)
+        if not m:
+            continue
+        suite = m.group(2)
+        pkgs.append({"name": m.group(1), "suite": suite,
+                     "candidate": m.group(3), "arch": m.group(4),
+                     "current": m.group(5) or "",
+                     "security": "security" in suite.lower()})
+    return pkgs
+
+def parse_dnf_check_update(text):
+    pkgs = []
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and "." in parts[0] and \
+                re.match(r"^[\w.+-]+$", parts[0]) and \
+                not line.startswith(("Last metadata", "Obsoleting",
+                                     "Security:")):
+            pkgs.append({"name": parts[0], "candidate": parts[1],
+                         "suite": parts[2], "security": False})
+    return pkgs
+
+def patch_rag(status, settings, waiver_until="", now=None):
+    """Pure RAG: green/amber/red/unknown/waived from status + SLA."""
+    now = now or datetime.now(timezone.utc)
+    if waiver_until and waiver_until >= now.strftime("%Y-%m-%d"):
+        return "waived"
+    if not status or not status.get("last_checked_at") or \
+            status.get("error") and not status.get("os_name"):
+        return "unknown"
+    if status.get("eol_status") == "eol":
+        return "red"
+    pending = int(status.get("pending_count") or 0)
+    security = int(status.get("security_count") or 0)
+    if pending == 0 and not status.get("reboot_pending"):
+        return "green"
+    def age_days(ts):
+        try:
+            when = datetime.fromisoformat(ts)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return (now - when).days
+        except Exception:
+            return 0
+    crit_sla = int(settings.get("sla_critical_days", 7))
+    imp_sla = int(settings.get("sla_important_days", 30))
+    if security and age_days(status.get("critical_since")
+                             or status.get("pending_since")
+                             or status.get("last_checked_at")) >= crit_sla:
+        return "red"
+    if pending and age_days(status.get("pending_since")
+                            or status.get("last_checked_at")) >= imp_sla:
+        return "red"
+    if status.get("eol_status") == "eol-soon":
+        return "amber"
+    return "amber"
+
+def patch_settings(c):
+    def gi(k, d):
+        try:
+            return int(get_setting(c, k, str(d)) or d)
+        except ValueError:
+            return d
+    return {
+        "enabled": get_setting(c, "patch_enabled", "0") == "1",
+        "schedule_enabled":
+            get_setting(c, "patch_schedule_enabled", "0") == "1",
+        "remediate_enabled":
+            get_setting(c, "patch_remediate_enabled", "0") == "1",
+        "check_interval_hours": max(1, min(720, gi(
+            "patch_check_interval_hours", 24))),
+        "sla_critical_days": max(0, min(365, gi(
+            "patch_sla_critical_days", 7))),
+        "sla_important_days": max(0, min(365, gi(
+            "patch_sla_important_days", 30))),
+        "window_start": get_setting(c, "patch_window_start", "02:00"),
+        "window_end": get_setting(c, "patch_window_end", "05:00"),
+        "cache_enabled": get_setting(c, "patch_cache_enabled", "0") == "1",
+        "cache_cap_mb": max(64, min(102400, gi("patch_cache_cap_mb", 1024))),
+        "cache_retention_days": max(1, min(365, gi(
+            "patch_cache_retention_days", 30))),
+        "cache_path": get_setting(c, "patch_cache_path", ""),
+        "cache_allowlist": [x.strip().lower() for x in get_setting(
+            c, "patch_cache_allowlist", "").split(",") if x.strip()],
+        "cache_token_set": bool(get_setting(c, "patch_cache_token", "")),
+    }
+
+def validate_patch_settings(body, existing):
+    b = dict(existing or {})
+    b.update({k: v for k, v in (body or {}).items() if v is not None})
+    out = {}
+    for k in ("enabled", "schedule_enabled", "remediate_enabled",
+              "cache_enabled"):
+        out[k] = bool(b.get(k))
+    out["check_interval_hours"] = _int_range(
+        b.get("check_interval_hours", 24), 1, 720, "check_interval_hours")
+    out["sla_critical_days"] = _int_range(
+        b.get("sla_critical_days", 7), 0, 365, "sla_critical_days")
+    out["sla_important_days"] = _int_range(
+        b.get("sla_important_days", 30), 0, 365, "sla_important_days")
+    for k in ("window_start", "window_end"):
+        v = str(b.get(k) or "02:00")
+        parse_hhmm(v, k)
+        out[k] = v
+    out["cache_cap_mb"] = _int_range(b.get("cache_cap_mb", 1024),
+                                     64, 102400, "cache_cap_mb")
+    out["cache_retention_days"] = _int_range(
+        b.get("cache_retention_days", 30), 1, 365, "cache_retention_days")
+    path = str(b.get("cache_path") or "").strip()
+    if path and not path.startswith("/"):
+        raise ApiError(400, "cache_path must be an absolute path inside "
+                            "the MosVM container (mount NAS storage "
+                            "there first), or blank for /data/patch-cache")
+    out["cache_path"] = path[:300]
+    allow = b.get("cache_allowlist")
+    if isinstance(allow, list):
+        allow = ",".join(str(x) for x in allow)
+    allow = str(allow or "")
+    for host in [x.strip() for x in allow.split(",") if x.strip()]:
+        if not re.match(r"^[a-z0-9.-]+$", host.lower()):
+            raise ApiError(400, f"Invalid allowlist host suffix: {host}")
+    out["cache_allowlist"] = allow.lower()[:1000]
+    return out
+
+def save_patch_settings(c, f):
+    mapping = {
+        "enabled": "patch_enabled",
+        "schedule_enabled": "patch_schedule_enabled",
+        "remediate_enabled": "patch_remediate_enabled",
+        "check_interval_hours": "patch_check_interval_hours",
+        "sla_critical_days": "patch_sla_critical_days",
+        "sla_important_days": "patch_sla_important_days",
+        "window_start": "patch_window_start",
+        "window_end": "patch_window_end",
+        "cache_enabled": "patch_cache_enabled",
+        "cache_cap_mb": "patch_cache_cap_mb",
+        "cache_retention_days": "patch_cache_retention_days",
+        "cache_path": "patch_cache_path",
+        "cache_allowlist": "patch_cache_allowlist",
+    }
+    for k, sk in mapping.items():
+        v = f[k]
+        set_setting(c, sk, "1" if v is True else "0" if v is False else v)
+
+def patch_cache_dir(c):
+    cfg = patch_settings(c)
+    base = Path(cfg["cache_path"]) if cfg["cache_path"] \
+        else DATA_DIR / "patch-cache"
+    return base
+
+def patch_cache_url_allowed(url, allowlist):
+    """Pure SSRF guard: http(s), allowlisted suffix, no IP literals."""
+    try:
+        u = urlparse(str(url or ""))
+    except Exception:
+        return False
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False
+    host = u.hostname.lower()
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    if host in ("localhost",) or host.endswith(".local"):
+        return False
+    return any(host == suf or host.endswith("." + suf)
+               for suf in (allowlist or []))
+
+def patch_cache_key(url):
+    return hashlib.sha256(str(url).encode()).hexdigest()
+
+def patch_apt_config(base_url):
+    return (f"# MosVM patch cache — apt proxy (guest /etc/apt/apt.conf.d/99mosvm-cache)\n"
+            f"Acquire::http::Proxy \"{base_url}\";\n"
+            f"Acquire::https::Proxy \"{base_url}\";\n"
+            f"# Or rewrite sources to the reverse proxy, e.g.:\n"
+            f"# deb {base_url}/patch-cache/proxy/archive.ubuntu.com/ubuntu noble main restricted universe multiverse\n")
+
+def patch_dnf_config(base_url):
+    return (f"# MosVM patch cache — dnf proxy (/etc/dnf/dnf.conf)\n"
+            f"proxy={base_url}\n")
+
+def patch_windows_guidance(base_url):
+    return ("Windows: MosVM stages .msu/.cab packages in the cache with "
+            "SHA-256 verification (pre-fetch by URL below) and guests "
+            f"can fetch them from {base_url}/patch-cache/proxy/<host>/<path>. "
+            "MosVM is not a WSUS server and does not speak the WSUS "
+            "protocol; for WSUS-managed fleets keep WSUS and use MosVM "
+            "for compliance checking/remediation triggering.")
+
+def _patch_waiver(c, vm_id):
+    row = c.execute(
+        "SELECT * FROM patch_waivers WHERE vm_id=? AND status='active' "
+        "AND expires_at>=? ORDER BY expires_at DESC LIMIT 1",
+        (vm_id, datetime.now(timezone.utc).strftime("%Y-%m-%d"))).fetchone()
+    return dict(row) if row else None
+
+def patch_rows(c, filters=None):
+    cfg = patch_settings(c)
+    rows = c.execute(
+        "SELECT v.id AS vm_id, v.name AS vm_name, v.folder, v.owner, "
+        "v.state, v.ip, v.guest_os, v.host_id, v.critical, v.tags, "
+        "v.guest_pass_enc, h.name AS host_name, p.* "
+        "FROM vms v LEFT JOIN hosts h ON h.id=v.host_id "
+        "LEFT JOIN patch_status p ON p.vm_id=v.id "
+        "ORDER BY v.name COLLATE NOCASE").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        status = {k: d.get(k) for k in (
+            "os_name", "os_version", "family", "package_manager",
+            "pending_count", "security_count", "critical_count",
+            "reboot_pending", "last_patch_at", "last_checked_at",
+            "pending_since", "critical_since", "eol_date", "eol_status",
+            "detail", "error", "source")}
+        for k in ("pending_count", "security_count", "critical_count"):
+            status[k] = int(status.get(k) or 0)
+        status["reboot_pending"] = bool(status.get("reboot_pending"))
+        waiver = _patch_waiver(c, d["vm_id"])
+        rag = patch_rag(status if status.get("last_checked_at") else None,
+                        cfg, waiver["expires_at"] if waiver else "")
+        try:
+            packages = json.loads(d.get("packages_json") or "[]")
+        except Exception:
+            packages = []
+        row = {
+            "vm_id": d["vm_id"], "vm_name": d["vm_name"],
+            "folder": d["folder"], "owner": d["owner"],
+            "state": d["state"], "ip": d["ip"],
+            "guest_os": d["guest_os"], "host_id": d["host_id"],
+            "host_name": d.get("host_name") or "",
+            "critical": bool(d["critical"]),
+            "tags": _json_list(d["tags"]),
+            "has_vault": bool(d["guest_pass_enc"]),
+            "rag": rag, "waiver_until": waiver["expires_at"] if waiver else "",
+            "waiver_reason": waiver["reason"] if waiver else "",
+            "packages": packages[:100], **status,
+        }
+        if not row["detail"] and rag == "unknown":
+            row["detail"] = ("No guest credentials in vault"
+                             if not row["has_vault"] else
+                             "Not checked yet" if not row["last_checked_at"]
+                             else row["error"] or "Guest unreachable")
+        out.append(row)
+    f = filters or {}
+    def keep(r):
+        if f.get("status") and r["rag"] != f["status"]:
+            return False
+        if f.get("folder") and r["folder"] != f["folder"]:
+            return False
+        if f.get("owner") and r["owner"] != f["owner"]:
+            return False
+        if f.get("host_id") and str(r["host_id"]) != str(f["host_id"]):
+            return False
+        if f.get("os") and f["os"].lower() not in \
+                (r["os_name"] or r["guest_os"] or "").lower():
+            return False
+        if f.get("q"):
+            hay = " ".join(str(r.get(k) or "") for k in
+                           ("vm_name", "os_name", "folder", "owner",
+                            "detail"))
+            if f["q"].lower() not in hay.lower():
+                return False
+        return True
+    return [r for r in out if keep(r)]
+
+def patch_summary(rows):
+    rag = {}
+    for r in rows:
+        rag[r["rag"]] = rag.get(r["rag"], 0) + 1
+    total = len(rows)
+    return {"total": total, "rag": rag,
+            "compliant_pct": round(100 * rag.get("green", 0) / total)
+            if total else 0,
+            "pending_total": sum(r["pending_count"] for r in rows),
+            "security_total": sum(r["security_count"] for r in rows),
+            "reboot_pending": sum(1 for r in rows if r["reboot_pending"]),
+            "eol": sum(1 for r in rows if r["eol_status"] == "eol")}
+
+def patch_cache_stats(c):
+    cfg = patch_settings(c)
+    row = c.execute(
+        "SELECT COUNT(*) n, COALESCE(SUM(size_bytes),0) bytes, "
+        "COALESCE(SUM(hits),0) hits FROM patch_cache_items").fetchone()
+    items = [dict(r) for r in c.execute(
+        "SELECT id,url,filename,size_bytes,sha256,content_type,hits,"
+        "created_at,last_access_at FROM patch_cache_items "
+        "ORDER BY last_access_at DESC LIMIT 100").fetchall()]
+    try:
+        usage = _disk_usage(patch_cache_dir(c))
+    except Exception:
+        usage = {}
+    return {"enabled": cfg["cache_enabled"],
+            "cap_mb": cfg["cache_cap_mb"],
+            "retention_days": cfg["cache_retention_days"],
+            "path": str(patch_cache_dir(c)),
+            "items": items, "item_count": row["n"],
+            "size_bytes": row["bytes"], "hits": row["hits"],
+            "cap_bytes": cfg["cache_cap_mb"] * 1024 * 1024,
+            "disk": usage,
+            "note": "Default cap is a conservative 1 GB: the MosVM VM "
+                    "disk is tight. Raise it only with headroom, or "
+                    "mount NAS storage into the container and set "
+                    "cache_path to that mount."}
+
+def _disk_usage(path):
+    try:
+        import shutil
+        total, used, free = shutil.disk_usage(str(path) if Path(path).exists()
+                                              else str(DATA_DIR))
+        return {"total_bytes": total, "used_bytes": used,
+                "free_bytes": free}
+    except Exception:
+        return {}
+
+def patch_cache_prune(c, force_all=False):
+    """Enforce cap (LRU) + retention. Returns (removed, bytes_freed)."""
+    cfg = patch_settings(c)
+    base = patch_cache_dir(c)
+    removed = freed = 0
+    cutoff = (datetime.now(timezone.utc)
+              - timedelta(days=cfg["cache_retention_days"])
+              ).isoformat(timespec="seconds")
+    rows = [dict(r) for r in c.execute(
+        "SELECT * FROM patch_cache_items ORDER BY last_access_at ASC"
+    ).fetchall()]
+    total = sum(r["size_bytes"] for r in rows)
+    cap = cfg["cache_cap_mb"] * 1024 * 1024
+    for r in rows:
+        expired = (r["last_access_at"] or r["created_at"]) < cutoff
+        if force_all or expired or total > cap:
+            try:
+                (base / r["rel_path"]).unlink(missing_ok=True)
+            except Exception:
+                pass
+            c.execute("DELETE FROM patch_cache_items WHERE id=?", (r["id"],))
+            total -= r["size_bytes"]
+            removed += 1
+            freed += r["size_bytes"]
+    c.commit()
+    return removed, freed
+
+def patch_cache_fetch(c, url, expected_sha256="", opener=None):
+    """Download url into cache (allowlist + cap + SHA-256). Returns row."""
+    cfg = patch_settings(c)
+    if not patch_cache_url_allowed(url, cfg["cache_allowlist"]):
+        raise ApiError(400, "URL host is not on the patch-cache "
+                            "allowlist (or is an IP/localhost): "
+                            + str(urlparse(str(url)).hostname or url))
+    key = patch_cache_key(url)
+    existing = c.execute("SELECT * FROM patch_cache_items "
+                         "WHERE cache_key=?", (key,)).fetchone()
+    base = patch_cache_dir(c)
+    if existing and (base / existing["rel_path"]).exists():
+        if expected_sha256 and existing["sha256"] != expected_sha256.lower():
+            raise ApiError(409, "Cached file SHA-256 does not match "
+                                "expected; purge it and re-fetch")
+        c.execute("UPDATE patch_cache_items SET hits=hits+1,"
+                  "last_access_at=? WHERE id=?",
+                  (now_iso(), existing["id"]))
+        c.commit()
+        return dict(c.execute("SELECT * FROM patch_cache_items WHERE id=?",
+                              (existing["id"],)).fetchone()), True
+    patch_cache_prune(c)
+    cap = cfg["cache_cap_mb"] * 1024 * 1024
+    used = c.execute("SELECT COALESCE(SUM(size_bytes),0) "
+                     "FROM patch_cache_items").fetchone()[0]
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"MosVM/{VERSION} patch-cache"})
+    open_fn = opener or (lambda r: urllib.request.urlopen(r, timeout=120))
+    rel = f"{key[:2]}/{key}"
+    dest = base / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".part")
+    sha = hashlib.sha256()
+    size = 0
+    ctype = "application/octet-stream"
+    try:
+        with open_fn(req) as resp, open(tmp, "wb") as fh:
+            ctype = resp.headers.get("Content-Type", ctype) \
+                if getattr(resp, "headers", None) else ctype
+            while True:
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > PATCH_CACHE_MAX_ITEM or used + size > cap:
+                    raise ApiError(413, "Patch cache cap would be "
+                                        "exceeded; raise the cap, purge, "
+                                        "or mount NAS storage")
+                sha.update(chunk)
+                fh.write(chunk)
+    except ApiError:
+        tmp.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        tmp.unlink(missing_ok=True)
+        raise ApiError(502, f"Upstream fetch failed: {exc}")
+    digest = sha.hexdigest()
+    if expected_sha256 and digest != expected_sha256.lower():
+        tmp.unlink(missing_ok=True)
+        raise ApiError(409, f"SHA-256 mismatch: got {digest}, "
+                            f"expected {expected_sha256.lower()}")
+    tmp.replace(dest)
+    filename = posixpath.basename(urlparse(url).path) or key
+    c.execute(
+        "INSERT INTO patch_cache_items(cache_key,url,filename,size_bytes,"
+        "sha256,content_type,rel_path,hits,created_at,last_access_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
+        "size_bytes=excluded.size_bytes,sha256=excluded.sha256,"
+        "content_type=excluded.content_type,last_access_at=excluded.last_access_at",
+        (key, url, filename[:200], size, digest, ctype[:120], rel, 0,
+         now_iso(), now_iso()))
+    c.commit()
+    return dict(c.execute("SELECT * FROM patch_cache_items "
+                          "WHERE cache_key=?", (key,)).fetchone()), False
+
+LINUX_PATCH_CHECK = r"""
+echo __MOSVM_OS__; cat /etc/os-release 2>/dev/null; uname -r
+echo __MOSVM_PM__
+if command -v apt >/dev/null 2>&1; then echo apt;
+  apt list --upgradable 2>/dev/null | tail -n +2
+elif command -v dnf >/dev/null 2>&1; then echo dnf;
+  dnf -q check-update 2>/dev/null; echo __MOSVM_SEC__
+  dnf -q --security check-update 2>/dev/null
+elif command -v yum >/dev/null 2>&1; then echo yum;
+  yum -q check-update 2>/dev/null
+else echo none; fi
+echo __MOSVM_REBOOT__
+if [ -f /var/run/reboot-required ]; then echo yes; else echo no; fi
+needs-restarting -r >/dev/null 2>&1; [ $? -eq 1 ] && echo yes
+echo __MOSVM_LASTPATCH__
+ls -lt --time-style=+%Y-%m-%dT%H:%M:%S /var/log/dpkg.log /var/log/dnf.log /var/log/yum.log 2>/dev/null | head -1
+rpm -qa --last 2>/dev/null | head -1
+echo __MOSVM_END__
+"""
+
+def parse_linux_patch_output(text):
+    sections, cur = {}, None
+    for line in str(text or "").splitlines():
+        if line.startswith("__MOSVM_"):
+            cur = line.strip("_").replace("MOSVM_", "").lower()
+            sections[cur] = []
+        elif cur:
+            sections[cur].append(line)
+    osr = parse_os_release("\n".join(sections.get("os", [])))
+    pm_lines = sections.get("pm", [])
+    pm = pm_lines[0].strip() if pm_lines else "none"
+    body = "\n".join(pm_lines[1:])
+    if pm == "apt":
+        packages = parse_apt_upgradable(body)
+    elif pm in ("dnf", "yum"):
+        packages = parse_dnf_check_update(body)
+        sec_names = {p["name"] for p in parse_dnf_check_update(
+            "\n".join(sections.get("sec", [])))}
+        for p in packages:
+            p["security"] = p["name"] in sec_names
+    else:
+        packages = []
+    reboot = any(l.strip() == "yes"
+                 for l in sections.get("reboot", []))
+    last_patch = ""
+    for line in sections.get("lastpatch", []):
+        m = re.search(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", line)
+        if m:
+            last_patch = m.group(1)
+            break
+    os_name = osr.get("NAME") or osr.get("ID") or "Linux"
+    os_version = osr.get("VERSION_ID") or osr.get("VERSION") or ""
+    eol_date, eol_status = patch_eol(osr.get("ID") or os_name, os_version)
+    return {"os_name": os_name, "os_version": os_version,
+            "family": "linux", "package_manager": pm,
+            "packages": packages, "pending_count": len(packages),
+            "security_count": sum(1 for p in packages if p["security"]),
+            "critical_count": sum(1 for p in packages if p["security"]),
+            "reboot_pending": reboot, "last_patch_at": last_patch,
+            "eol_date": eol_date, "eol_status": eol_status,
+            "source": "ssh"}
+
+WINDOWS_PATCH_PS = r"""
+$ErrorActionPreference='SilentlyContinue'
+$os=Get-CimInstance Win32_OperatingSystem
+$session=New-Object -ComObject Microsoft.Update.Session
+$searcher=$session.CreateUpdateSearcher()
+$result=$searcher.Search("IsInstalled=0 and IsHidden=0")
+$updates=@(); $sec=0; $crit=0
+foreach($u in $result.Updates){
+  $isSec=$false; foreach($cat in $u.Categories){ if($cat.Name -match 'Security|Critical'){ $isSec=$true } }
+  if($isSec){$sec++}; if($u.MsrcSeverity -eq 'Critical'){$crit++}
+  $updates+=@{name=$u.Title; kb=($u.KBArticleIDs -join ','); security=$isSec; severity=$u.MsrcSeverity}
+}
+$reboot=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+$last=Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 1
+@{os_name=$os.Caption; os_version=$os.Version; pending_count=$updates.Count;
+  security_count=$sec; critical_count=$crit; reboot_pending=[bool]$reboot;
+  last_patch_at=$(if($last){$last.InstalledOn.ToString('yyyy-MM-ddTHH:mm:ss')}else{''});
+  packages=$updates} | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 C:\Windows\Temp\mosvm-patch.json
+"""
+
+def parse_windows_patch_json(text):
+    d = json.loads(text)
+    packages = [{"name": p.get("name", ""), "kb": p.get("kb", ""),
+                 "security": bool(p.get("security")),
+                 "severity": p.get("severity", "")}
+                for p in (d.get("packages") or [])]
+    if isinstance(d.get("packages"), dict):
+        packages = [{"name": d["packages"].get("name", ""),
+                     "security": bool(d["packages"].get("security"))}]
+    eol_date, eol_status = patch_eol(d.get("os_name", ""),
+                                     d.get("os_version", ""))
+    return {"os_name": d.get("os_name", "Windows"),
+            "os_version": str(d.get("os_version", "")),
+            "family": "windows", "package_manager": "windows-update",
+            "packages": packages,
+            "pending_count": int(d.get("pending_count", len(packages))),
+            "security_count": int(d.get("security_count", 0)),
+            "critical_count": int(d.get("critical_count", 0)),
+            "reboot_pending": bool(d.get("reboot_pending")),
+            "last_patch_at": d.get("last_patch_at", ""),
+            "eol_date": eol_date, "eol_status": eol_status,
+            "source": "guest-ops"}
+
+def _guest_vault_creds(vm):
+    if not vm["guest_pass_enc"]:
+        return "", ""
+    return (decrypt_secret(vm["guest_user_enc"]),
+            decrypt_secret(vm["guest_pass_enc"]))
+
+def _is_windows_guest(vm, status=None):
+    text = " ".join(str(x or "") for x in (
+        vm["guest_os"], (status or {}).get("os_name"))).lower()
+    return "windows" in text or "win" in text.split()
+
+def patch_transport_linux(vm, username, password, command, timeout=180):
+    """SSH to guest IP. Separate seam for fake-guest tests."""
+    if not vm["ip"]:
+        raise ApiError(409, "Guest has no IP address yet (VMware Tools "
+                            "not reporting one)")
+    try:
+        import paramiko
+    except Exception:
+        raise ApiError(502, "paramiko unavailable in MosVM image")
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(vm["ip"], port=22, username=username,
+                       password=password, timeout=15,
+                       banner_timeout=15, auth_timeout=15,
+                       look_for_keys=False, allow_agent=False)
+        _in, out, err = client.exec_command(command, timeout=timeout)
+        rc = out.channel.recv_exit_status()
+        return rc, out.read().decode(errors="replace"), \
+            err.read().decode(errors="replace")
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise ApiError(502, f"Guest SSH failed: {exc}")
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+def patch_transport_windows(c, user, vm, username, password, ip=""):
+    body = {"guest_username": username, "guest_password": password}
+    execute_guest_op(c, user, vm, "copy_in", {
+        **body, "guest_path": r"C:\Windows\Temp\mosvm-patch.ps1",
+        "content_b64": base64.b64encode(
+            WINDOWS_PATCH_PS.encode()).decode()}, ip)
+    execute_guest_op(c, user, vm, "run", {
+        **body, "program": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 r"C:\Windows\Temp\mosvm-patch.ps1"],
+        "timeout_s": 600}, ip)
+    out = execute_guest_op(c, user, vm, "copy_out", {
+        **body, "guest_path": r"C:\Windows\Temp\mosvm-patch.json"}, ip)
+    return base64.b64decode(out["content_b64"]).decode(errors="replace")
+
+def _patch_store(c, vm, result, error=""):
+    now = now_iso()
+    old = c.execute("SELECT * FROM patch_status WHERE vm_id=?",
+                    (vm["id"],)).fetchone()
+    old = dict(old) if old else {}
+    pending_since = old.get("pending_since", "")
+    critical_since = old.get("critical_since", "")
+    if result:
+        pending_since = pending_since if result["pending_count"] else ""
+        if result["pending_count"] and not pending_since:
+            pending_since = now
+        critical_since = critical_since if result["security_count"] else ""
+        if result["security_count"] and not critical_since:
+            critical_since = now
+        c.execute(
+            "INSERT INTO patch_status(vm_id,os_name,os_version,family,"
+            "package_manager,pending_count,security_count,critical_count,"
+            "reboot_pending,last_patch_at,last_checked_at,pending_since,"
+            "critical_since,eol_date,eol_status,detail,error,packages_json,"
+            "source,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(vm_id) DO UPDATE SET os_name=excluded.os_name,"
+            "os_version=excluded.os_version,family=excluded.family,"
+            "package_manager=excluded.package_manager,"
+            "pending_count=excluded.pending_count,"
+            "security_count=excluded.security_count,"
+            "critical_count=excluded.critical_count,"
+            "reboot_pending=excluded.reboot_pending,"
+            "last_patch_at=excluded.last_patch_at,"
+            "last_checked_at=excluded.last_checked_at,"
+            "pending_since=excluded.pending_since,"
+            "critical_since=excluded.critical_since,"
+            "eol_date=excluded.eol_date,eol_status=excluded.eol_status,"
+            "detail=excluded.detail,error='',"
+            "packages_json=excluded.packages_json,source=excluded.source,"
+            "updated_at=excluded.updated_at",
+            (vm["id"], result["os_name"], result["os_version"],
+             result["family"], result["package_manager"],
+             result["pending_count"], result["security_count"],
+             result["critical_count"], 1 if result["reboot_pending"] else 0,
+             result["last_patch_at"], now, pending_since, critical_since,
+             result["eol_date"], result["eol_status"],
+             f"{result['pending_count']} pending "
+             f"({result['security_count']} security)"
+             + ("; reboot pending" if result["reboot_pending"] else ""),
+             "", json.dumps(result["packages"][:200]),
+             result["source"], now))
+    else:
+        c.execute(
+            "INSERT INTO patch_status(vm_id,last_checked_at,error,detail,"
+            "updated_at) VALUES(?,?,?,?,?) ON CONFLICT(vm_id) DO UPDATE "
+            "SET last_checked_at=excluded.last_checked_at,"
+            "error=excluded.error,detail=excluded.detail,"
+            "updated_at=excluded.updated_at",
+            (vm["id"], now, error[:500], error[:500], now))
+    c.commit()
+
+def patch_evaluate_alerts(c):
+    cfg = patch_settings(c)
+    for r in patch_rows(c):
+        key = f"patch:{r['vm_id']}"
+        if r["rag"] == "red":
+            raise_alert(c, key, "critical", "patch",
+                        f"Patch overdue: {r['vm_name']}",
+                        f"{r['pending_count']} pending "
+                        f"({r['security_count']} security), "
+                        f"EOL {r['eol_status']}; SLA critical "
+                        f"{cfg['sla_critical_days']}d / important "
+                        f"{cfg['sla_important_days']}d",
+                        host_id=r["host_id"], vm_id=r["vm_id"])
+        elif r["rag"] == "amber" and r["security_count"]:
+            raise_alert(c, key, "warning", "patch",
+                        f"Security patches pending: {r['vm_name']}",
+                        f"{r['security_count']} security update(s) "
+                        f"pending", host_id=r["host_id"],
+                        vm_id=r["vm_id"])
+        else:
+            resolve_alert(c, key)
+    c.commit()
+
+def execute_patch_check(c, user, vm, dry_run=False, ip="",
+                        transport=None):
+    """Read-only guest check. dry_run never contacts the guest."""
+    run_cur = c.execute(
+        "INSERT INTO patch_runs(vm_id,vm_name,kind,status,dry_run,"
+        "requested_by,started_at) VALUES(?,?,'check','running',?,?,?)",
+        (vm["id"], vm["name"], 1 if dry_run else 0,
+         user["username"], now_iso()))
+    run_id = run_cur.lastrowid
+    c.commit()
+    def finish(ok, detail, output=""):
+        c.execute("UPDATE patch_runs SET status=?,detail=?,output=?,"
+                  "finished_at=? WHERE id=?",
+                  ("success" if ok else "failed", detail[:1000],
+                   redact_text(output)[:8000], now_iso(), run_id))
+        audit(c, user["username"], "patch.check", vm["name"],
+              ("dry-run: " if dry_run else "") + detail, ip)
+        c.commit()
+    if dry_run:
+        detail = ("would check via "
+                  + ("Windows guest operations (PowerShell update scan)"
+                     if _is_windows_guest(vm) else
+                     f"SSH to guest {vm['ip'] or '(no IP)'} (apt/dnf "
+                     "read-only)"))
+        finish(True, detail)
+        return {"ok": True, "dry_run": True, "run_id": run_id,
+                "message": f"Dry run for {vm['name']}: {detail}. "
+                           "Guest not contacted."}
+    username, password = _guest_vault_creds(vm)
+    if not username or not password:
+        detail = "Unknown: no guest credentials in encrypted vault"
+        _patch_store(c, vm, None, detail)
+        finish(False, detail)
+        return {"ok": False, "run_id": run_id, "message": detail,
+                "rag": "unknown"}
+    if vm["state"] not in ("running", "paused"):
+        detail = f"Unknown: VM is {vm['state']}"
+        _patch_store(c, vm, None, detail)
+        finish(False, detail)
+        return {"ok": False, "run_id": run_id, "message": detail,
+                "rag": "unknown"}
+    try:
+        if transport is not None:
+            result = transport(vm, username, password)
+        elif _is_windows_guest(vm):
+            result = parse_windows_patch_json(
+                patch_transport_windows(c, user, vm, username, password, ip))
+        else:
+            rc, out, err = patch_transport_linux(
+                vm, username, password, LINUX_PATCH_CHECK, timeout=240)
+            if "__MOSVM_OS__" not in out:
+                raise ApiError(502, "Guest check produced no output: "
+                                    + (err or out)[:300])
+            result = parse_linux_patch_output(out)
+        _patch_store(c, vm, result)
+        detail = (f"{result['os_name']} {result['os_version']}: "
+                  f"{result['pending_count']} pending "
+                  f"({result['security_count']} security)"
+                  + ("; reboot pending" if result["reboot_pending"]
+                     else ""))
+        finish(True, detail)
+        patch_evaluate_alerts(c)
+        row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
+        return {"ok": True, "run_id": run_id, "message": detail,
+                "patch": row}
+    except (ApiError, ValueError, json.JSONDecodeError) as exc:
+        detail = exc.message if isinstance(exc, ApiError) else str(exc)
+        _patch_store(c, vm, None, detail)
+        finish(False, detail)
+        return {"ok": False, "run_id": run_id, "message": detail,
+                "rag": "unknown"}
+
+def patch_remediation_plan(vm, status, cfg, base_url=""):
+    windows = _is_windows_guest(vm, status)
+    if windows:
+        steps = ["snapshot first",
+                 "Windows Update install via guest operations "
+                 "(PSWindowsUpdate if present, else COM installer)",
+                 "reboot if required and requested", "re-check"]
+        command = "PowerShell Windows Update install (guest operations)"
+    else:
+        pm = (status or {}).get("package_manager") or "apt"
+        cache = ""
+        if cfg.get("cache_enabled") and base_url:
+            cache = f" via MosVM patch cache proxy {base_url}"
+        steps = ["snapshot first",
+                 f"{pm} upgrade over guest SSH{cache}",
+                 "reboot if required and requested", "re-check"]
+        command = ("sudo -n apt-get update && sudo -n "
+                   "DEBIAN_FRONTEND=noninteractive apt-get -y upgrade"
+                   if pm == "apt" else "sudo -n dnf -y upgrade")
+    return {"steps": steps, "command": command,
+            "snapshot_first": True,
+            "approval_required": bool(vm["critical"]) or any(
+                t.lower() in ("production", "prod")
+                for t in _json_list(vm["tags"]))}
+
+def _patch_in_window(c, vm, cfg):
+    windows = c.execute(
+        "SELECT * FROM change_windows WHERE enabled=1 AND "
+        "(scope='global' OR (scope='vm' AND vm_id=?) OR "
+        "(scope='host' AND host_id=?))",
+        (vm["id"], vm["host_id"] or 1)).fetchall()
+    if not windows:
+        now = datetime.now()
+        cur = now.hour * 60 + now.minute
+        start = parse_hhmm(cfg["window_start"])
+        end = parse_hhmm(cfg["window_end"])
+        inside = start <= cur <= end if start <= end else \
+            cur >= start or cur <= end
+        return inside, f"patch window {cfg['window_start']}-" \
+                       f"{cfg['window_end']}"
+    now = datetime.now()
+    return any(in_change_window(dict(w), now) for w in windows), \
+        "configured change window"
+
+def execute_patch_remediation(c, user, vm, body=None, ip="",
+                              bypass_approval=False, transport=None,
+                              base_url=""):
+    body = body or {}
+    cfg = patch_settings(c)
+    dry = bool(body.get("dry_run"))
+    status_row = c.execute("SELECT * FROM patch_status WHERE vm_id=?",
+                           (vm["id"],)).fetchone()
+    status = dict(status_row) if status_row else {}
+    plan = patch_remediation_plan(vm, status, cfg, base_url)
+    if dry:
+        cur = c.execute(
+            "INSERT INTO patch_runs(vm_id,vm_name,kind,status,dry_run,"
+            "detail,requested_by,started_at,finished_at) "
+            "VALUES(?,?,'remediate','success',1,?,?,?,?)",
+            (vm["id"], vm["name"],
+             "dry-run plan: " + "; ".join(plan["steps"]),
+             user["username"], now_iso(), now_iso()))
+        audit(c, user["username"], "patch.remediate", vm["name"],
+              "dry-run: " + "; ".join(plan["steps"]), ip)
+        c.commit()
+        return {"ok": True, "dry_run": True, "run_id": cur.lastrowid,
+                "plan": plan,
+                "message": f"Dry run for {vm['name']}: "
+                           + "; ".join(plan["steps"])
+                           + ". Guest not contacted, no snapshot taken."}
+    if not cfg["remediate_enabled"] and not bypass_approval:
+        raise ApiError(403, "Patch remediation is disabled in Patch "
+                            "compliance settings (dry-run is available)")
+    if plan["approval_required"] and not bypass_approval:
+        approval_id, created = create_approval(
+            c, user, "patch_remediate", vm, "remediate",
+            {"reboot_if_needed": bool(body.get("reboot_if_needed", True)),
+             "override_reason": str(body.get("override_reason") or "")}, ip)
+        return {"ok": True, "approval_required": True,
+                "approval_id": approval_id,
+                "message": f"Approval requested for patching "
+                           f"{vm['name']} (critical/production)"}
+    inside, window_label = _patch_in_window(c, vm, cfg)
+    if not inside and not body.get("override_reason") \
+            and not bypass_approval:
+        raise ApiError(409, f"Outside {window_label}; provide an "
+                            "override_reason to patch now (audited)")
+    username, password = _guest_vault_creds(vm)
+    if not username or not password:
+        raise ApiError(409, "No guest credentials in encrypted vault")
+    if vm["state"] not in ("running", "paused"):
+        raise ApiError(409, f"VM is {vm['state']}; start it before "
+                            "patching")
+    snap = "mosvm-prepatch-" + datetime.now(timezone.utc).strftime(
+        "%Y%m%d-%H%M%S")
+    cur = c.execute(
+        "INSERT INTO patch_runs(vm_id,vm_name,kind,status,dry_run,"
+        "snapshot_name,requested_by,started_at) "
+        "VALUES(?,?,'remediate','running',0,?,?,?)",
+        (vm["id"], vm["name"], snap, user["username"], now_iso()))
+    run_id = cur.lastrowid
+    c.commit()
+    try:
+        execute_snapshot_op(c, user, vm, "create", snap, ip)
+        if transport is not None:
+            output = transport(vm, username, password, plan)
+        elif _is_windows_guest(vm, status):
+            ps = (r"$s=New-Object -ComObject Microsoft.Update.Session;"
+                  r"$r=$s.CreateUpdateSearcher().Search('IsInstalled=0');"
+                  r"$d=$s.CreateUpdateDownloader();$d.Updates=$r.Updates;"
+                  r"$d.Download();$i=$s.CreateUpdateInstaller();"
+                  r"$i.Updates=$r.Updates;$i.Install()")
+            out = execute_guest_op(c, user, vm, "run", {
+                "guest_username": username, "guest_password": password,
+                "program": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "args": ["-NoProfile", "-ExecutionPolicy", "Bypass",
+                         "-Command", ps], "timeout_s": 3600}, ip)
+            output = out.get("output", "")
+        else:
+            env = ""
+            if cfg["cache_enabled"] and base_url:
+                env = (f"export http_proxy={shlex.quote(base_url)} "
+                       f"https_proxy={shlex.quote(base_url)}; ")
+            rc, out, err = patch_transport_linux(
+                vm, username, password, env + plan["command"],
+                timeout=3600)
+            output = out + err
+            if rc != 0:
+                raise ApiError(502, f"Guest patch command failed "
+                                    f"(exit {rc}): {output[-500:]}")
+        check = execute_patch_check(c, user, vm, ip=ip)
+        rebooted = False
+        row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
+        if row["reboot_pending"] and body.get("reboot_if_needed", True):
+            execute_vm_action(c, user, vm, "restart", ip,
+                              bypass_maintenance=True)
+            rebooted = True
+            wait_s = max(0, min(300, int(body.get("wait_s", 60))))
+            if wait_s:
+                time.sleep(wait_s)
+            check = execute_patch_check(c, user, vm, ip=ip)
+            row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
+        detail = (f"patched; snapshot {snap}; "
+                  f"{'rebooted; ' if rebooted else ''}"
+                  f"re-check: {check.get('message', '')}")
+        c.execute("UPDATE patch_runs SET status='success',detail=?,"
+                  "output=?,finished_at=? WHERE id=?",
+                  (detail[:1000], redact_text(str(output))[:8000],
+                   now_iso(), run_id))
+        audit(c, user["username"], "patch.remediate", vm["name"],
+              detail, ip)
+        c.commit()
+        return {"ok": True, "run_id": run_id, "snapshot_name": snap,
+                "rebooted": rebooted, "patch": row,
+                "rollback": {"snapshot_name": snap,
+                             "endpoint": f"/api/patch/vms/{vm['id']}/rollback"},
+                "message": detail}
+    except Exception as exc:
+        detail = exc.message if isinstance(exc, ApiError) else str(exc)
+        c.execute("UPDATE patch_runs SET status='failed',detail=?,"
+                  "finished_at=? WHERE id=?",
+                  (detail[:1000], now_iso(), run_id))
+        audit(c, user["username"], "patch.remediate", vm["name"],
+              f"failed: {detail}; rollback snapshot {snap}", ip)
+        c.commit()
+        raise ApiError(getattr(exc, "status", 502),
+                       detail + f" — rollback snapshot: {snap}")
+
+def patch_scheduler_tick(c, now_local=None):
+    cfg = patch_settings(c)
+    if not cfg["enabled"] or not cfg["schedule_enabled"]:
+        return
+    last = int(get_setting(c, "patch_last_scheduled_check", "0") or 0)
+    if now_ts() - last < cfg["check_interval_hours"] * 3600:
+        return
+    set_setting(c, "patch_last_scheduled_check", str(now_ts()))
+    c.commit()
+    def _run():
+        system = {"username": "system", "role": "Super Admin"}
+        with connect() as cc:
+            for vm in cc.execute(
+                    "SELECT * FROM vms WHERE state='running' "
+                    "AND guest_pass_enc<>''").fetchall():
+                try:
+                    execute_patch_check(cc, system, vm)
+                except Exception:
+                    pass
+            if cfg["remediate_enabled"]:
+                for r in patch_rows(cc):
+                    if r["rag"] != "red" or r["critical"]:
+                        continue
+                    vm = cc.execute("SELECT * FROM vms WHERE id=?",
+                                    (r["vm_id"],)).fetchone()
+                    try:
+                        execute_patch_remediation(
+                            cc, system, vm, {"reboot_if_needed": True})
+                    except Exception:
+                        pass
+    threading.Thread(target=_run, daemon=True).start()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "MosVM/" + VERSION
 
@@ -9762,6 +10866,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self.route()
 
+    def do_HEAD(self):
+        self.route()
+
     def route(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
@@ -9843,6 +10950,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "POST" and iso_up:
                 self.api_iso_upload(int(iso_up.group(1)), params)
                 return
+            # Patch cache for guests (1.9.0): apt/dnf HTTP proxy
+            # (absolute-URI requests) + reverse proxy. No session:
+            # guests have none. Gated by cache_enabled + allowlist
+            # (+ optional shared token); LAN-only by design.
+            cache_url = None
+            if self.command in ("GET", "HEAD"):
+                if self.path.startswith(("http://", "https://")):
+                    cache_url = self.path
+                elif path.startswith("/patch-cache/proxy/"):
+                    rest = path[len("/patch-cache/proxy/"):]
+                    host_part, _, tail = rest.partition("/")
+                    qs = ("?" + parsed.query) if parsed.query else ""
+                    cache_url = f"https://{host_part}/{tail}{qs}"
+            if cache_url:
+                return self.patch_cache_serve(cache_url, params)
             body = self.read_json() if self.command in ("POST", "PATCH", "DELETE") else {}
             with connect() as c:
                 self.dispatch(c, path, params, body)
@@ -9860,6 +10982,44 @@ class Handler(BaseHTTPRequestHandler):
                 self.error(500, f"{type(exc).__name__}: {exc}")
             except Exception:
                 pass
+
+    def patch_cache_serve(self, url, params):
+        with connect() as c:
+            cfg = patch_settings(c)
+            if not cfg["cache_enabled"]:
+                return self.error(403, "MosVM patch cache is disabled")
+            token = get_setting(c, "patch_cache_token", "")
+            supplied = (self.headers.get("X-MosVM-Cache-Token", "")
+                        or params.get("token", ""))
+            if token and not hmac.compare_digest(token, supplied):
+                return self.error(403, "Patch cache token required")
+            try:
+                item, hit = patch_cache_fetch(c, url)
+            except ApiError as exc:
+                return self.error(exc.status, exc.message)
+            data_path = patch_cache_dir(c) / item["rel_path"]
+            audit(c, "patch-cache", "patch.cache.serve",
+                  item["filename"],
+                  f"{'hit' if hit else 'miss'} {item['size_bytes']} bytes "
+                  f"to {self.client_ip()}")
+            c.commit()
+        headers = {"Content-Type": item["content_type"]
+                   or "application/octet-stream",
+                   "X-MosVM-Cache": "HIT" if hit else "MISS",
+                   "X-MosVM-SHA256": item["sha256"],
+                   "Content-Length": str(item["size_bytes"])}
+        self.send_response(200)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            with open(data_path, "rb") as fh:
+                while True:
+                    chunk = fh.read(262144)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+
 
     def dispatch(self, c, path, params, body):
         m = self.command
@@ -10572,6 +11732,143 @@ class Handler(BaseHTTPRequestHandler):
             c.commit()
             return self.send_json(200, {"ok": True})
 
+        # ---- Patch compliance + cache (1.9.0) ----
+        if path == "/api/patch" and m == "GET":
+            self.require_perm(c, "patch.view")
+            rows = patch_rows(c, params)
+            base = f"http://{self.headers.get('Host', 'mosvm:8092')}"
+            runs = [dict(r) for r in c.execute(
+                "SELECT * FROM patch_runs ORDER BY id DESC LIMIT 50"
+            ).fetchall()]
+            waivers = [dict(r) for r in c.execute(
+                "SELECT * FROM patch_waivers WHERE status='active' "
+                "ORDER BY expires_at").fetchall()]
+            return self.send_json(200, {
+                "settings": patch_settings(c), "rows": rows,
+                "summary": patch_summary(rows),
+                "cache": patch_cache_stats(c), "runs": runs,
+                "waivers": waivers, "base_url": base,
+                "apt_config": patch_apt_config(base),
+                "dnf_config": patch_dnf_config(base),
+                "windows_guidance": patch_windows_guidance(base)})
+        if path == "/api/patch/settings" and m == "POST":
+            self.require_perm(c, "patch.manage")
+            f = validate_patch_settings(body, patch_settings(c))
+            save_patch_settings(c, f)
+            if body.get("cache_token") is not None:
+                set_setting(c, "patch_cache_token",
+                            str(body.get("cache_token") or "")[:200])
+            audit(c, user["username"], "patch.settings", "",
+                  f"enabled={f['enabled']} schedule={f['schedule_enabled']} "
+                  f"remediate={f['remediate_enabled']} "
+                  f"cache={f['cache_enabled']} cap={f['cache_cap_mb']}MB",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                                        "settings": patch_settings(c)})
+        if path == "/api/patch/check" and m == "POST":
+            self.require_perm(c, "patch.manage")
+            dry = bool(body.get("dry_run"))
+            if body.get("all"):
+                results = []
+                for vm in c.execute("SELECT * FROM vms ORDER BY name"
+                                    ).fetchall():
+                    results.append({"vm": vm["name"], **{
+                        k: v for k, v in execute_patch_check(
+                            c, user, vm, dry_run=dry,
+                            ip=self.client_ip()).items()
+                        if k != "patch"}})
+                return self.send_json(200, {"ok": True,
+                                            "results": results})
+            raise ApiError(400, "Use /api/patch/vms/<id>/check or all=true")
+        if path == "/api/patch/cache/prefetch" and m == "POST":
+            self.require_perm(c, "patch.manage")
+            item, hit = patch_cache_fetch(
+                c, str(body.get("url") or ""),
+                str(body.get("sha256") or ""))
+            audit(c, user["username"], "patch.cache.prefetch",
+                  item["filename"],
+                  f"{item['size_bytes']} bytes sha256={item['sha256'][:16]}… "
+                  f"{'cache hit' if hit else 'downloaded'}",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True, "item": item,
+                                        "cache_hit": hit})
+        if path == "/api/patch/cache/prune" and m == "POST":
+            self.require_perm(c, "patch.manage")
+            removed, freed = patch_cache_prune(
+                c, force_all=bool(body.get("all")))
+            audit(c, user["username"], "patch.cache.prune", "",
+                  f"removed {removed} item(s), freed {freed} bytes",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True, "removed": removed,
+                                        "freed_bytes": freed,
+                                        "cache": patch_cache_stats(c)})
+        if path == "/api/patch/waivers" and m == "POST":
+            self.require_perm(c, "patch.manage")
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (body.get("vm_id"),)).fetchone()
+            if not vm:
+                raise ApiError(404, "VM not found")
+            reason = str(body.get("reason") or "").strip()
+            expires = str(body.get("expires_at") or "")
+            if not reason or not re.match(r"^\d{4}-\d{2}-\d{2}$", expires):
+                raise ApiError(400, "Waiver needs a reason and an "
+                                    "expiry date (YYYY-MM-DD)")
+            cur = c.execute(
+                "INSERT INTO patch_waivers(vm_id,vm_name,reason,"
+                "expires_at,status,created_by,approved_by,created_at) "
+                "VALUES(?,?,?,?,'active',?,?,?)",
+                (vm["id"], vm["name"], reason[:500], expires,
+                 user["username"], user["username"], now_iso()))
+            audit(c, user["username"], "patch.waiver.create", vm["name"],
+                  f"until {expires}: {reason}", self.client_ip())
+            c.commit()
+            patch_evaluate_alerts(c)
+            return self.send_json(200, {"ok": True, "id": cur.lastrowid})
+        waiver_m = re.match(r"^/api/patch/waivers/(\d+)$", path)
+        if waiver_m and m == "DELETE":
+            self.require_perm(c, "patch.manage")
+            c.execute("UPDATE patch_waivers SET status='revoked' "
+                      "WHERE id=?", (int(waiver_m.group(1)),))
+            audit(c, user["username"], "patch.waiver.revoke",
+                  waiver_m.group(1), "", self.client_ip())
+            c.commit()
+            patch_evaluate_alerts(c)
+            return self.send_json(200, {"ok": True})
+        patch_vm = re.match(
+            r"^/api/patch/vms/(\d+)/(check|remediate|rollback)$", path)
+        if patch_vm and m == "POST":
+            self.require_perm(c, "patch.manage")
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (int(patch_vm.group(1)),)).fetchone()
+            if not vm:
+                raise ApiError(404, "VM not found")
+            action = patch_vm.group(2)
+            base = f"http://{self.headers.get('Host', 'mosvm:8092')}"
+            if action == "check":
+                return self.send_json(200, execute_patch_check(
+                    c, user, vm, dry_run=bool(body.get("dry_run")),
+                    ip=self.client_ip()))
+            if action == "remediate":
+                return self.send_json(200, execute_patch_remediation(
+                    c, user, vm, body, ip=self.client_ip(),
+                    base_url=base))
+            snap = str(body.get("snapshot_name") or "")
+            if not body.get("confirm"):
+                raise ApiError(400, "Rollback needs confirm=true; it "
+                                    "reverts the VM to the pre-patch "
+                                    "snapshot and leaves it stopped")
+            result = execute_snapshot_op(c, user, vm, "revert", snap,
+                                         self.client_ip())
+            audit(c, user["username"], "patch.rollback", vm["name"],
+                  f"reverted to {snap}", self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True, **result,
+                "message": f"Rolled back {vm['name']} to {snap}; "
+                           "VM is stopped — start it when ready"})
+
         # ---- Syslog streaming out (1.5.0, admin settings.manage) ----
         if path == "/api/syslog" and m == "GET":
             self.require_perm(c, "settings.manage")
@@ -11161,11 +12458,11 @@ class Handler(BaseHTTPRequestHandler):
                      "scope": "admin"}],
                 "examples": [
                     "curl -H 'Authorization: Bearer mosvm_…' "
-                    "http://192.168.1.100:8092/api/v1/vms",
+                    "http://192.168.1.20:8092/api/v1/vms",
                     "curl -X POST -H 'Authorization: Bearer mosvm_…' "
                     "-H 'Content-Type: application/json' "
                     "-d '{\"action\":\"start\"}' "
-                    "http://192.168.1.100:8092/api/v1/vms/1/action"]}) or True
+                    "http://192.168.1.20:8092/api/v1/vms/1/action"]}) or True
         # ---- webhooks
         if path == "/api/webhooks" and m == "GET":
             self.require_perm(c, "api.manage")
@@ -13277,6 +14574,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.client_ip(),
                     override_reason=payload.get("override_reason", ""),
                     bypass_maintenance=True)
+            elif row["kind"] == "patch_remediate":
+                result = execute_patch_remediation(
+                    c, user, vm, payload, ip=self.client_ip(),
+                    bypass_approval=True,
+                    base_url=f"http://{self.headers.get('Host', 'mosvm:8092')}")
             elif row["kind"] == "schedule_action":
                 result = execute_vm_action(c, user, vm,
                                            payload.get("action", ""),
@@ -13333,6 +14635,7 @@ class Handler(BaseHTTPRequestHandler):
             "backups": rows("SELECT vm_name,status,method,size_bytes,"
                             "file_count,created_at FROM backups "
                             "ORDER BY id DESC LIMIT 1000"),
+            "patch": patch_rows(c),
             "samples": rows("SELECT ts,ts_epoch,host_id,cpu_pct,mem_pct,"
                             "disk_pct,disk_free_gb,disk_total_gb "
                             "FROM metric_samples WHERE vm_id IS NULL "
@@ -13358,7 +14661,8 @@ class Handler(BaseHTTPRequestHandler):
                             audit=audit_rows, filters=filters or {},
                             hosts=public_hosts(c), trends=host_trends(c),
                             alerts=ctx["alerts"], backups=ctx["backups"],
-                            samples=ctx["samples"], options=options)
+                            samples=ctx["samples"], options=options,
+                            patch=ctx.get("patch"))
 
     def api_report_export(self, c, user, params):
         template = params.get("template", "inventory")
@@ -13520,7 +14824,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.20"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())

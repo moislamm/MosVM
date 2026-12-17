@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.8.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.9.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -74,6 +74,10 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 | Syslog streaming | Telegram notifications (per user) |
 |---|---|
 | ![Syslog streaming](docs/screenshots/syslog-dark.png) | ![Telegram](docs/screenshots/telegram-dark.png) |
+
+| Patch compliance & cache | |
+|---|---|
+| ![Patch compliance](docs/screenshots/patch-compliance-dark.png) | |
 | Host actions — CLI terminal & diagnostics | Host reboot/shutdown safeguards |
 | ![Host actions](docs/screenshots/host-actions-dark.png) | ![Host power](docs/screenshots/host-power-dark.png) |
 
@@ -170,6 +174,18 @@ persists in the `mosvm_mosvm-data` volume.
   (ServerCutText, Ctrl+Shift+C) and a Type text… fallback. Text-only,
   Latin-1; clipboard sync alone needs VMware Tools/a VNC agent.
   A "Ctrl+V pastes here" toggle restores raw Ctrl+V to the guest.
+- **Patch compliance & cache (1.9.0)**: per-VM OS/version, pending/
+  security updates, last patch, reboot-pending, EOL and RAG status
+  with SLA policy, waivers, filters, alerts and a charted patch
+  report. Agentless checks (Linux guest SSH apt/dnf; Windows via
+  VMware Tools guest operations), vault credentials, honest Unknown.
+  **MosVM patch cache (model 2)**: packages downloaded once and
+  served to guests on the LAN (apt/dnf HTTP proxy + reverse proxy,
+  allowlist, SHA-256, LRU cap/retention, Windows .msu/.cab staging —
+  not a WSUS server). Off by default, conservative 1 GB cap.
+  Remediation off by default: snapshot first, window gate,
+  approvals for critical/production, reboot if needed, re-check,
+  rollback offer.
 - **Enterprise reports (1.8.0)**: report builder with colourful
   bar/donut/line/area charts (VM state/folder/host/owner, host
   CPU/RAM/disk, capacity history, snapshots, alerts severity,

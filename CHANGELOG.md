@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.9.0 — Patch compliance + MosVM patch cache (model 2)
+
+- **Patch compliance page** (`patch.view`/`patch.manage`): per-VM
+  OS/version, pending + security updates, last patch, reboot
+  pending, EOL status and RAG (green/amber/red/unknown/waived),
+  summary bars, filters (search/RAG/folder/owner/OS), run history.
+- **Agentless checks**: Linux via SSH to the guest IP (apt/dnf,
+  read-only), Windows via VMware Tools guest operations running a
+  PowerShell update scan and copying JSON back. Credentials from
+  the encrypted per-VM vault; no credentials / VM off / unreachable
+  is honestly **Unknown**. Scheduled checks optional, off by
+  default; dry-run never contacts the guest.
+- **SLA policy + waivers**: critical/security SLA (7d) and
+  important SLA (30d) drive red status; waivers with reason +
+  expiry; overdue/security alerts flow to Telegram/syslog through
+  the existing alerts centre. Patch report template added to the
+  enterprise report builder (RAG/pending/security/OS/EOL charts,
+  KPI cards, PDF/CSV).
+- **MosVM patch cache (model 2)**: guests fetch packages from
+  MosVM on the LAN instead of each downloading from the internet.
+  apt/dnf HTTP-proxy mode (absolute-URI) + reverse proxy
+  (`/patch-cache/proxy/<host>/<path>`), upstream host allowlist
+  (SSRF guard, no IP literals), SHA-256 recorded/verified,
+  pre-fetch by URL with optional expected hash (Windows .msu/.cab
+  staging — **not** a WSUS server/protocol), hit/miss stats,
+  LRU cap + retention pruning, purge, optional shared token.
+  **Off by default, 1 GB cap default** because the MosVM VM disk
+  is tight (4.3 GB free at release); cache path configurable to a
+  NAS mount inside the container.
+- **Remediation** (off by default): snapshot first, patch/change
+  window gate with audited override, approval for critical/
+  production-tagged VMs, guest patch via SSH/guest operations
+  (through the cache proxy when enabled), reboot only if needed
+  and requested, re-check afterwards, snapshot rollback endpoint.
+  No live guest was patched during development — fake-guest and
+  dry-run proof only; first real patch run is owed.
+
 ## 1.8.0 — Enterprise reports: charts, builder, proper PDFs
 
 - **Fixed rubbish PDFs**: the old exporter printed pipe-joined rows
@@ -628,11 +665,11 @@ opt-in or read-only until used.
 
 ## 1.0.0 — 2026-12-15
 
-- First release. B1 Enterprise Ops GUI (MosSuite themes, login, app icon).
-- Agentless SSH/`vmrun -T ws` engine for VMware Workstation  on Linux
+- First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
+- Agentless SSH/`vmrun -T ws` engine for VMware Workstation on Linux
   Linux; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
-  `/home/you/vmware`.
+  `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
   provisioning (clone full/linked, blank + ISO), snapshots, hardware edits
   with `.vmx` backups, per-VM VNC console management (streaming pending
@@ -642,4 +679,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.20: HTTP 8092, HTTPS 8446.

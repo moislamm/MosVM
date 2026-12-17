@@ -69,13 +69,13 @@ def test_validation():
     check("reject snapshot injection", not app.valid_snapshot_name("x`id`"))
 
 def test_vmrun_command_quoting():
-    cmd = app.vmrun_command("start", "/home/you/vmware/Lab VM/Lab VM.vmx",
+    cmd = app.vmrun_command("start", "/home/you/VMWare/Lab VM/Lab VM.vmx",
                             "/usr/bin/vmrun")
     s = cmd if isinstance(cmd, str) else " ".join(cmd)
     check("vmrun -T ws", "-T" in s and "ws" in s)
     check("vmrun nogui", "nogui" in s)
     if isinstance(cmd, str):
-        check("path quoted", "'/home/you/vmware/Lab VM/Lab VM.vmx'" in s)
+        check("path quoted", "'/home/you/VMWare/Lab VM/Lab VM.vmx'" in s)
 
 def test_secrets_roundtrip():
     token = app.encrypt_secret("correct horse battery staple")
@@ -134,7 +134,7 @@ def test_api_smoke():
         check("host prefilled address", host["address"] == "192.168.1.10")
         check("host prefilled user", host["ssh_user"] == "youruser")
         check("host prefilled vm folder",
-              host["vm_folder"] == "/home/you/vmware")
+              host["vm_folder"] == "/home/you/VMWare")
         check("host not configured yet", not host["configured"])
         check("no secrets in overview", "password" not in json.dumps(host).lower()
               or host.get("has_password") is False)
@@ -208,7 +208,7 @@ def test_refresh_enrichment_isolation():
     # Isolated DB so the smoke test's empty state is untouched.
     old_db = app.DB_PATH
     app.DB_PATH = Path(tempfile.mkdtemp(prefix="mosvm-refresh-")) / "mosvm.db"
-    folder = "/home/you/vmware"
+    folder = "/home/you/VMWare"
     paths = [f"{folder}/VM {n}/VM {n}.vmx" for n in "ABCD"]
     def fake_exec(client, command, timeout=30):
         if "command -v vmrun" in command:
@@ -221,7 +221,7 @@ def test_refresh_enrichment_isolation():
             if "VM A" in command:
                 raise app.SSHError("SSH command timed out after 8s: "
                                    "/usr/bin/vmrun -T ws getGuestIPAddress")
-            return 0, "192.168.1.50\n", ""
+            return 0, "10.0.0.50\n", ""
         if "listSnapshots" in command:
             if "VM C" in command:
                 raise app.SSHError("SSH command timed out after 10s: "
@@ -263,7 +263,7 @@ def test_refresh_enrichment_isolation():
               and host["disk_total_gb"] > 0 and host["uptime_s"] > 0
               and host["last_seen"], str(dict(host)))
         check("healthy VM got IP + snapshots",
-              rows[1]["ip"] == "192.168.1.50"
+              rows[1]["ip"] == "10.0.0.50"
               and rows[1]["snapshot_count"] == 1)
         check("timed-out VM still present",
               rows[0]["state"] == "running"
@@ -429,13 +429,13 @@ def test_migration_from_102():
             "INSERT INTO host_config(id,address,port,ssh_user,auth_method,"
             "password_enc,vm_folder,iso_folder,workstation_version,state,"
             "disk_pct,uptime_s,configured) VALUES(1,'192.168.1.10',22,"
-            "'youruser','password',?,'/home/you/vmware',"
-            "'/home/you/vmware','','connected',95,"
+            "'youruser','password',?,'/home/you/VMWare',"
+            "'/home/you/VMWare','','connected',95,"
             "123456,1)", (secret,))
         for n in range(16):
             raw.execute(
                 "INSERT INTO vms(vmx_path,name,state,folder) VALUES(?,?,?,?)",
-                (f"/home/you/vmware/VM{n}/VM{n}.vmx",
+                (f"/home/you/VMWare/VM{n}/VM{n}.vmx",
                  f"VM{n}", "running" if n < 5 else "stopped", "Active"))
         raw.commit(); raw.close()
         app.init_db()
@@ -467,7 +467,7 @@ def test_migration_from_102():
             c.execute("INSERT INTO hosts(name,address,ssh_user,configured) "
                       "VALUES('Host B','192.0.2.20','bob',1)")
             c.execute("INSERT INTO vms(host_id,vmx_path,name) VALUES(2,?,?)",
-                      ("/home/you/vmware/VM0/VM0.vmx", "VM0-B"))
+                      ("/home/you/VMWare/VM0/VM0.vmx", "VM0-B"))
             c.commit()
             check("multi-host same path allowed",
                   app.counts(c)["total"] == 17
@@ -2394,7 +2394,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
           == "boooo" and bool(backup))
-    check("143 version", app.VERSION == "1.8.0")
+    check("143 version", app.VERSION == "1.9.0")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.8.0")
+    check("144 version", app.VERSION == "1.9.0")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.8.0")
+    check("145 version", app.VERSION == "1.9.0")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION == "1.8.0")
+    check("146 version",app.VERSION == "1.9.0")
 
 
 def test_147_filters():
@@ -2542,9 +2542,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.8.0"]:
+                   "Export filtered CSV","v=1.9.0"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION == "1.8.0")
+    check("147 version", app.VERSION == "1.9.0")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2573,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.8.0"]:
+                   "Send test message","Preview template","v=1.9.0"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION == "1.8.0")
+    check("148 version", app.VERSION == "1.9.0")
 
 
 def test_149_popout_console():
@@ -2679,9 +2679,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.8.0"):
+                   "Operate permission required", "v=1.9.0"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.8.0")
+    check("149 version", app.VERSION == "1.9.0")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2733,7 +2733,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.8.0")
+    check("1410 version", app.VERSION == "1.9.0")
 
 
 def test_150_syslog():
@@ -2881,9 +2881,9 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.8.0"):
+                   "Delivery history", "v=1.9.0"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.8.0")
+    check("150 version", app.VERSION == "1.9.0")
 
 
 def test_160_palette_shortcuts_clipboard():
@@ -2902,7 +2902,7 @@ def test_160_palette_shortcuts_clipboard():
                    "ServerCutText", "ClientCutText",
                    "Paste to guest", "Type text", "Copy guest clipboard",
                    "pane-paste", "popout-paste", "console-paste",
-                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.8.0"):
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.9.0"):
         check(f"160 ui {needle}", needle in html)
     # Palette commands are RBAC-filtered with the same checks as menus
     for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
@@ -2917,7 +2917,7 @@ def test_160_palette_shortcuts_clipboard():
     check("160 shortcut typing guard",
           "const typing=inConsole" in html
           and "if(typing||S.modalOpen||PALETTE.open" in html)
-    check("160 version", app.VERSION == "1.8.0")
+    check("160 version", app.VERSION == "1.9.0")
     node = shutil.which("node")
     if node:
         script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
@@ -2967,7 +2967,7 @@ def test_161_ctrl_v_paste_cli():
                    "works in CLI guests",
                    "sendCutText(t,{quiet:true})",
                    "typeText(t,{quiet:true})",
-                   "v=1.8.0"):
+                   "v=1.9.0"):
         check(f"161 ui {needle}", needle in html)
     # Plain Ctrl+V intercepted only when setting on; Ctrl+Shift+V/C
     # always; no blanket Ctrl interception (Ctrl+C reaches guest)
@@ -2979,7 +2979,7 @@ def test_161_ctrl_v_paste_cli():
     check("161 paste box uses smart paste",
           "return this.pasteSmart(entered)" in html
           and "return this.pasteSmart(text)" in html)
-    check("161 version", app.VERSION == "1.8.0")
+    check("161 version", app.VERSION == "1.9.0")
 
 
 def test_170_host_actions():
@@ -2992,7 +2992,7 @@ def test_170_host_actions():
                    "host-terminal", "Run diagnostics", "Export txt",
                    "Clear stale VM locks", "Reboot host",
                    "Type host name exactly", "transcript recording is",
-                   "host-power", "diagQ", "v=1.8.0"):
+                   "host-power", "diagQ", "v=1.9.0"):
         check(f"170 ui {needle}", needle in html)
     check("170 rbac host.manage vm-admin",
           "host.manage" in app.role_permissions("VM Admin")
@@ -3107,7 +3107,7 @@ def test_170_host_actions():
                   and ev["severity"] == "critical")
         finally:
             app.ssh_exec = orig_exec
-    check("170 version", app.VERSION == "1.8.0")
+    check("170 version", app.VERSION == "1.9.0")
 
 
 def test_180_enterprise_reports():
@@ -3117,7 +3117,7 @@ def test_180_enterprise_reports():
     for needle in ("Enterprise report builder", "reportChartSvg",
                    "data-report-opt", "data-report-section",
                    "My saved report templates", "report-apply",
-                   "v=1.8.0"):
+                   "v=1.9.0"):
         check(f"180 ui {needle}", needle in html)
     opts = app.normalize_report_options(
         {"theme": "bogus", "palette": "sunset", "page_size": "Letter",
@@ -3214,7 +3214,165 @@ def test_180_enterprise_reports():
           and "VMs by group" in cb_titles, str(cb_titles))
     # CSV carries KPIs.
     check("180 csv kpis", "Virtual machines" in app.report_csv(report))
-    check("180 version", app.VERSION == "1.8.0")
+    check("180 version", app.VERSION == "1.9.0")
+
+
+def test_190_patch_compliance_cache():
+    """1.9.0: patch compliance + MosVM patch cache (model 2)."""
+    import hashlib as _hl, io as _io
+    from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+    html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    for needle in ("Patch compliance", "patch-check", "patch-remediate",
+                   "patch-cache-prune", "patchPrefetchForm",
+                   "MosVM patch cache (model 2)", "not a WSUS server",
+                   "patch_compliance", "v=1.9.0"):
+        check(f"190 ui {needle}", needle in html)
+    check("190 version", app.VERSION == "1.9.0")
+    check("190 perms", "patch.view" in app.role_permissions("Operator")
+          and "patch.manage" in app.role_permissions("VM Admin")
+          and "patch.manage" not in app.role_permissions("Operator"))
+    apt = app.parse_apt_upgradable(
+        "Listing... Done\n"
+        "openssl/noble-security 3.0.13-1 amd64 [upgradable from: 3.0.2]\n"
+        "curl/noble-updates 8.5.0 amd64 [upgradable from: 8.0]\n")
+    check("190 apt parse", len(apt) == 2 and apt[0]["security"]
+          and not apt[1]["security"])
+    dnf = app.parse_dnf_check_update(
+        "kernel.x86_64  6.8.1-1  updates\nbash.x86_64 5.2-1 baseos\n")
+    check("190 dnf parse", len(dnf) == 2)
+    linux = app.parse_linux_patch_output(
+        "__MOSVM_OS__\nNAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"24.04\"\n"
+        "__MOSVM_PM__\napt\n"
+        "openssl/noble-security 3.0.13 amd64 [upgradable from: 3.0.2]\n"
+        "__MOSVM_REBOOT__\nyes\n__MOSVM_LASTPATCH__\n"
+        "-rw-r--r-- 1 root root 123 2026-12-01T10:00:00 /var/log/dpkg.log\n"
+        "__MOSVM_END__\n")
+    check("190 linux parse", linux["pending_count"] == 1
+          and linux["security_count"] == 1 and linux["reboot_pending"]
+          and linux["eol_status"] == "supported"
+          and linux["last_patch_at"].startswith("2026-12-01"))
+    win = app.parse_windows_patch_json(json.dumps({
+        "os_name": "Microsoft Windows 10 Pro", "os_version": "10.0.19045",
+        "pending_count": 2, "security_count": 1, "critical_count": 1,
+        "reboot_pending": True, "last_patch_at": "2026-11-01T09:00:00",
+        "packages": [{"name": "KB1", "security": True}]}))
+    check("190 windows parse", win["family"] == "windows"
+          and win["eol_status"] in ("eol", "eol-soon", "supported"))
+    now = _dt(2026, 12, 17, tzinfo=_tz.utc)
+    cfg = {"sla_critical_days": 7, "sla_important_days": 30}
+    base = {"last_checked_at": now.isoformat(), "pending_count": 0,
+            "security_count": 0, "reboot_pending": False,
+            "eol_status": "supported"}
+    check("190 rag green", app.patch_rag(base, cfg, now=now) == "green")
+    check("190 rag unknown", app.patch_rag(None, cfg, now=now) == "unknown")
+    old = (now - _td(days=10)).isoformat()
+    check("190 rag red sla", app.patch_rag(
+        {**base, "pending_count": 3, "security_count": 1,
+         "critical_since": old, "pending_since": old},
+        cfg, now=now) == "red")
+    check("190 rag waived", app.patch_rag(
+        {**base, "pending_count": 3}, cfg,
+        waiver_until="2027-01-01", now=now) == "waived")
+    check("190 cache allowlist",
+          app.patch_cache_url_allowed(
+              "https://archive.ubuntu.com/ubuntu/pool/x.deb",
+              ["ubuntu.com"])
+          and not app.patch_cache_url_allowed(
+              "http://169.254.169.254/latest/meta-data", ["ubuntu.com"])
+          and not app.patch_cache_url_allowed(
+              "https://evil.example.com/x.deb", ["ubuntu.com"]))
+    # DB-backed: settings defaults off, cache fetch/cap/sha, fake check.
+    old_db, old_data = app.DB_PATH, app.DATA_DIR
+    tmp = Path(tempfile.mkdtemp(prefix="mosvm-patch-"))
+    app.DB_PATH = tmp / "mosvm.db"
+    app.DATA_DIR = tmp
+    try:
+        app.init_db()
+        with app.connect() as c:
+            cfg2 = app.patch_settings(c)
+            check("190 defaults off", not cfg2["enabled"]
+                  and not cfg2["cache_enabled"]
+                  and not cfg2["remediate_enabled"]
+                  and cfg2["cache_cap_mb"] == 1024)
+            f = app.validate_patch_settings(
+                {"cache_enabled": True, "cache_cap_mb": 64}, cfg2)
+            app.save_patch_settings(c, f)
+            c.commit()
+            payload = b"fake-deb-bytes" * 100
+            digest = _hl.sha256(payload).hexdigest()
+            class FakeResp(_io.BytesIO):
+                headers = {"Content-Type": "application/vnd.debian.binary-package"}
+            calls = []
+            def opener(req):
+                calls.append(req.full_url)
+                return FakeResp(payload)
+            item, hit = app.patch_cache_fetch(
+                c, "https://archive.ubuntu.com/ubuntu/pool/demo.deb",
+                digest, opener=opener)
+            check("190 cache fetch", not hit
+                  and item["sha256"] == digest
+                  and item["size_bytes"] == len(payload))
+            item2, hit2 = app.patch_cache_fetch(
+                c, "https://archive.ubuntu.com/ubuntu/pool/demo.deb",
+                digest, opener=opener)
+            check("190 cache hit", hit2 and len(calls) == 1
+                  and item2["hits"] >= 1)
+            try:
+                app.patch_cache_fetch(
+                    c, "https://archive.ubuntu.com/ubuntu/pool/other.deb",
+                    "0" * 64, opener=opener)
+                check("190 cache sha mismatch", False)
+            except app.ApiError as exc:
+                check("190 cache sha mismatch", exc.status == 409)
+            removed, freed = app.patch_cache_prune(c, force_all=True)
+            check("190 cache purge", removed == 1 and freed == len(payload))
+            # Fake-guest check + dry remediation (no live guest touched).
+            c.execute(
+                "INSERT OR REPLACE INTO hosts(id,name,address,configured) "
+                "VALUES(1,'demo-host','192.0.2.10',1)")
+            cur = c.execute(
+                "INSERT INTO vms(vmx_path,host_id,name,guest_os,state,ip,"
+                "folder,owner,tags,guest_user_enc,guest_pass_enc) "
+                "VALUES('/vm/demo/demo.vmx',1,'demo-vm','ubuntu-64',"
+                "'running','10.0.0.5','Labs','ops','[]',?,?)",
+                (app.encrypt_secret("demo"), app.encrypt_secret("secret")))
+            vm_id = cur.lastrowid
+            c.commit()
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (vm_id,)).fetchone()
+            user = {"username": "admin", "role": "Super Admin"}
+            dry = app.execute_patch_check(c, user, vm, dry_run=True)
+            check("190 dry check", dry["ok"] and dry["dry_run"])
+            res = app.execute_patch_check(
+                c, user, vm,
+                transport=lambda v, u, p: linux)
+            check("190 fake check", res["ok"]
+                  and res["patch"]["pending_count"] == 1
+                  and res["patch"]["rag"] in ("amber", "red"))
+            rows = app.patch_rows(c)
+            check("190 rows+summary", len(rows) == 1
+                  and app.patch_summary(rows)["pending_total"] == 1)
+            plan = app.execute_patch_remediation(
+                c, user, vm, {"dry_run": True})
+            check("190 dry remediate", plan["ok"] and plan["dry_run"]
+                  and plan["plan"]["snapshot_first"])
+            try:
+                app.execute_patch_remediation(c, user, vm, {})
+                check("190 remediate off by default", False)
+            except app.ApiError as exc:
+                check("190 remediate off by default", exc.status == 403)
+            report = app.build_report(
+                "patch_compliance",
+                vms=[{"id": vm_id, "name": "demo-vm", "state": "running",
+                      "folder": "Labs", "owner": "ops", "host_id": 1}],
+                patch=rows)
+            titles = [ch["title"] for ch in report["charts"]]
+            check("190 report charts", "Patch RAG status" in titles
+                  and "Pending updates by VM" in titles)
+            check("190 report pdf",
+                  app.report_pdf(report, "admin").startswith(b"%PDF"))
+    finally:
+        app.DB_PATH, app.DATA_DIR = old_db, old_data
 
 
 if __name__ == "__main__":
@@ -3227,7 +3385,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
