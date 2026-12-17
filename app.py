@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.10.3"
+VERSION = "1.11.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -95,7 +95,7 @@ HELP = {
     "OVF/OVA & cross-host clone": "Export a VM to OVF/OVA and import OVF/OVA as a new VM using ovftool on the host when present; if ovftool is missing MosVM shows detection results and install guidance instead of failing obscurely. Clone-to-another-host copies the VM folder host-to-host through MosVM (SFTP relay) with a dry-run size estimate, name-collision guard and post-copy verification.",
     "Host actions": "Hosts page (host.manage): browser SSH terminal to the host (PTY over the saved SSH credentials, pop-out window, resize, session limits and idle timeout; session start/end audited, transcript recording OFF — metadata only), one-click diagnostics bundle (vmrun/Workstation, processes, CPU/RAM/disk, network, SSH service, journal tail, VM lock files, inventory, datastore usage) with filterable sections, run history and txt/JSON export, service actions (restart VMware services, restart SSH, clear demonstrably stale VM locks), and host reboot/shutdown with safeguards: running VMs listed, optional clean VM shutdown first, typed host-name confirmation, approval flow, maintenance flag set, audit + Telegram/syslog events. Nothing is installed on the host; everything runs over the existing SSH connection. Service/power commands use sudo -n and fail honestly when passwordless sudo is not available.",
     "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at MosLog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
-    "Patch compliance & cache": "Patch compliance (1.9.0) checks guests agentlessly: Linux over SSH to the guest IP (apt/dnf, read-only check), Windows via VMware Tools guest operations running a PowerShell update scan that writes JSON MosVM copies back. Guest credentials come from the encrypted per-VM vault; without them, or when the VM is off/unreachable, status is honestly Unknown. RAG status uses SLA policy (critical/security days, important days), EOL dates and waivers with expiry. The MosVM patch cache (model 2) downloads packages once and serves them to guests on the LAN: point apt/dnf at MosVM as an HTTP proxy, or use the reverse-proxy URL in guest repo config; Windows .msu/.cab files can be pre-fetched/staged with SHA-256 verification, but MosVM is not a WSUS server and does not speak the WSUS protocol. Cache is OFF by default with a conservative 1 GB cap — the MosVM VM disk is tight, so raise the cap only with headroom or mount NAS storage into the container and set that path. Remediation is OFF by default, snapshots first, respects maintenance/change windows, needs approval for critical/production-tagged VMs, reboots only if needed and requested, re-checks afterwards, and offers snapshot rollback. Dry-run never contacts the guest.",
+    "Patch compliance & cache": "Patch compliance (1.9.0) checks guests agentlessly: Linux over SSH to the guest IP (apt/dnf, read-only check), Windows via VMware Tools guest operations running a PowerShell update scan that writes JSON MosVM copies back. Guest credentials come from the encrypted per-VM vault; without them, or when the VM is off/unreachable, status is honestly Unknown. RAG status uses SLA policy (critical/security days, important days), EOL dates and waivers with expiry. The MosVM patch cache (model 2) downloads packages once and serves them to guests on the LAN: point apt/dnf at MosVM as an HTTP proxy, or use the reverse-proxy URL in guest repo config; Windows .msu/.cab files can be pre-fetched/staged with SHA-256 verification, but MosVM is not a WSUS server and does not speak the WSUS protocol. Cache is OFF by default with a conservative 1 GB cap — the MosVM VM disk is tight, so raise the cap only with headroom or mount NAS storage into the container and set that path. Remediation is OFF by default, snapshots first, respects maintenance/change windows, needs approval for critical/production-tagged VMs, reboots only if needed and requested, re-checks afterwards, and offers snapshot rollback. Dry-run never contacts the guest. Live progress (1.11.0): runs stream guest output with stage, current package, elapsed and ETA in the Patch page and linked task; cancel is offered only at safe stages, never during snapshot/install/reboot.",
     "Virtual switches (Tier 1)": "Networks page, read-only discovery: MosVM reads /etc/vmware/networking plus interface/sub-interface state over SSH and lists VMnets as virtual switches — type (bridged/custom-bridged/host-only/NAT), uplink interface and VLAN sub-interface, subnet/DHCP/NAT where readable, attached VMs/NICs and a host NIC to sub-interface to switch to VMs topology. Display labels/notes are stored in MosVM only. Tier 1 makes NO host changes: no writes, no sudo, no VMware service restarts. Creating new bridged VMnets would need host sub-interfaces, sudo and VLAN provisioning on your switch/router — not in this tier.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
@@ -2726,7 +2726,17 @@ CREATE TABLE IF NOT EXISTS patch_runs(id INTEGER PRIMARY KEY,
   snapshot_name TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
   requested_by TEXT NOT NULL DEFAULT '',
-  started_at TEXT NOT NULL DEFAULT '', finished_at TEXT NOT NULL DEFAULT '');
+  started_at TEXT NOT NULL DEFAULT '', finished_at TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT '', progress INTEGER NOT NULL DEFAULT 0,
+  current_package TEXT NOT NULL DEFAULT '', task_id INTEGER,
+  cancel_requested INTEGER NOT NULL DEFAULT 0,
+  cancel_safe INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS patch_run_events(id INTEGER PRIMARY KEY,
+  run_id INTEGER NOT NULL, ts TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT '', progress INTEGER NOT NULL DEFAULT 0,
+  current_package TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '', line TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS patch_waivers(id INTEGER PRIMARY KEY,
   vm_id INTEGER NOT NULL, vm_name TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '',
@@ -2907,6 +2917,17 @@ def migrate_db(c):
         for col, ddl in cols:
             if existing and col not in existing:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    # 1.11.0 live patch progress columns (lossless, idempotent).
+    _cols = _table_columns(c, "patch_runs")
+    for _col, _ddl in (("stage", "TEXT NOT NULL DEFAULT ''"),
+                       ("progress", "INTEGER NOT NULL DEFAULT 0"),
+                       ("current_package", "TEXT NOT NULL DEFAULT ''"),
+                       ("task_id", "INTEGER"),
+                       ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
+                       ("cancel_safe", "INTEGER NOT NULL DEFAULT 1"),
+                       ("updated_at", "TEXT NOT NULL DEFAULT ''")):
+        if _cols and _col not in _cols:
+            c.execute(f"ALTER TABLE patch_runs ADD COLUMN {_col} {_ddl}")
     # 1.8.0 report-builder options on saved definitions (lossless).
     _cols = _table_columns(c, "report_definitions")
     if _cols and "options_json" not in _cols:
@@ -3258,7 +3279,7 @@ def finish_task(c, task_id, ok, message, output=""):
 TASK_TIMEOUTS_S = {"power": 1800, "snapshot": 3600, "clone": 14400,
                    "delete": 1800, "hardware": 3600, "guest": 1800,
                    "backup": 14400, "restore": 14400, "ovf": 14400,
-                   "provision": 3600, "iso": 14400}
+                   "provision": 3600, "iso": 14400, "patch": 14400}
 TASK_TIMEOUT_DEFAULT_S = 3600
 
 def _parse_iso(ts):
@@ -10002,8 +10023,14 @@ def _is_windows_guest(vm, status=None):
         vm["guest_os"], (status or {}).get("os_name"))).lower()
     return "windows" in text or "win" in text.split()
 
-def patch_transport_linux(vm, username, password, command, timeout=180):
-    """SSH to guest IP. Separate seam for fake-guest tests."""
+def patch_transport_linux(vm, username, password, command, timeout=180,
+                          on_line=None, cancel_check=None):
+    """SSH to guest IP, streaming output lines to on_line as they arrive.
+
+    Separate seam for fake-guest tests. cancel_check() returning True
+    interrupts the guest command (Ctrl-C then channel close) and
+    raises PatchCancelled.
+    """
     if not vm["ip"]:
         raise ApiError(409, "Guest has no IP address yet (VMware Tools "
                             "not reporting one)")
@@ -10015,14 +10042,56 @@ def patch_transport_linux(vm, username, password, command, timeout=180):
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
         client.connect(vm["ip"], port=22, username=username,
-                       password=password, timeout=15,
+                       password=password, timeout=20,
                        banner_timeout=15, auth_timeout=15,
                        look_for_keys=False, allow_agent=False)
         _in, out, err = client.exec_command(command, timeout=timeout)
-        rc = out.channel.recv_exit_status()
-        return rc, out.read().decode(errors="replace"), \
-            err.read().decode(errors="replace")
-    except ApiError:
+        chan = out.channel
+        chan.settimeout(1.0)
+        bufs = {"out": b"", "err": b""}
+        texts = {"out": "", "err": ""}
+        deadline = time.monotonic() + max(10, int(timeout))
+        def feed(key, chunk):
+            bufs[key] += chunk
+            while b"\n" in bufs[key] or b"\r" in bufs[key]:
+                parts = re.split(rb"[\r\n]+", bufs[key], maxsplit=1)
+                if len(parts) < 2:
+                    break
+                line, bufs[key] = parts
+                text = line.decode(errors="replace")
+                texts[key] += text + "\n"
+                if on_line:
+                    on_line(text)
+        while True:
+            if cancel_check and cancel_check():
+                try:
+                    chan.send(b"\x03")
+                except Exception:
+                    pass
+                chan.close()
+                raise PatchCancelled("Cancelled by user")
+            if time.monotonic() > deadline:
+                chan.close()
+                raise ApiError(502, f"Guest SSH command timed out "
+                                    f"after {timeout}s")
+            progressed = False
+            if chan.recv_ready():
+                feed("out", chan.recv(65536)); progressed = True
+            if chan.recv_stderr_ready():
+                feed("err", chan.recv_stderr(65536)); progressed = True
+            if chan.exit_status_ready() and not chan.recv_ready() \
+                    and not chan.recv_stderr_ready():
+                break
+            if not progressed:
+                time.sleep(0.1)
+        for key in ("out", "err"):
+            if bufs[key]:
+                text = bufs[key].decode(errors="replace")
+                texts[key] += text
+                if on_line and text.strip():
+                    on_line(text)
+        return chan.recv_exit_status(), texts["out"], texts["err"]
+    except (ApiError, PatchCancelled):
         raise
     except Exception as exc:
         raise ApiError(502, f"Guest SSH failed: {exc}")
@@ -10032,17 +10101,27 @@ def patch_transport_linux(vm, username, password, command, timeout=180):
         except Exception:
             pass
 
-def patch_transport_windows(c, user, vm, username, password, ip=""):
+def patch_transport_windows(c, user, vm, username, password, ip="",
+                            progress=None):
     body = {"guest_username": username, "guest_password": password}
+    if progress:
+        progress.stage_to("scan", 30, "Copying update scan to guest")
     execute_guest_op(c, user, vm, "copy_in", {
         **body, "guest_path": r"C:\Windows\Temp\mosvm-patch.ps1",
         "content_b64": base64.b64encode(
             WINDOWS_PATCH_PS.encode()).decode()}, ip)
+    if progress:
+        progress.stage_to("scan", 45,
+                          "Scanning Windows Update in guest "
+                          "(stage-based progress; guest scan is not "
+                          "streamed)")
     execute_guest_op(c, user, vm, "run", {
         **body, "program": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                  r"C:\Windows\Temp\mosvm-patch.ps1"],
         "timeout_s": 600}, ip)
+    if progress:
+        progress.stage_to("analyse", 85, "Reading scan results")
     out = execute_guest_op(c, user, vm, "copy_out", {
         **body, "guest_path": r"C:\Windows\Temp\mosvm-patch.json"}, ip)
     return base64.b64decode(out["content_b64"]).decode(errors="replace")
@@ -10126,21 +10205,265 @@ def patch_evaluate_alerts(c):
             resolve_alert(c, key)
     c.commit()
 
+# ------------------------------------------------- live patch progress (1.11.0)
+class PatchCancelled(Exception):
+    pass
+
+PATCH_STAGES = ("queued", "starting", "snapshot", "connecting", "scan",
+                "download", "install", "reboot", "recheck", "analyse",
+                "complete", "failed", "cancelled")
+
+def parse_patch_progress(line):
+    """Pure: one guest output line -> stage/progress/package facts.
+
+    Covers apt/dpkg, dnf/yum and Windows Update wording. Progress is
+    the raw percent reported by the guest tool where present; the
+    reporter maps it into the overall run range for that stage.
+    """
+    text = str(line or "").strip()
+    if not text:
+        return None
+    low = text.lower()
+    pct = None
+    m = re.search(r"(?:progress[:\s\[]*)?(\d{1,3})\s*%", low)
+    if m:
+        pct = max(0, min(100, int(m.group(1))))
+    # dnf/yum transaction counters: (3/12): package
+    m = re.search(r"\((\d+)\s*/\s*(\d+)\)\s*:\s*(\S+)", text)
+    if m and int(m.group(2)):
+        stage = "install" if any(w in low for w in
+                                 ("install", "upgrad", "cleanup",
+                                  "removing", "erasing")) else "download"
+        return {"stage": stage,
+                "percent": round(100 * int(m.group(1)) / int(m.group(2))),
+                "package": m.group(3)}
+    patterns = (
+        ("download", r"^Get:\d+\s+\S+\s+\S+\s+\S+\s+(\S+)", 1),
+        ("download", r"^(?:Downloading|Retrieving)\s+(?:package\s+)?(\S+)", 1),
+        ("install", r"^(?:Unpacking|Setting up|Preparing to unpack|"
+                    r"Selecting previously unselected package)\s+([^\s(]+)", 1),
+        ("install", r"^(?:Installing|Upgrading|Updating|Cleanup|Removing|"
+                    r"Erasing)\s*:\s*(\S+)", 1),
+        ("install", r"^(?:Installing update|Installing)\s+(KB\d+|\S+)", 1),
+        ("download", r"^(?:Downloading update)\s+(KB\d+|\S+)", 1),
+    )
+    for stage, pat, grp in patterns:
+        m = re.search(pat, text, re.I)
+        if m:
+            pkg = m.group(grp).strip(" :")
+            return {"stage": stage, "percent": pct, "package": pkg}
+    if any(w in low for w in ("downloading packages", "download complete",
+                              "fetching", "get:")):
+        return {"stage": "download", "percent": pct, "package": ""}
+    if any(w in low for w in ("running transaction", "processing triggers",
+                              "installing updates", "applying update")):
+        return {"stage": "install", "percent": pct, "package": ""}
+    if pct is not None:
+        return {"stage": "", "percent": pct, "package": ""}
+    return None
+
+def _patch_overall_progress(kind, stage, percent, current):
+    if percent is None:
+        return current
+    percent = max(0, min(100, int(percent)))
+    if kind == "remediate":
+        ranges = {"snapshot": (0, 10), "download": (12, 42),
+                  "install": (42, 82), "reboot": (82, 90),
+                  "recheck": (90, 99), "scan": (90, 99)}
+    else:
+        ranges = {"connecting": (5, 25), "scan": (25, 85),
+                  "download": (25, 60), "install": (60, 85),
+                  "analyse": (85, 99)}
+    lo, hi = ranges.get(stage, (current, max(current, 95)))
+    return max(current, min(99, round(lo + (hi - lo) * percent / 100)))
+
+def patch_run_public(c, row, with_events=False):
+    d = dict(row)
+    started = _parse_iso(d.get("started_at"))
+    finished = _parse_iso(d.get("finished_at"))
+    now = datetime.now(timezone.utc)
+    if started and started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    if finished and finished.tzinfo is None:
+        finished = finished.replace(tzinfo=timezone.utc)
+    elapsed = None
+    if started:
+        elapsed = max(0, round(((finished or now) - started)
+                               .total_seconds()))
+    progress = int(d.get("progress") or 0)
+    eta = None
+    # Honest ETA only once there is enough signal; never for dry runs.
+    if (d.get("status") == "running" and not d.get("dry_run")
+            and elapsed and elapsed >= 5 and 10 <= progress < 100):
+        eta = max(1, round(elapsed * (100 - progress) / progress))
+    out = {k: d.get(k) for k in (
+        "id", "vm_id", "vm_name", "kind", "status", "dry_run",
+        "snapshot_name", "detail", "requested_by", "started_at",
+        "finished_at", "stage", "current_package", "task_id",
+        "updated_at")}
+    out.update({
+        "progress": progress,
+        "output": (d.get("output") or "")[-20000:],
+        "cancel_requested": bool(d.get("cancel_requested")),
+        "cancel_safe": bool(d.get("cancel_safe", 1)),
+        "can_cancel": bool(d.get("status") == "running"
+                           and d.get("cancel_safe", 1)
+                           and not d.get("cancel_requested")),
+        "elapsed_s": elapsed, "eta_s": eta})
+    if with_events:
+        out["events"] = [dict(r) for r in c.execute(
+            "SELECT * FROM patch_run_events WHERE run_id=? "
+            "ORDER BY id DESC LIMIT 300", (d["id"],)).fetchall()][::-1]
+    return out
+
+class PatchProgress:
+    """Persist stage/progress/output for one patch run + linked task.
+
+    Output lines are buffered and flushed at most every 0.4s (first
+    line immediately) so a chatty apt run does not hammer SQLite,
+    while stage/package/percent changes flush straight away.
+    """
+    def __init__(self, c, run_id, task_id, kind):
+        self.c, self.run_id, self.task_id, self.kind = c, run_id, task_id, kind
+        self.stage, self.progress, self.package = "starting", 5, ""
+        self._buf, self._last_flush = [], 0.0
+        self._output = ""
+        self.flush(force=True, message="Starting")
+
+    def _cancel_flag(self):
+        row = self.c.execute(
+            "SELECT cancel_requested FROM patch_runs WHERE id=?",
+            (self.run_id,)).fetchone()
+        return bool(row and row[0])
+
+    def check_cancel(self):
+        if self._cancel_flag():
+            raise PatchCancelled("Cancelled by user")
+
+    def flush(self, force=False, message=""):
+        now = time.monotonic()
+        if not force and now - self._last_flush < 0.4:
+            return
+        self._last_flush = now
+        lines = self._buf
+        self._buf = []
+        if lines:
+            self._output = (self._output + "\n".join(lines) + "\n")[-30000:]
+        self.c.execute(
+            "UPDATE patch_runs SET stage=?,progress=?,current_package=?,"
+            "output=?,updated_at=? WHERE id=?",
+            (self.stage, self.progress, self.package,
+             redact_text(self._output)[-30000:], now_iso(), self.run_id))
+        if self.task_id:
+            self.c.execute(
+                "UPDATE tasks SET progress=?,message=?,output=? WHERE id=?",
+                (self.progress,
+                 (message or f"{self.stage}"
+                  + (f": {self.package}" if self.package else ""))[:500],
+                 redact_text(self._output)[-8000:], self.task_id))
+        if message or lines:
+            self.c.execute(
+                "INSERT INTO patch_run_events(run_id,ts,stage,progress,"
+                "current_package,message,line) VALUES(?,?,?,?,?,?,?)",
+                (self.run_id, now_iso(), self.stage, self.progress,
+                 self.package, redact_text(message)[:500],
+                 redact_text("\n".join(lines))[:4000]))
+            # Keep the event log bounded per run.
+            self.c.execute(
+                "DELETE FROM patch_run_events WHERE run_id=? AND id NOT IN "
+                "(SELECT id FROM patch_run_events WHERE run_id=? "
+                "ORDER BY id DESC LIMIT 600)", (self.run_id, self.run_id))
+        self.c.commit()
+
+    def stage_to(self, stage, progress=None, message="", cancel_safe=None):
+        self.check_cancel()
+        self.stage = stage
+        if progress is not None:
+            self.progress = max(self.progress,
+                                max(0, min(99, int(progress))))
+        if cancel_safe is not None:
+            self.c.execute(
+                "UPDATE patch_runs SET cancel_safe=? WHERE id=?",
+                (1 if cancel_safe else 0, self.run_id))
+            self.c.commit()
+        self.flush(force=True, message=message or stage)
+
+    def line(self, text):
+        clean = redact_text(str(text or "").rstrip("\r\n"))
+        if clean.strip():
+            self._buf.append(clean[:1000])
+        parsed = parse_patch_progress(clean)
+        important = False
+        if parsed:
+            if parsed.get("stage"):
+                self.stage = parsed["stage"]
+            if parsed.get("package"):
+                self.package = parsed["package"][:200]
+                important = True
+            if parsed.get("percent") is not None:
+                new = _patch_overall_progress(
+                    self.kind, self.stage, parsed["percent"], self.progress)
+                if new != self.progress:
+                    self.progress = new
+                    important = True
+            # Once installation has begun, interrupting apt/dpkg/dnf
+            # can leave the guest half-configured: no longer safe.
+            if self.kind == "remediate" and self.stage == "install":
+                self.c.execute(
+                    "UPDATE patch_runs SET cancel_safe=0 WHERE id=?",
+                    (self.run_id,))
+                self.c.commit()
+        self.flush(force=important)
+        if self._cancel_flag():
+            # Only honour cancel at a safe point.
+            row = self.c.execute(
+                "SELECT cancel_safe FROM patch_runs WHERE id=?",
+                (self.run_id,)).fetchone()
+            if row and row[0]:
+                raise PatchCancelled("Cancelled by user")
+
+    def finish(self, status, detail, output=""):
+        if output:
+            for ln in str(output).splitlines()[-200:]:
+                if ln.strip() and ln not in self._output:
+                    self._buf.append(redact_text(ln)[:1000])
+        self.stage = {"success": "complete", "failed": "failed",
+                      "cancelled": "cancelled"}.get(status, status)
+        if status == "success":
+            self.progress = 100
+        self.flush(force=True, message=detail)
+        self.c.execute(
+            "UPDATE patch_runs SET status=?,detail=?,stage=?,progress=?,"
+            "finished_at=?,updated_at=? WHERE id=?",
+            (status, detail[:1000], self.stage, self.progress,
+             now_iso(), now_iso(), self.run_id))
+        self.c.commit()
+        if self.task_id:
+            finish_task(self.c, self.task_id, status == "success",
+                        detail, self._output)
+
+def _patch_start_run(c, user, vm, kind, dry_run=False, snapshot_name=""):
+    task_id = create_task(c, "patch", vm, kind, user["username"],
+                          f"Patch {kind} {vm['name']}")
+    cur = c.execute(
+        "INSERT INTO patch_runs(vm_id,vm_name,kind,status,dry_run,"
+        "snapshot_name,requested_by,started_at,stage,progress,task_id,"
+        "cancel_safe,updated_at) VALUES(?,?,?,'running',?,?,?,?,?,5,?,1,?)",
+        (vm["id"], vm["name"], kind, 1 if dry_run else 0, snapshot_name,
+         user["username"], now_iso(), "starting", task_id, now_iso()))
+    c.commit()
+    return cur.lastrowid, task_id
+
+
 def execute_patch_check(c, user, vm, dry_run=False, ip="",
                         transport=None):
-    """Read-only guest check. dry_run never contacts the guest."""
-    run_cur = c.execute(
-        "INSERT INTO patch_runs(vm_id,vm_name,kind,status,dry_run,"
-        "requested_by,started_at) VALUES(?,?,'check','running',?,?,?)",
-        (vm["id"], vm["name"], 1 if dry_run else 0,
-         user["username"], now_iso()))
-    run_id = run_cur.lastrowid
-    c.commit()
-    def finish(ok, detail, output=""):
-        c.execute("UPDATE patch_runs SET status=?,detail=?,output=?,"
-                  "finished_at=? WHERE id=?",
-                  ("success" if ok else "failed", detail[:1000],
-                   redact_text(output)[:8000], now_iso(), run_id))
+    """Read-only guest check with live progress. dry_run never
+    contacts the guest."""
+    run_id, task_id = _patch_start_run(c, user, vm, "check", dry_run)
+    prog = PatchProgress(c, run_id, task_id, "check")
+    def finish(ok, detail, output="", cancelled=False):
+        prog.finish("cancelled" if cancelled else
+                    ("success" if ok else "failed"), detail, output)
         audit(c, user["username"], "patch.check", vm["name"],
               ("dry-run: " if dry_run else "") + detail, ip)
         c.commit()
@@ -10150,8 +10473,10 @@ def execute_patch_check(c, user, vm, dry_run=False, ip="",
                      if _is_windows_guest(vm) else
                      f"SSH to guest {vm['ip'] or '(no IP)'} (apt/dnf "
                      "read-only)"))
+        prog.stage_to("scan", 50, "Dry run — guest not contacted")
         finish(True, detail)
         return {"ok": True, "dry_run": True, "run_id": run_id,
+                "task_id": task_id,
                 "message": f"Dry run for {vm['name']}: {detail}. "
                            "Guest not contacted."}
     username, password = _guest_vault_creds(vm)
@@ -10159,27 +10484,36 @@ def execute_patch_check(c, user, vm, dry_run=False, ip="",
         detail = "Unknown: no guest credentials in encrypted vault"
         _patch_store(c, vm, None, detail)
         finish(False, detail)
-        return {"ok": False, "run_id": run_id, "message": detail,
-                "rag": "unknown"}
+        return {"ok": False, "run_id": run_id, "task_id": task_id,
+                "message": detail, "rag": "unknown"}
     if vm["state"] not in ("running", "paused"):
         detail = f"Unknown: VM is {vm['state']}"
         _patch_store(c, vm, None, detail)
         finish(False, detail)
-        return {"ok": False, "run_id": run_id, "message": detail,
-                "rag": "unknown"}
+        return {"ok": False, "run_id": run_id, "task_id": task_id,
+                "message": detail, "rag": "unknown"}
     try:
+        prog.stage_to("connecting", 15, "Connecting to guest")
         if transport is not None:
+            prog.stage_to("scan", 40, "Scanning guest for updates")
             result = transport(vm, username, password)
         elif _is_windows_guest(vm):
             result = parse_windows_patch_json(
-                patch_transport_windows(c, user, vm, username, password, ip))
+                patch_transport_windows(c, user, vm, username, password,
+                                        ip, progress=prog))
         else:
+            prog.stage_to("scan", 30,
+                          "Scanning guest for updates (apt/dnf)")
             rc, out, err = patch_transport_linux(
-                vm, username, password, LINUX_PATCH_CHECK, timeout=240)
+                vm, username, password, LINUX_PATCH_CHECK, timeout=240,
+                on_line=prog.line,
+                cancel_check=prog._cancel_flag)
             if "__MOSVM_OS__" not in out:
                 raise ApiError(502, "Guest check produced no output: "
                                     + (err or out)[:300])
+            prog.stage_to("analyse", 90, "Analysing scan results")
             result = parse_linux_patch_output(out)
+        prog.check_cancel()
         _patch_store(c, vm, result)
         detail = (f"{result['os_name']} {result['os_version']}: "
                   f"{result['pending_count']} pending "
@@ -10189,15 +10523,19 @@ def execute_patch_check(c, user, vm, dry_run=False, ip="",
         finish(True, detail)
         patch_evaluate_alerts(c)
         row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
-        return {"ok": True, "run_id": run_id, "message": detail,
-                "patch": row}
+        return {"ok": True, "run_id": run_id, "task_id": task_id,
+                "message": detail, "patch": row}
+    except PatchCancelled:
+        detail = "Patch check cancelled by user"
+        finish(False, detail, cancelled=True)
+        return {"ok": False, "cancelled": True, "run_id": run_id,
+                "task_id": task_id, "message": detail, "rag": "unknown"}
     except (ApiError, ValueError, json.JSONDecodeError) as exc:
         detail = exc.message if isinstance(exc, ApiError) else str(exc)
         _patch_store(c, vm, None, detail)
         finish(False, detail)
-        return {"ok": False, "run_id": run_id, "message": detail,
-                "rag": "unknown"}
-
+        return {"ok": False, "run_id": run_id, "task_id": task_id,
+                "message": detail, "rag": "unknown"}
 def patch_remediation_plan(vm, status, cfg, base_url=""):
     windows = _is_windows_guest(vm, status)
     if windows:
@@ -10253,18 +10591,17 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
     status = dict(status_row) if status_row else {}
     plan = patch_remediation_plan(vm, status, cfg, base_url)
     if dry:
-        cur = c.execute(
-            "INSERT INTO patch_runs(vm_id,vm_name,kind,status,dry_run,"
-            "detail,requested_by,started_at,finished_at) "
-            "VALUES(?,?,'remediate','success',1,?,?,?,?)",
-            (vm["id"], vm["name"],
-             "dry-run plan: " + "; ".join(plan["steps"]),
-             user["username"], now_iso(), now_iso()))
+        run_id, task_id = _patch_start_run(c, user, vm, "remediate",
+                                           dry_run=True)
+        prog = PatchProgress(c, run_id, task_id, "remediate")
+        prog.stage_to("snapshot", 20, "Dry run — guest not contacted")
+        detail = "dry-run plan: " + "; ".join(plan["steps"])
+        prog.finish("success", detail)
         audit(c, user["username"], "patch.remediate", vm["name"],
               "dry-run: " + "; ".join(plan["steps"]), ip)
         c.commit()
-        return {"ok": True, "dry_run": True, "run_id": cur.lastrowid,
-                "plan": plan,
+        return {"ok": True, "dry_run": True, "run_id": run_id,
+                "task_id": task_id, "plan": plan,
                 "message": f"Dry run for {vm['name']}: "
                            + "; ".join(plan["steps"])
                            + ". Guest not contacted, no snapshot taken."}
@@ -10293,29 +10630,38 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                             "patching")
     snap = "mosvm-prepatch-" + datetime.now(timezone.utc).strftime(
         "%Y%m%d-%H%M%S")
-    cur = c.execute(
-        "INSERT INTO patch_runs(vm_id,vm_name,kind,status,dry_run,"
-        "snapshot_name,requested_by,started_at) "
-        "VALUES(?,?,'remediate','running',0,?,?,?)",
-        (vm["id"], vm["name"], snap, user["username"], now_iso()))
-    run_id = cur.lastrowid
-    c.commit()
+    run_id, task_id = _patch_start_run(c, user, vm, "remediate",
+                                       snapshot_name=snap)
+    prog = PatchProgress(c, run_id, task_id, "remediate")
     try:
+        prog.stage_to("snapshot", 5, f"Creating snapshot {snap}",
+                      cancel_safe=False)
         execute_snapshot_op(c, user, vm, "create", snap, ip)
+        prog.stage_to("download", 12, "Snapshot complete; preparing "
+                      "guest patch", cancel_safe=True)
         if transport is not None:
             output = transport(vm, username, password, plan)
+            for ln in str(output).splitlines():
+                prog.line(ln)
         elif _is_windows_guest(vm, status):
             ps = (r"$s=New-Object -ComObject Microsoft.Update.Session;"
                   r"$r=$s.CreateUpdateSearcher().Search('IsInstalled=0');"
                   r"$d=$s.CreateUpdateDownloader();$d.Updates=$r.Updates;"
                   r"$d.Download();$i=$s.CreateUpdateInstaller();"
                   r"$i.Updates=$r.Updates;$i.Install()")
+            prog.stage_to("install", 45,
+                          "Downloading and installing Windows updates "
+                          "in guest (stage-based progress; guest "
+                          "install is not streamed; cancel unavailable "
+                          "during install)", cancel_safe=False)
             out = execute_guest_op(c, user, vm, "run", {
                 "guest_username": username, "guest_password": password,
                 "program": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
                 "args": ["-NoProfile", "-ExecutionPolicy", "Bypass",
                          "-Command", ps], "timeout_s": 3600}, ip)
             output = out.get("output", "")
+            for ln in str(output).splitlines():
+                prog.line(ln)
         else:
             env = ""
             if cfg["cache_enabled"] and base_url:
@@ -10323,43 +10669,57 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                        f"https_proxy={shlex.quote(base_url)}; ")
             rc, out, err = patch_transport_linux(
                 vm, username, password, env + plan["command"],
-                timeout=3600)
+                timeout=3600, on_line=prog.line,
+                cancel_check=prog._cancel_flag)
             output = out + err
             if rc != 0:
                 raise ApiError(502, f"Guest patch command failed "
                                     f"(exit {rc}): {output[-500:]}")
+        prog.stage_to("recheck", 88, "Patch command complete; "
+                      "re-checking guest", cancel_safe=True)
         check = execute_patch_check(c, user, vm, ip=ip)
         rebooted = False
         row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
         if row["reboot_pending"] and body.get("reboot_if_needed", True):
+            prog.stage_to("reboot", 92, "Rebooting guest",
+                          cancel_safe=False)
             execute_vm_action(c, user, vm, "restart", ip,
                               bypass_maintenance=True)
             rebooted = True
             wait_s = max(0, min(300, int(body.get("wait_s", 60))))
             if wait_s:
+                prog.line(f"Waiting {wait_s}s for guest to return")
                 time.sleep(wait_s)
+            prog.stage_to("recheck", 96, "Re-checking after reboot",
+                          cancel_safe=True)
             check = execute_patch_check(c, user, vm, ip=ip)
             row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
         detail = (f"patched; snapshot {snap}; "
                   f"{'rebooted; ' if rebooted else ''}"
                   f"re-check: {check.get('message', '')}")
-        c.execute("UPDATE patch_runs SET status='success',detail=?,"
-                  "output=?,finished_at=? WHERE id=?",
-                  (detail[:1000], redact_text(str(output))[:8000],
-                   now_iso(), run_id))
+        prog.finish("success", detail, str(output))
         audit(c, user["username"], "patch.remediate", vm["name"],
               detail, ip)
         c.commit()
-        return {"ok": True, "run_id": run_id, "snapshot_name": snap,
+        return {"ok": True, "run_id": run_id, "task_id": task_id,
+                "snapshot_name": snap,
                 "rebooted": rebooted, "patch": row,
                 "rollback": {"snapshot_name": snap,
                              "endpoint": f"/api/patch/vms/{vm['id']}/rollback"},
                 "message": detail}
+    except PatchCancelled:
+        detail = (f"Patch cancelled by user at a safe point; "
+                  f"snapshot {snap} retained")
+        prog.finish("cancelled", detail)
+        audit(c, user["username"], "patch.remediate", vm["name"],
+              detail, ip)
+        c.commit()
+        return {"ok": False, "cancelled": True, "run_id": run_id,
+                "task_id": task_id, "snapshot_name": snap,
+                "message": detail}
     except Exception as exc:
         detail = exc.message if isinstance(exc, ApiError) else str(exc)
-        c.execute("UPDATE patch_runs SET status='failed',detail=?,"
-                  "finished_at=? WHERE id=?",
-                  (detail[:1000], now_iso(), run_id))
+        prog.finish("failed", detail)
         audit(c, user["username"], "patch.remediate", vm["name"],
               f"failed: {detail}; rollback snapshot {snap}", ip)
         c.commit()
@@ -12123,9 +12483,11 @@ class Handler(BaseHTTPRequestHandler):
             self.require_perm(c, "patch.view")
             rows = patch_rows(c, params)
             base = f"http://{self.headers.get('Host', 'mosvm:8092')}"
-            runs = [dict(r) for r in c.execute(
-                "SELECT * FROM patch_runs ORDER BY id DESC LIMIT 50"
-            ).fetchall()]
+            runs = [patch_run_public(
+                        c, r, with_events=(r["status"] == "running"))
+                    for r in c.execute(
+                        "SELECT * FROM patch_runs ORDER BY id DESC "
+                        "LIMIT 50").fetchall()]
             waivers = [dict(r) for r in c.execute(
                 "SELECT * FROM patch_waivers WHERE status='active' "
                 "ORDER BY expires_at").fetchall()]
@@ -12137,6 +12499,49 @@ class Handler(BaseHTTPRequestHandler):
                 "apt_config": patch_apt_config(base),
                 "dnf_config": patch_dnf_config(base),
                 "windows_guidance": patch_windows_guidance(base)})
+        patch_run_m = re.match(r"^/api/patch/runs/(\d+)(/cancel)?$",
+                               path)
+        if patch_run_m and ((m == "GET" and not patch_run_m.group(2))
+                            or (m == "POST" and patch_run_m.group(2))):
+            rid = int(patch_run_m.group(1))
+            row = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                            (rid,)).fetchone()
+            if not row:
+                raise ApiError(404, "Patch run not found")
+            if m == "GET":
+                self.require_perm(c, "patch.view")
+                return self.send_json(200, {
+                    "run": patch_run_public(c, row, with_events=True)})
+            self.require_perm(c, "patch.manage")
+            if row["status"] != "running":
+                raise ApiError(409, "Patch run is not running")
+            if not row["cancel_safe"]:
+                raise ApiError(
+                    409, "Cancel is not safe at this stage "
+                         f"({row['stage'] or 'working'}): interrupting "
+                         "snapshot/install/reboot could leave the guest "
+                         "half-configured. Wait for a safe stage or "
+                         "completion.")
+            c.execute("UPDATE patch_runs SET cancel_requested=1,"
+                      "updated_at=? WHERE id=?", (now_iso(), rid))
+            c.execute(
+                "INSERT INTO patch_run_events(run_id,ts,stage,progress,"
+                "current_package,message,line) VALUES(?,?,?,?,?,"
+                "'Cancellation requested — stopping at the next safe "
+                "point','')",
+                (rid, now_iso(), row["stage"], row["progress"],
+                 row["current_package"]))
+            audit(c, user["username"], "patch.cancel", row["vm_name"],
+                  f"run {rid} {row['kind']} stage={row['stage']}",
+                  self.client_ip())
+            c.commit()
+            fresh = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                              (rid,)).fetchone()
+            return self.send_json(200, {
+                "ok": True,
+                "message": "Cancellation requested — stopping at the "
+                           "next safe point",
+                "run": patch_run_public(c, fresh, with_events=True)})
         if path == "/api/patch/settings" and m == "POST":
             self.require_perm(c, "patch.manage")
             f = validate_patch_settings(body, patch_settings(c))

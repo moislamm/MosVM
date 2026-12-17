@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.10.3**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.11.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -82,6 +82,8 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 | Patch compliance & cache | Virtual switches (Tier 1) |
 |---|---|
 | ![Patch compliance](docs/screenshots/patch-compliance-dark.png) | ![Virtual switches](docs/screenshots/vswitch-dark.png) |
+| Live patch progress | |
+| ![Live patch progress](docs/screenshots/patch-live-progress-dark.png) | |
 | Host actions — CLI terminal & diagnostics | Host reboot/shutdown safeguards |
 | ![Host actions](docs/screenshots/host-actions-dark.png) | ![Host power](docs/screenshots/host-power-dark.png) |
 
@@ -196,7 +198,12 @@ persists in the `mosvm_mosvm-data` volume.
   not a WSUS server). Off by default, conservative 1 GB cap.
   Remediation off by default: snapshot first, window gate,
   approvals for critical/production, reboot if needed, re-check,
-  rollback offer.
+  rollback offer. **Live patch progress (1.11.0)**: streaming guest
+  output with per-VM progress bar, stage, current package, elapsed
+  and honest ETA in the Patch page, run history and linked task;
+  apt/dnf/Windows percentages parsed where reported (Windows
+  guest-operations install is stage-based); cancel only at safe
+  stages, never during snapshot/install/reboot.
 - **Enterprise reports (1.8.0)**: report builder with colourful
   bar/donut/line/area charts (VM state/folder/host/owner, host
   CPU/RAM/disk, capacity history, snapshots, alerts severity,

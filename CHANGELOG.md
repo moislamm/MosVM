@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.11.0 — Live patch progress
+
+- Patch check/remediation now stream progress live: per-VM progress
+  bar in the Patch page, stage (snapshot / download / install /
+  reboot / re-check / scan / analyse), current package, elapsed,
+  honest ETA (only once enough progress is known), and scrolling
+  guest output (1s polling of persisted run events/output).
+- Linux guest SSH output is streamed line-by-line; apt/dpkg,
+  dnf/yum and Windows Update percentages and package names are
+  parsed where reported. Windows guest-operations install remains
+  stage-based (not streamed) and is labelled as such.
+- Every patch run is linked to a task; progress/message/output show
+  in the bottom tasks pane, Tasks page detail and patch run history.
+- Cancel button at safe stages only (check, download, re-check).
+  Cancel is unavailable during snapshot/install/reboot, where
+  interrupting could leave the guest half-configured; the API
+  refuses unsafe cancels with a plain explanation.
+- Lossless DB migration: progress/stage/package/task/cancel columns
+  on patch_runs plus a bounded patch_run_events log.
+
 ## 1.10.3 — Patch actions JSON fix + vault save button
 
 - Fix "request body must be JSON" on Patch compliance actions (check,
@@ -728,7 +748,7 @@ opt-in or read-only until used.
 
 - First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
 - Agentless SSH/`vmrun -T ws` engine for VMware Workstation on Linux
-  Workstation; SSH password and private-key auth, encrypted secrets, host-key
+  Linux; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
   `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,

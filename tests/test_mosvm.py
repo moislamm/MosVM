@@ -1630,9 +1630,9 @@ def test_132_stale_tasks():
             "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
             "message,requested_by,created_at,started_at) "
             "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
-            (kind, vm_id, "netbox-muse-clone", action, status, ts, ts))
+            (kind, vm_id, "demo-clone", action, status, ts, ts))
         c.commit(); return cur.lastrowid
-    vm = {"id": 999001, "name": "netbox-muse-clone"}
+    vm = {"id": 999001, "name": "demo-clone"}
     # fresh snapshot task blocks, message names kind+action
     t1 = ins("snapshot", "create", 999001, 60)
     try:
@@ -1682,14 +1682,14 @@ def test_133_vnc_reapply():
     c = app.connect()
     written = {}
     orig = (app.sftp_read, app.sftp_write, app.backup_vmx)
-    stripped = ('displayName = "netbox-muse-clone"\n'
+    stripped = ('displayName = "demo-clone"\n'
                 'memsize = "4096"\n')  # RemoteDisplay stripped
     app.sftp_read = lambda client, path: stripped
     app.sftp_write = lambda client, path, text: written.update(text=text)
     app.backup_vmx = lambda client, path: path + ".mosvm-backup-test"
     try:
-        vm = {"id": 999002, "name": "netbox-muse-clone",
-              "vmx_path": "/vm/netbox-muse-clone/netbox-muse-clone.vmx",
+        vm = {"id": 999002, "name": "demo-clone",
+              "vmx_path": "/vm/demo-clone/demo-clone.vmx",
               "vnc_enabled": 1, "vnc_port": 5901,
               "vnc_password_enc": app.encrypt_secret("keep-me-pw")}
         changed = app.reapply_vnc_keys(c, None, vm,
@@ -2356,16 +2356,16 @@ def test_143_clone_display_name():
     rsrc = _inspect.getsource(app.refresh_host)
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
-    inv = ('vmlist7.config = "/vm/boooo/boooo.vmx"\n'
-           'vmlist7.DisplayName = "Clone of Ubuntu Server Clone"\n'
+    inv = ('vmlist7.config = "/vm/demo-vm-01/demo-vm-01.vmx"\n'
+           'vmlist7.DisplayName = "Clone of demo-template"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
-        inv, "/vm/boooo/boooo.vmx", "boooo")
+        inv, "/vm/demo-vm-01/demo-vm-01.vmx", "demo-vm-01")
     check("143 inventory rename", changed
-          and 'DisplayName = "boooo"' in new)
+          and 'DisplayName = "demo-vm-01"' in new)
     # set_vm_display_name against a fake SFTP client.
-    store = {"/vm/boooo/boooo.vmx":
-             'displayName = "Clone of Ubuntu Server Clone"\n'
+    store = {"/vm/demo-vm-01/demo-vm-01.vmx":
+             'displayName = "Clone of demo-template"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
         def __init__(self, path, mode):
@@ -2389,14 +2389,14 @@ def test_143_clone_display_name():
     orig_exec = app.ssh_exec
     app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
     try:
-        backup = app.set_vm_display_name(_Client(), "/vm/boooo/boooo.vmx",
-                                         "boooo")
+        backup = app.set_vm_display_name(_Client(), "/vm/demo-vm-01/demo-vm-01.vmx",
+                                         "demo-vm-01")
     finally:
         app.ssh_exec = orig_exec
     check("143 vmx displayName repaired",
-          app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
-          == "boooo" and bool(backup))
-    check("143 version", app.VERSION == "1.10.3")
+          app.parse_vmx(store["/vm/demo-vm-01/demo-vm-01.vmx"]).get("displayname")
+          == "demo-vm-01" and bool(backup))
+    check("143 version", app.VERSION == "1.11.0")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2468,7 +2468,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.10.3")
+    check("144 version", app.VERSION == "1.11.0")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2484,7 +2484,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.10.3")
+    check("145 version", app.VERSION == "1.11.0")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2508,7 +2508,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION == "1.10.3")
+    check("146 version",app.VERSION == "1.11.0")
 
 
 def test_147_filters():
@@ -2544,9 +2544,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.10.3"]:
+                   "Export filtered CSV","v=1.11.0"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION == "1.10.3")
+    check("147 version", app.VERSION == "1.11.0")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2575,9 +2575,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.10.3"]:
+                   "Send test message","Preview template","v=1.11.0"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION == "1.10.3")
+    check("148 version", app.VERSION == "1.11.0")
 
 
 def test_149_popout_console():
@@ -2681,9 +2681,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.10.3"):
+                   "Operate permission required", "v=1.11.0"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.10.3")
+    check("149 version", app.VERSION == "1.11.0")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2735,7 +2735,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.10.3")
+    check("1410 version", app.VERSION == "1.11.0")
 
 
 def test_150_syslog():
@@ -2883,9 +2883,9 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.10.3"):
+                   "Delivery history", "v=1.11.0"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.10.3")
+    check("150 version", app.VERSION == "1.11.0")
 
 
 def test_160_palette_shortcuts_clipboard():
@@ -2904,7 +2904,7 @@ def test_160_palette_shortcuts_clipboard():
                    "ServerCutText", "ClientCutText",
                    "Paste to guest", "Type text", "Copy guest clipboard",
                    "pane-paste", "popout-paste", "console-paste",
-                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.10.3"):
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.11.0"):
         check(f"160 ui {needle}", needle in html)
     # Palette commands are RBAC-filtered with the same checks as menus
     for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
@@ -2919,7 +2919,7 @@ def test_160_palette_shortcuts_clipboard():
     check("160 shortcut typing guard",
           "const typing=inConsole" in html
           and "if(typing||S.modalOpen||PALETTE.open" in html)
-    check("160 version", app.VERSION == "1.10.3")
+    check("160 version", app.VERSION == "1.11.0")
     node = shutil.which("node")
     if node:
         script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
@@ -2969,7 +2969,7 @@ def test_161_ctrl_v_paste_cli():
                    "works in CLI guests",
                    "sendCutText(t,{quiet:true})",
                    "typeText(t,{quiet:true})",
-                   "v=1.10.3"):
+                   "v=1.11.0"):
         check(f"161 ui {needle}", needle in html)
     # Plain Ctrl+V intercepted only when setting on; Ctrl+Shift+V/C
     # always; no blanket Ctrl interception (Ctrl+C reaches guest)
@@ -2981,7 +2981,7 @@ def test_161_ctrl_v_paste_cli():
     check("161 paste box uses smart paste",
           "return this.pasteSmart(entered)" in html
           and "return this.pasteSmart(text)" in html)
-    check("161 version", app.VERSION == "1.10.3")
+    check("161 version", app.VERSION == "1.11.0")
 
 
 def test_170_host_actions():
@@ -2994,7 +2994,7 @@ def test_170_host_actions():
                    "host-terminal", "Run diagnostics", "Export txt",
                    "Clear stale VM locks", "Reboot host",
                    "Type host name exactly", "transcript recording is",
-                   "host-power", "diagQ", "v=1.10.3"):
+                   "host-power", "diagQ", "v=1.11.0"):
         check(f"170 ui {needle}", needle in html)
     check("170 rbac host.manage vm-admin",
           "host.manage" in app.role_permissions("VM Admin")
@@ -3109,7 +3109,7 @@ def test_170_host_actions():
                   and ev["severity"] == "critical")
         finally:
             app.ssh_exec = orig_exec
-    check("170 version", app.VERSION == "1.10.3")
+    check("170 version", app.VERSION == "1.11.0")
 
 
 def test_180_enterprise_reports():
@@ -3119,7 +3119,7 @@ def test_180_enterprise_reports():
     for needle in ("Enterprise report builder", "reportChartSvg",
                    "data-report-opt", "data-report-section",
                    "My saved report templates", "report-apply",
-                   "v=1.10.3"):
+                   "v=1.11.0"):
         check(f"180 ui {needle}", needle in html)
     opts = app.normalize_report_options(
         {"theme": "bogus", "palette": "sunset", "page_size": "Letter",
@@ -3216,7 +3216,7 @@ def test_180_enterprise_reports():
           and "VMs by group" in cb_titles, str(cb_titles))
     # CSV carries KPIs.
     check("180 csv kpis", "Virtual machines" in app.report_csv(report))
-    check("180 version", app.VERSION == "1.10.3")
+    check("180 version", app.VERSION == "1.11.0")
 
 
 def test_190_patch_compliance_cache():
@@ -3227,9 +3227,9 @@ def test_190_patch_compliance_cache():
     for needle in ("Patch compliance", "patch-check", "patch-remediate",
                    "patch-cache-prune", "patchPrefetchForm",
                    "MosVM patch cache (model 2)", "not a WSUS server",
-                   "patch_compliance", "v=1.10.3"):
+                   "patch_compliance", "v=1.11.0"):
         check(f"190 ui {needle}", needle in html)
-    check("190 version", app.VERSION == "1.10.3")
+    check("190 version", app.VERSION == "1.11.0")
     check("190 perms", "patch.view" in app.role_permissions("Operator")
           and "patch.manage" in app.role_permissions("VM Admin")
           and "patch.manage" not in app.role_permissions("Operator"))
@@ -3382,9 +3382,9 @@ def test_1100_vswitch_tier1():
     html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
     for needle in ("Virtual switches", "vswitch-discover",
                    "Tier 1 read-only", "Topology", "vswitchLabelForm",
-                   "/api/networks/export", "v=1.10.3"):
+                   "/api/networks/export", "v=1.11.0"):
         check(f"1100 ui {needle}", needle in html)
-    check("1100 version", app.VERSION == "1.10.3")
+    check("1100 version", app.VERSION == "1.11.0")
     check("1101 bridge process parse",
           app.parse_vmnet_processes(
               "/usr/bin/vmnet-bridge -s 6 -n 12 -ieno1.12\n"
@@ -3520,8 +3520,8 @@ def test_1102_manage_groups():
                    "manage-group-body", "tree-sec-head.sub",
                    "mosvm-tree-sections"):
         check(f"1102 {needle}", needle in html)
-    check("1102 version", app.VERSION == "1.10.3")
-    check("1102 icon cache-bust", "v=1.10.3" in html)
+    check("1102 version", app.VERSION == "1.11.0")
+    check("1102 icon cache-bust", "v=1.11.0" in html)
 
 
 def test_1103_api_object_body_and_vault_save():
@@ -3542,8 +3542,169 @@ def test_1103_api_object_body_and_vault_save():
                    "/api/patch/waivers", "/api/patch/settings",
                    "/api/patch/cache/prefetch", "/api/patch/cache/prune"):
         check(f"1103 patch route {needle}", needle in html)
-    check("1103 version", app.VERSION == "1.10.3")
-    check("1103 icon cache-bust", "v=1.10.3" in html)
+    check("1103 version", app.VERSION == "1.11.0")
+    check("1103 icon cache-bust", "v=1.11.0" in html)
+
+
+def test_1110_live_patch_progress():
+    """1.11.0: streaming patch progress, parsers, safe cancel, UI."""
+    html = (Path(__file__).resolve().parent.parent
+            / "index.html").read_text()
+    for needle in ("Live patch progress", "patchLiveHtml",
+                   "patch-output", "patch-cancel", "schedulePatchPoll",
+                   "Cancel unavailable at this stage", "ETA",
+                   "v=1.11.0"):
+        check(f"1110 ui {needle}", needle in html)
+    check("1110 version", app.VERSION == "1.11.0")
+    apt = app.parse_patch_progress(
+        "Get:3 http://archive.ubuntu.com/ubuntu noble-updates/main "
+        "amd64 openssl amd64 3.0.13 [1,234 kB]")
+    check("1110 apt download parse", apt["stage"] == "download"
+          and apt["package"] == "openssl")
+    inst = app.parse_patch_progress("Setting up curl (8.5.0-2) ...")
+    check("1110 apt install parse", inst["stage"] == "install"
+          and inst["package"] == "curl")
+    pct = app.parse_patch_progress("Progress: [ 42%]")
+    check("1110 apt percent parse", pct["percent"] == 42)
+    dnf = app.parse_patch_progress(
+        "  Installing       : kernel-6.8.1-1.x86_64        3/12")
+    # dnf counter form is (3/12): pkg in download/install lists
+    dnf2 = app.parse_patch_progress("(3/12): kernel-6.8.1-1.x86_64.rpm")
+    check("1110 dnf parse", dnf2["percent"] == 25
+          and "kernel" in dnf2["package"])
+    win = app.parse_patch_progress("Installing update KB5034441 65%")
+    check("1110 windows parse", win["stage"] == "install"
+          and win["package"] == "KB5034441" and win["percent"] == 65)
+
+    old_db, old_data = app.DB_PATH, app.DATA_DIR
+    tmp = Path(tempfile.mkdtemp(prefix="mosvm-patch-live-"))
+    app.DB_PATH = tmp / "mosvm.db"
+    app.DATA_DIR = tmp
+    orig_transport = app.patch_transport_linux
+    orig_snapshot = app.execute_snapshot_op
+    try:
+        app.init_db()
+        with app.connect() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO hosts(id,name,address,configured) "
+                "VALUES(1,'demo-host','192.0.2.10',1)")
+            cur = c.execute(
+                "INSERT INTO vms(vmx_path,host_id,name,guest_os,state,ip,"
+                "folder,owner,tags,guest_user_enc,guest_pass_enc) "
+                "VALUES('/vm/demo/demo.vmx',1,'demo-vm','ubuntu-64',"
+                "'running','10.0.0.5','Labs','ops','[]',?,?)",
+                (app.encrypt_secret("demo"),
+                 app.encrypt_secret("secret")))
+            vm_id = cur.lastrowid
+            c.commit()
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (vm_id,)).fetchone()
+            user = {"username": "admin", "role": "Super Admin"}
+
+            # Reporter: download -> install flips cancel_safe off.
+            run_id, task_id = app._patch_start_run(
+                c, user, vm, "remediate", snapshot_name="snap1")
+            prog = app.PatchProgress(c, run_id, task_id, "remediate")
+            prog.stage_to("download", 12, "Downloading", cancel_safe=True)
+            prog.line("Get:1 http://archive.ubuntu.com/ubuntu "
+                      "noble-updates/main amd64 openssl amd64 3.0.13")
+            prog.line("Progress: [ 50%]")
+            row = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                            (run_id,)).fetchone()
+            check("1110 live download state",
+                  row["stage"] == "download"
+                  and row["current_package"] == "openssl"
+                  and row["progress"] > 12 and row["cancel_safe"] == 1
+                  and "openssl" in row["output"])
+            prog.line("Setting up openssl (3.0.13) ...")
+            row = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                            (run_id,)).fetchone()
+            check("1110 install not cancel-safe",
+                  row["stage"] == "install" and row["cancel_safe"] == 0)
+            prog.finish("success", "done")
+            pub = app.patch_run_public(
+                c, c.execute("SELECT * FROM patch_runs WHERE id=?",
+                             (run_id,)).fetchone(), with_events=True)
+            task = c.execute("SELECT * FROM tasks WHERE id=?",
+                             (task_id,)).fetchone()
+            check("1110 finish events+task", pub["progress"] == 100
+                  and pub["stage"] == "complete" and pub["events"]
+                  and task["status"] == "success"
+                  and task["progress"] == 100 and "openssl" in task["output"])
+
+            # Safe-point cancellation during download.
+            run2, task2 = app._patch_start_run(c, user, vm, "remediate")
+            prog2 = app.PatchProgress(c, run2, task2, "remediate")
+            prog2.stage_to("download", 15, "Downloading",
+                           cancel_safe=True)
+            c.execute("UPDATE patch_runs SET cancel_requested=1 "
+                      "WHERE id=?", (run2,))
+            c.commit()
+            try:
+                prog2.line("Get:2 http://archive.ubuntu.com/ubuntu "
+                           "noble/main amd64 curl amd64 8.5.0")
+                check("1110 safe cancel raises", False)
+            except app.PatchCancelled:
+                check("1110 safe cancel raises", True)
+            prog2.finish("cancelled", "cancelled at safe point")
+
+            # Fake-guest streaming check end to end.
+            def fake_linux(vm_, u, p, command, timeout=180,
+                           on_line=None, cancel_check=None):
+                if "apt-get" in command:
+                    for ln in (
+                            "Get:1 http://archive.ubuntu.com/ubuntu "
+                            "noble-updates/main amd64 openssl amd64 3.0.13",
+                            "Progress: [ 80%]",
+                            "Unpacking openssl (3.0.13) ...",
+                            "Setting up openssl (3.0.13) ..."):
+                        if on_line:
+                            on_line(ln)
+                    return 0, "patched\n", ""
+                out = ("__MOSVM_OS__\nNAME=\"Ubuntu\"\nID=ubuntu\n"
+                       "VERSION_ID=\"24.04\"\n__MOSVM_PM__\napt\n"
+                       "__MOSVM_REBOOT__\nno\n__MOSVM_LASTPATCH__\n"
+                       "__MOSVM_END__\n")
+                if on_line:
+                    for ln in out.splitlines():
+                        on_line(ln)
+                return 0, out, ""
+            app.patch_transport_linux = fake_linux
+            app.execute_snapshot_op = lambda *a, **k: {"ok": True}
+            res = app.execute_patch_check(c, user, vm)
+            check("1110 streaming check", res["ok"]
+                  and res["patch"]["pending_count"] == 0)
+            crow = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                             (res["run_id"],)).fetchone()
+            check("1110 check progress stored",
+                  crow["progress"] == 100 and crow["stage"] == "complete"
+                  and "__MOSVM_OS__" in crow["output"]
+                  and crow["task_id"] == res["task_id"])
+
+            # Fake remediation: snapshot/download/install/recheck stages.
+            app.set_setting(c, "patch_remediate_enabled", "1")
+            c.commit()
+            rem = app.execute_patch_remediation(
+                c, user, vm, {"override_reason": "test window",
+                              "reboot_if_needed": False, "wait_s": 0})
+            check("1110 streaming remediate", rem["ok"]
+                  and rem["snapshot_name"].startswith("mosvm-prepatch-"))
+            stages = [r[0] for r in c.execute(
+                "SELECT DISTINCT stage FROM patch_run_events "
+                "WHERE run_id=?", (rem["run_id"],)).fetchall()]
+            check("1110 remediate stages",
+                  {"snapshot", "download", "install", "recheck",
+                   "complete"} <= set(stages))
+            rrow = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                             (rem["run_id"],)).fetchone()
+            check("1110 remediate output+package",
+                  rrow["progress"] == 100
+                  and rrow["current_package"] == "openssl"
+                  and "Setting up openssl" in rrow["output"])
+    finally:
+        app.patch_transport_linux = orig_transport
+        app.execute_snapshot_op = orig_snapshot
+        app.DB_PATH, app.DATA_DIR = old_db, old_data
 
 
 if __name__ == "__main__":
@@ -3556,7 +3717,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_1100_vswitch_tier1(); test_1102_manage_groups(); test_1103_api_object_body_and_vault_save(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_1100_vswitch_tier1(); test_1102_manage_groups(); test_1103_api_object_body_and_vault_save(); test_1110_live_patch_progress(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

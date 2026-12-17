@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.10.3">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.11.0">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -69,6 +69,10 @@ color:var(--accent);font-size:11.5px;font-weight:700;white-space:nowrap}
 border-radius:99px;overflow:hidden;min-width:52px}
 .bar i{display:block;height:100%;background:var(--accent)}
 .bar i.hot{background:#f59e0b}.bar i.crit{background:var(--bad)}
+.patch-live{border:1px solid var(--accent);border-radius:12px;padding:12px;margin:10px 0;background:rgba(20,184,166,.06)}
+.patch-progress{height:16px;background:var(--mosnic-surface-muted);border:1px solid var(--line);border-radius:99px;overflow:hidden}
+.patch-progress i{display:block;height:100%;background:linear-gradient(90deg,#0d9488,#2dd4bf);transition:width .5s ease}
+.patch-output{background:#020617;color:#a7f3d0;border:1px solid var(--line);border-radius:9px;padding:10px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.55}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th{text-align:left;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;
 padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -461,7 +465,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.11.0" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -511,7 +515,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,patch:null,patchFilters:{},vswitchFilters:{},listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,patch:null,patchFilters:{},patchBusy:false,patchPoll:null,vswitchFilters:{},listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
  networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
@@ -809,7 +813,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.11.0" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -817,7 +821,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.11.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -846,7 +850,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.11.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -966,7 +970,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.10.3" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.11.0" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -2178,7 +2182,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.10.3" alt="Mo">
+   <img src="/icon.png?v=1.11.0" alt="Mo">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2603,7 +2607,7 @@ function reportPreviewHtml(preview,opts){
  let h=`<div class="report-preview" style="--rep-bg:${th.bg};--rep-surface:${th.surface};--rep-muted-surface:${th.mutedSurface};--rep-text:${th.text};--rep-muted:${th.muted};--rep-border:${th.border};--rep-accent:${accent}">`;
  if(opts.sections.cover)h+=`<div class="report-cover">
    <div class="report-bands">${pal.slice(0,5).map(c=>`<i style="background:${c}"></i>`).join('')}</div>
-   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.10.3" alt="">`:''}
+   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.11.0" alt="">`:''}
     <div><b>${esc(opts.company)}</b><span>${esc(opts.logo_text)}</span></div></div>
    <h2>${esc(title)}</h2><div class="report-rule"></div>
    <dl class="report-meta"><dt>Generated</dt><dd>${esc(fmtDate(preview.generated_at))}</dd>
@@ -2931,7 +2935,8 @@ function viewTasks(){
      <td>${esc(t.kind||'—')}</td><td><b>${esc(t.vm_name||'—')}</b></td>
      <td>${esc(t.action||'—')}</td><td>${healthPill(t.status||'—')}</td>
      <td>${t.progress!=null?`<div class="bar" style="width:80px"><i style="width:${Math.min(100,Math.max(0,+t.progress))}%"></i></div> ${esc(t.progress)}%`:'—'}</td>
-     <td>${esc(t.requested_by||'—')}</td><td>${esc(t.message||'—')}</td><td>${(t.status==='running'||t.status==='queued')?`<button class="btn sm" data-act="task-clear-stale" data-id="${esc(t.id)}">Clear stale operation</button>`:''}</td></tr>`).join('')}
+     <td>${esc(t.requested_by||'—')}</td><td>${esc(t.message||'—')}
+      ${t.output?`<details><summary class="small">Output</summary><div class="patch-output">${esc(t.output)}</div></details>`:''}</td><td>${(t.status==='running'||t.status==='queued')?`<button class="btn sm" data-act="task-clear-stale" data-id="${esc(t.id)}">Clear stale operation</button>`:''}</td></tr>`).join('')}
     </tbody></table></div>`
    :'<div class="empty"><b>No tasks match</b>Tasks appear here when VMs are provisioned, cloned or powered.</div>'}${pager('tasks')}`);}
 
@@ -3257,7 +3262,7 @@ function hostActionsCard(){
 function renderTermPopout(){
  document.title='Host terminal — MosVM';
  $('#app').innerHTML=`<div class="popout">
-  <header class="popout-head"><img src="/icon.png?v=1.10.3" alt="Mo">
+  <header class="popout-head"><img src="/icon.png?v=1.11.0" alt="Mo">
    <div><h1>Host terminal</h1><div class="sub">MosVM · SSH CLI · transcript recording off</div></div>
    <span class="spacer"></span>${themeSwitcher()}
    <button class="btn sm primary" data-act="host-term-connect" data-id="${esc(POPOUT_TERM_ID)}">Connect / reconnect</button>
@@ -3775,12 +3780,42 @@ function viewSyslog(){const d=S.syslog;
  return list+form+hist;}
 
 /* ---------- Patch compliance & cache (1.9.0) ---------- */
-async function loadPatch(){try{
+async function loadPatch(silent=false){try{
   const qs=new URLSearchParams(Object.entries(S.patchFilters||{})
    .filter(([k,v])=>v)).toString();
-  S.patch=await api('/api/patch'+(qs?'?'+qs:''));}
- catch(e){S.patch={error:e.message};toast(e.message,'err');}
- if(S.page==='patch')renderCentre();}
+  S.patch=await api('/api/patch'+(qs?'?'+qs:''));
+ }
+ catch(e){if(!silent){S.patch={error:e.message};toast(e.message,'err');}}
+ if(S.page==='patch'){preserveScroll(()=>renderCentre());
+  $$('.patch-output').forEach(el=>{el.scrollTop=el.scrollHeight;});}
+ schedulePatchPoll();}
+function patchRunning(){return (S.patch?.runs||[]).filter(r=>r.status==='running');}
+function schedulePatchPoll(){clearTimeout(S.patchPoll);
+ if(S.page!=='patch'||!S.user)return;
+ if(S.patchBusy||patchRunning().length)
+  S.patchPoll=setTimeout(()=>loadPatch(true),1000);}
+function fmtDur(sec){if(sec==null)return '—';sec=Math.max(0,+sec||0);
+ const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),x=sec%60;
+ return h?`${h}h ${m}m`:m?`${m}m ${x}s`:`${x}s`;}
+function patchLiveHtml(r){const pct=Math.min(100,Math.max(0,+r.progress||0));
+ return `<div class="patch-live" data-patch-run="${esc(r.id)}">
+  <div class="row" style="justify-content:space-between">
+   <b><span class="spin"></span> ${esc(r.vm_name)} — ${esc(r.kind)}${r.dry_run?' (dry run)':''}</b>
+   <span class="pill">${esc(r.stage||'working')} · ${pct}%</span></div>
+  <div class="patch-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Patch progress for ${esc(r.vm_name)}"><i style="width:${pct}%"></i></div>
+  <div class="row small" style="margin:7px 0">
+   <span>Stage: <b>${esc(r.stage||'—')}</b></span>
+   ${r.current_package?`<span>Package: <b class="mono">${esc(r.current_package)}</b></span>`:''}
+   <span>Elapsed: <b>${fmtDur(r.elapsed_s)}</b></span>
+   <span>ETA: <b>${r.eta_s==null?'estimating…':'~'+fmtDur(r.eta_s)}</b></span>
+   ${r.task_id?`<span>Task #${esc(r.task_id)}</span>`:''}
+   ${can('patch.manage')?`<span style="margin-left:auto">${r.cancel_requested
+     ?'<span class="pill warn">cancellation requested</span>'
+     :r.can_cancel?`<button class="btn sm danger" data-act="patch-cancel" data-id="${esc(r.id)}">Cancel</button>`
+     :'<span class="small muted" title="Interrupting snapshot/install/reboot could leave the guest half-configured">Cancel unavailable at this stage</span>'}</span>`:''}
+  </div>
+  <div class="patch-output" aria-live="polite">${esc(r.output||'Waiting for guest output…')}</div>
+ </div>`;}
 function ragPill(rag){const cls={green:'',amber:'warn',red:'bad',
  unknown:'grey',waived:'grey'}[rag]||'grey';
  return `<span class="pill ${cls}">${esc(rag)}</span>`;}
@@ -3843,6 +3878,9 @@ function viewPatch(){const d=S.patch;
     <td class="small">${esc(r.last_checked_at?fmtDate(r.last_checked_at):'never')}</td>
     <td class="small">${esc(r.eol_date||r.eol_status||'unknown')}</td>
     <td class="small">${esc(r.detail||r.error||'')}
+     ${(()=>{const lr=(d.runs||[]).find(x=>x.status==='running'&&String(x.vm_id)===String(r.vm_id));
+       return lr?`<div style="margin-top:6px"><div class="patch-progress"><i style="width:${Math.min(100,Math.max(0,+lr.progress||0))}%"></i></div>
+        <span class="muted">${esc(lr.stage||'working')} · ${esc(lr.progress||0)}%${lr.current_package?' · '+esc(lr.current_package):''} · ${fmtDur(lr.elapsed_s)}${lr.eta_s==null?'':' · ETA ~'+fmtDur(lr.eta_s)}</span></div>`:'';})()}
      ${(r.packages||[]).length?`<div class="muted">${esc(r.packages.slice(0,5).map(p=>p.name).join(', '))}${r.packages.length>5?'…':''}</div>`:''}</td>
     <td>${can('patch.manage')?`<span class="row">
       <button class="btn sm" data-act="patch-check" data-id="${r.vm_id}" data-dry="1">Dry check</button>
@@ -3905,13 +3943,22 @@ function viewPatch(){const d=S.patch;
      </tbody></table></div>`:'<p class="small muted">Cache is empty.</p>'}`);
  const runs=card('patch-runs','Patch run history','',
   (d.runs||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
-   <th>When</th><th>VM</th><th>Kind</th><th>Status</th><th>By</th><th>Detail</th></tr></thead><tbody>
+   <th>When</th><th>VM</th><th>Kind</th><th>Status</th><th>Progress</th><th>By</th><th>Detail / output</th></tr></thead><tbody>
    ${d.runs.map(r=>`<tr><td class="small">${esc(fmtDate(r.started_at))}</td>
     <td><b>${esc(r.vm_name)}</b></td><td>${esc(r.kind)}${r.dry_run?' (dry)':''}</td>
-    <td>${esc(r.status)}</td><td>${esc(r.requested_by)}</td>
-    <td class="small">${esc(r.detail||'')}${r.snapshot_name?`<div class="muted">snapshot ${esc(r.snapshot_name)}</div>`:''}</td></tr>`).join('')}
+    <td>${esc(r.status)}<div class="small muted">${esc(r.stage||'')}</div></td>
+    <td><div class="bar" style="width:90px"><i style="width:${Math.min(100,Math.max(0,+r.progress||0))}%"></i></div>
+     <span class="small">${esc(r.progress||0)}% · ${fmtDur(r.elapsed_s)}${r.eta_s==null?'':' · ETA ~'+fmtDur(r.eta_s)}</span>
+     ${r.current_package?`<div class="small mono">${esc(r.current_package)}</div>`:''}</td>
+    <td>${esc(r.requested_by)}</td>
+    <td class="small">${esc(r.detail||'')}${r.snapshot_name?`<div class="muted">snapshot ${esc(r.snapshot_name)}</div>`:''}
+     ${r.output?`<details><summary>Output</summary><div class="patch-output">${esc(r.output)}</div></details>`:''}</td></tr>`).join('')}
    </tbody></table></div>`:'<p class="small muted">No patch runs yet.</p>');
- return summary+filters+table+settings+cacheCard+runs;}
+ const liveRuns=(d.runs||[]).filter(r=>r.status==='running');
+ const live=liveRuns.length?card('patch-live','Live patch progress',
+  'Streaming guest output, stage and package. ETA appears once enough progress is known; cancel is only offered at safe stages (never during snapshot, install or reboot).',
+  liveRuns.map(patchLiveHtml).join('')):'';
+ return summary+live+filters+table+settings+cacheCard+runs;}
 
 /* ---------- actions ---------- */
 const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
@@ -4428,21 +4475,32 @@ document.addEventListener('click',async e=>{
     catch(err){toast(err.message,'err');}}
   else if(act==='vswitch-filter-clear'){S.vswitchFilters={};renderCentre();}
   else if(act==='patch-filter-clear'){S.patchFilters={};S.patch=null;loadPatch();}
+  else if(act==='patch-cancel'){
+    if(!confirm('Cancel this patch run at the next safe point?'))return;
+    try{const r=await api('/api/patch/runs/'+el.dataset.id+'/cancel',
+     {method:'POST',body:{}});toast(r.message);loadPatch(true);}
+    catch(err){toast(err.message,'err');loadPatch(true);}}
   else if(act==='patch-check-all'){const dry=el.dataset.dry==='1';
     if(!dry&&!confirm('Run read-only patch checks on all VMs with vault credentials?'))return;
+    S.patchBusy=true;schedulePatchPoll();
     try{const r=await api('/api/patch/check',{method:'POST',body:{all:true,dry_run:dry}});
-     toast(dry?'Dry-run checks recorded — guests not contacted':'Patch checks complete');
-     S.patch=null;loadPatch();}catch(err){toast(err.message,'err');}}
+     toast(dry?'Dry-run checks recorded — guests not contacted':'Patch checks complete');}
+    catch(err){toast(err.message,'err');}
+    finally{S.patchBusy=false;S.patch=null;loadPatch();}}
   else if(act==='patch-check'){const dry=el.dataset.dry==='1';
+    S.patchBusy=true;schedulePatchPoll();
     try{const r=await api('/api/patch/vms/'+el.dataset.id+'/check',
-     {method:'POST',body:{dry_run:dry}});toast(r.message);
-     S.patch=null;loadPatch();}catch(err){toast(err.message,'err');}}
+     {method:'POST',body:{dry_run:dry}});toast(r.message,r.cancelled?'warn':'');}
+    catch(err){toast(err.message,'err');}
+    finally{S.patchBusy=false;S.patch=null;loadPatch();}}
   else if(act==='patch-remediate'){const dry=el.dataset.dry==='1';
     if(!dry&&!confirm('Patch this VM live? MosVM snapshots first, patches in the guest, reboots if needed, then re-checks. Critical/production VMs need approval.'))return;
+    S.patchBusy=true;schedulePatchPoll();
     try{const r=await api('/api/patch/vms/'+el.dataset.id+'/remediate',
      {method:'POST',body:{dry_run:dry,reboot_if_needed:true}});
-     toast(r.message);S.patch=null;loadPatch();}
-    catch(err){toast(err.message,'err');S.patch=null;loadPatch();}}
+     toast(r.message,r.cancelled?'warn':'');}
+    catch(err){toast(err.message,'err');}
+    finally{S.patchBusy=false;S.patch=null;loadPatch();}}
   else if(act==='patch-waiver'){const reason=prompt('Waiver reason:');if(!reason)return;
     const expires=prompt('Waiver expiry (YYYY-MM-DD):',
      new Date(Date.now()+30*864e5).toISOString().slice(0,10));if(!expires)return;
@@ -5405,7 +5463,7 @@ function viewTemplates(){
     </div>
     <label>Guest customisation notes (stored and shown on the new VM)</label>
     <textarea name="customisation_notes" style="min-height:56px"
-     placeholder="e.g. set hostname, join domain, static IP 10.0.0.x"></textarea>
+     placeholder="e.g. set hostname, join domain, static IP 192.168.1.x"></textarea>
     <label class="check"><input type="checkbox" name="start_after">
      Start after deploy</label>
     <div class="actions"><button class="btn primary" type="submit">Deploy VM</button></div>
@@ -6280,14 +6338,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="dest_path" required placeholder="/srv/vms/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="source_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="source_path" required placeholder="/srv/vms/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)
