@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.10.2">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.10.3">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -461,7 +461,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.10.2" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -550,7 +550,9 @@ function selectedVm(){return vmById(S.selectedId)}
 function vmCan(vm,what){if(what==='operate')return can('vms.operate')&&vm?.perms?.operate!==false;
  if(what==='delete')return can('vms.delete')&&vm?.perms?.delete!==false;return false;}
 
-async function api(path,opts={}){const r=await fetch(path,{headers:{'Content-Type':'application/json'},
+async function api(path,opts={}){if(opts.body&&typeof opts.body==='object')
+  opts={...opts,body:JSON.stringify(opts.body)};
+ const r=await fetch(path,{headers:{'Content-Type':'application/json'},
  credentials:'same-origin',...opts});
  const d=await r.json().catch(()=>({}));
  if(r.status===401&&S.user){S.user=null;renderLogin('Your session has expired — please sign in again.');}
@@ -807,7 +809,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.10.2" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -815,7 +817,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.10.2" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -844,7 +846,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.10.2" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.10.3" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -964,7 +966,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.10.2" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.10.3" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -2176,7 +2178,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.10.2" alt="Mo">
+   <img src="/icon.png?v=1.10.3" alt="Mo">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2601,7 +2603,7 @@ function reportPreviewHtml(preview,opts){
  let h=`<div class="report-preview" style="--rep-bg:${th.bg};--rep-surface:${th.surface};--rep-muted-surface:${th.mutedSurface};--rep-text:${th.text};--rep-muted:${th.muted};--rep-border:${th.border};--rep-accent:${accent}">`;
  if(opts.sections.cover)h+=`<div class="report-cover">
    <div class="report-bands">${pal.slice(0,5).map(c=>`<i style="background:${c}"></i>`).join('')}</div>
-   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.10.2" alt="">`:''}
+   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.10.3" alt="">`:''}
     <div><b>${esc(opts.company)}</b><span>${esc(opts.logo_text)}</span></div></div>
    <h2>${esc(title)}</h2><div class="report-rule"></div>
    <dl class="report-meta"><dt>Generated</dt><dd>${esc(fmtDate(preview.generated_at))}</dd>
@@ -3255,7 +3257,7 @@ function hostActionsCard(){
 function renderTermPopout(){
  document.title='Host terminal — MosVM';
  $('#app').innerHTML=`<div class="popout">
-  <header class="popout-head"><img src="/icon.png?v=1.10.2" alt="Mo">
+  <header class="popout-head"><img src="/icon.png?v=1.10.3" alt="Mo">
    <div><h1>Host terminal</h1><div class="sub">MosVM · SSH CLI · transcript recording off</div></div>
    <span class="spacer"></span>${themeSwitcher()}
    <button class="btn sm primary" data-act="host-term-connect" data-id="${esc(POPOUT_TERM_ID)}">Connect / reconnect</button>
@@ -5583,6 +5585,8 @@ function guestTab(v){
     Wait for the program to finish</label>
    <div class="actions"><button class="btn primary sm" type="submit"
      ${v.state==='running'?'':'disabled'}>Run in guest</button>
+    <button class="btn sm" type="button" data-act="guest-vault-save"
+     data-id="${esc(v.id)}">Save credentials to vault</button>
     ${v.has_guest_vault?`<button class="btn sm danger" type="button"
       data-act="guest-vault-clear" data-id="${esc(v.id)}">Clear vault</button>`:''}</div>
   </form>
@@ -5729,6 +5733,13 @@ document.addEventListener('click',async e=>{
     {path:el.dataset.path,confirm:true});
    actionToast(r,'ISO deleted.');S.isoLib=null;loadIsoLibrary();
   }catch(err){toast(err.message,'err');}});}
+ else if(act==='guest-vault-save'){const form=el.closest('form');
+  const username=form?.elements.username.value.trim()||'';
+  const password=form?.elements.password.value||'';
+  if(!username||!password){toast('Enter guest username and password first.','err');return;}
+  try{const r=await post('/api/vms/'+encodeURIComponent(id)+'/guest/vault',
+   {username,password});toast(r.message);S.guestInfoFor=null;renderInspector();}
+  catch(err){toast(err.message,'err');}}
  else if(act==='guest-vault-clear'){
   const ok=await confirmModal({title:'Clear guest credential vault?',
    body:'Saved guest credentials for this VM are deleted. You will enter them per operation again.',

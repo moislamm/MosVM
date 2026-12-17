@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.10.3 — Patch actions JSON fix + vault save button
+
+- Fix "request body must be JSON" on Patch compliance actions (check,
+  dry check, patch, waive, settings, cache pre-fetch/prune): the UI
+  passed plain objects as the fetch body, which browsers send as
+  "[object Object]". `api()` now JSON-stringifies object bodies
+  centrally, which also fixes the same latent bug in Telegram, syslog,
+  virtual-switch discovery, filter-view save and switch-label actions.
+- Guest tab gains an explicit "Save credentials to vault" button
+  (previously credentials could only be saved by ticking remember while
+  running a guest program). Patch checks read credentials from this
+  encrypted per-VM vault.
+
 ## 1.10.2 — Manage menu regrouped
 
 - The flat Manage list is regrouped into collapsible sub-sections:
