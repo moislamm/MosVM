@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.7.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.8.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -158,6 +158,20 @@ persists in the `mosvm_mosvm-data` volume.
   (ServerCutText, Ctrl+Shift+C) and a Type text… fallback. Text-only,
   Latin-1; clipboard sync alone needs VMware Tools/a VNC agent.
   A "Ctrl+V pastes here" toggle restores raw Ctrl+V to the guest.
+- **Enterprise reports (1.8.0)**: report builder with colourful
+  bar/donut/line/area charts (VM state/folder/host/owner, host
+  CPU/RAM/disk, capacity history, snapshots, alerts severity,
+  backups, audit actions, chargeback by owner/group), KPI cards and
+  insights — identical in the live preview and the PDF. Customise
+  title/company/logo text/footer, theme, palette/accent colour,
+  page size/orientation, chart style, density and sections (cover,
+  contents, summary, charts, operations, insights, data table).
+  PDFs are properly laid out: cover page with icon, contents,
+  headers/footers with page numbers, wrapping tables with repeating
+  headers and wide tables split into readable column groups — long
+  values are never truncated. Per-user saved report templates
+  (filters + builder options) with daily/weekly scheduled runs
+  recorded in-app.
 - **Host actions (1.7.0)**: Hosts page (`host.manage`) — browser
   SSH CLI terminal (PTY over the saved credentials, pop-out
   window, resize, session limits + idle timeout; start/end
@@ -307,5 +321,5 @@ python3 -m pytest tests/ -q   # or: python3 tests/test_mosvm.py
 #selfhosted #docker #vspherealternative #vcenteralternative #hypervisor
 #virtualmachines #rbac #auditlog #vnc #ssh #python #sqlite #enterprise
 #sysadmin #devops #lab #networklab #proxmoxalternative #webconsole
-#syslog #hostterminal #diagnostics #siem #cef #rfc5424 #telegram #notifications #logstreaming
+#reporting #charts #pdf #syslog #hostterminal #diagnostics #siem #cef #rfc5424 #telegram #notifications #logstreaming
 #commandpalette #keyboardshortcuts #clipboard

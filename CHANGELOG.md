@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.8.0 — Enterprise reports: charts, builder, proper PDFs
+
+- **Fixed rubbish PDFs**: the old exporter printed pipe-joined rows
+  on portrait A4 and hard-truncated every line at 165 characters.
+  Replaced with a real PDF layout engine: cover page (icon, company,
+  title, metadata, KPI strip), contents page, section headings,
+  headers/footers with "Page X of Y", KPI cards, insights, and
+  tables that wrap cell text in full, repeat their header row on
+  every page, zebra-stripe and right-align numbers. Wide tables
+  (e.g. 17-column inventory) split into readable column groups with
+  the key column repeated instead of squeezing columns to slivers.
+- **Colourful charts in preview and PDF** (same chart specs):
+  bar/donut/line/area for VM state/folder/host/owner, allocated
+  disk/vCPUs, host CPU/memory/disk utilisation, datastore capacity,
+  disk-free and utilisation history, snapshots by VM/folder/coverage,
+  alerts by severity/status/category, backups by status/size, audit
+  events by user/action/day, power events, and chargeback cost/share/
+  resources by group. Legends, value labels, gridlines and tooltips
+  in the preview (SVG); vector-drawn in the PDF.
+- **Customisable report builder**: title, company, logo text, footer,
+  show/hide logo, theme (Midnight Teal/Daylight/Graphite Violet/
+  Corporate Light), chart palette (Vibrant/Teal/Violet/Corporate/
+  Sunset), accent colour, page size (A4/Letter/A3), orientation
+  (auto/portrait/landscape), chart style, density and section
+  toggles. Options persist per browser and apply live to the preview.
+- **Per-user saved report templates**: definitions now store builder
+  options (`options_json`, lossless migration), are listed/run/deleted
+  per user (admins see all), can be applied back into the builder,
+  and keep daily/weekly scheduled runs (recorded in-app; no email).
+- CSV export gains the KPI block; chargeback exports carry the same
+  builder options.
+
 ## 1.7.0 — Host actions: CLI terminal, diagnostics, reboot/shutdown
 
 - **Host actions card on the Hosts page** (`host.manage` only).
@@ -277,7 +309,7 @@
 
 ## 1.3.10 — 2026-12-16
 
-- **app icon fully visible with breathing room**: the portrait artwork
+- **Mo-icon fully visible with breathing room**: the portrait artwork
   runs edge-to-edge (cap at the top, shoulders in the bottom
   corners), so the rounded tile corners still clipped it. The icon
   now sits in a padded light tile (52px header / 42px narrow / 96px
@@ -286,7 +318,7 @@
 
 ## 1.3.9 — 2026-12-16
 
-- **app icon shows in full in the header and on login/setup**: the
+- **Mo-icon shows in full in the header and on login/setup**: the
   square icon was forced into a circle with `object-fit:cover`,
   cropping the cap and shoulders. It now renders as a larger
   rounded square with `object-fit:contain` (46px header, 36px
@@ -600,7 +632,7 @@ opt-in or read-only until used.
 - Agentless SSH/`vmrun -T ws` engine for VMware Workstation  on Linux
   Linux; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
-  `/home/you/VMWare`.
+  `/home/you/vmware`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
   provisioning (clone full/linked, blank + ISO), snapshots, hardware edits
   with `.vmx` backups, per-VM VNC console management (streaming pending
@@ -610,4 +642,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.10: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.

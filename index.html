@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.7.0">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.8.0">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -413,10 +413,53 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 .popout-wrap canvas{max-width:100%;max-height:100%;width:auto;height:auto;
  display:block;cursor:crosshair}
 .popout-wrap:fullscreen{background:#000}
+
+/* enterprise reports (1.8.0) */
+.report-sections{border:1px solid var(--line);border-radius:10px;margin:12px 0;
+ padding:8px 14px;display:flex;flex-wrap:wrap;gap:4px 18px}
+.report-sections legend{font-size:12px;color:var(--muted);font-weight:700;padding:0 6px}
+.report-preview{background:var(--rep-bg);color:var(--rep-text);border:1px solid var(--rep-border);
+ border-radius:14px;padding:22px;overflow:hidden}
+.report-bands{display:flex;flex-direction:column;margin:-22px -22px 20px}
+.report-bands i{display:block;height:6px}
+.report-cover-head{display:flex;gap:14px;align-items:center}
+.report-cover-head img{width:72px;height:72px;padding:5px;background:#e8ebee;
+ border-radius:16px;object-fit:contain;box-sizing:border-box}
+.report-cover-head b{display:block;font-size:17px;color:var(--rep-accent)}
+.report-cover-head span{color:var(--rep-muted);font-size:12.5px}
+.report-cover h2{font-size:30px;line-height:1.15;margin:22px 0 14px;letter-spacing:-.02em}
+.report-rule{width:110px;height:5px;background:var(--rep-accent);border-radius:3px}
+.report-meta{display:grid;grid-template-columns:130px 1fr;gap:6px 14px;margin:20px 0 4px}
+.report-meta dt{color:var(--rep-muted);text-transform:uppercase;font-size:10.5px;
+ font-weight:700;letter-spacing:.06em}.report-meta dd{margin:0}
+.report-h{font-size:16px;margin:26px 0 12px;border-left:5px solid var(--rep-accent);
+ padding-left:10px}
+.report-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.report-kpi{background:var(--rep-surface);border:1px solid var(--rep-border);
+ border-radius:11px;padding:12px;position:relative;overflow:hidden}
+.report-kpi i{position:absolute;top:0;left:0;right:0;height:5px}
+.report-kpi span{display:block;color:var(--rep-muted);text-transform:uppercase;
+ font-size:10px;font-weight:700;letter-spacing:.06em;margin-top:4px}
+.report-kpi b{display:block;font-size:21px;margin:5px 0 2px}
+.report-kpi small{color:var(--rep-muted)}
+.report-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+.report-charts figure{margin:0}
+.report-chart-svg{width:100%;height:auto;display:block;border:1px solid var(--rep-border);
+ border-radius:11px}
+.report-insights{line-height:1.65;padding-left:20px}
+.report-note{color:var(--rep-muted);font-size:12px}
+.report-table-wrap{overflow:auto;max-height:560px;border:1px solid var(--rep-border);
+ border-radius:11px}
+.report-table{width:100%;border-collapse:collapse;font-size:12px;color:var(--rep-text)}
+.report-table th{position:sticky;top:0;background:var(--rep-accent);color:#fff;
+ text-align:left;padding:8px;white-space:normal;z-index:1}
+.report-table td{padding:7px 8px;border-bottom:1px solid var(--rep-border);
+ vertical-align:top;word-break:break-word;min-width:74px}
+.report-table tr:nth-child(even) td{background:var(--rep-muted-surface)}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.7.0" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.8.0" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -460,7 +503,8 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  provMode:'clone',provSource:'',hostAuth:{},hostTest:{},approvalsStatus:'pending',
  tasksStatus:'',tasksQ:'',auditQ:'',auditAction:'',auditUser:'',auditRows:null,
  users:null,roles:null,editingUser:null,definitions:null,reportPreview:null,
- reportTemplate:'inventory',helpTopics:null,settings:null,consoleInfo:null,
+ reportTemplate:'inventory',reportPreviewLoading:false,
+ reportOptions:(()=>{try{return JSON.parse(localStorage.getItem('mosvm-report-options')||'null')}catch(e){return null}})(),helpTopics:null,settings:null,consoleInfo:null,
  expandedSnaps:new Set(),modalOpen:false,refreshTimer:null,detailFor:null,
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
@@ -761,7 +805,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.7.0" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.8.0" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -769,7 +813,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.7.0" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.8.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -798,7 +842,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.7.0" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.8.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -907,7 +951,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.7.0" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.8.0" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -1118,10 +1162,10 @@ function hostForm(prefix){const h={...host(),...(S.hostDraft[prefix]||{})};
     placeholder="Leave blank if none / to keep saved" ${ro?'disabled':''}>`}
   <div class="formgrid">
    <div><label>VM folder</label>
-    <span class="pathrow"><input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/VMWare')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+    <span class="pathrow"><input name="vm_folder" required value="${esc(h.vm_folder||'/home/you/vmware')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>ISO folder</label>
-    <span class="pathrow"><input name="iso_folder" value="${esc(h.iso_folder||'/home/you/VMWare')}"
-     placeholder="/home/you/VMWare" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+    <span class="pathrow"><input name="iso_folder" value="${esc(h.iso_folder||'/home/you/vmware')}"
+     placeholder="/home/you/vmware" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>vmrun path</label>
     <input name="vmrun_path" value="${esc(h.vmrun_path||'')}" placeholder="Auto-detect" ${ro?'disabled':''}></div>
    <div><label>Saved host key fingerprint</label>
@@ -1226,7 +1270,7 @@ function filteredVms(){const f=S.filters||{},q=String(f.q||'').trim().toLowerCas
 function viewVms(){const h=host(),f=S.filters;
  let html='';
  if(!h.configured){html+=card('host-wizard','Connect your VMware host',
-  'MosVM talks to VMware Workstation on your Linux host over SSH/vmrun. Nothing is installed on the host.',
+  'MosVM talks to VMware Workstation on your Linux Workstation host over SSH/vmrun. Nothing is installed on the host.',
   hostForm('wizard'));}
  else if(/error|fail|unreach|offline/i.test(String(h.state||''))){
   html+=`<div class="error"><b>Host connection problem.</b>
@@ -2109,7 +2153,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.7.0" alt="Mo">
+   <img src="/icon.png?v=1.8.0" alt="Mo">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2368,7 +2412,7 @@ function viewProvision(){if(!can('vms.provision'))
       </select></div>
     </div>`
    :`<label>ISO path on the host</label>
-     <span class="pathrow"><input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/VMWare')+'/ubuntu-24.04.iso')}">${browseBtn('iso')}</span>
+     <span class="pathrow"><input name="iso_path" list="isoList" placeholder="${esc((host().iso_folder||'/home/you/vmware')+'/ubuntu-24.04.iso')}">${browseBtn('iso')}</span>
      <datalist id="isoList">${(S.isos||[]).map(i=>`<option value="${esc(i.path)}">${esc(i.name)}</option>`).join('')}</datalist>
      <p class="small muted">Path as seen on the Workstation host${host().iso_folder?' (ISO folder: <span class="mono">'+esc(host().iso_folder)+'</span>)':''}. Leave blank for a truly blank VM.</p>
      <label>Guest OS hint</label><input name="guest_os" placeholder="e.g. Ubuntu 64-bit">`}
@@ -2422,63 +2466,222 @@ function viewSnapshots(){const list=sortedRows(vms(),'snapshots',
    </tbody></table></div>`
   :'<div class="empty"><b>No VMs yet</b>Connect the host and refresh the inventory first.</div>');}
 
-/* ---------- reports ---------- */
+/* ---------- reports: enterprise builder (1.8.0) ---------- */
 const REPORT_TEMPLATES=[['inventory','VM inventory'],['host_capacity','Host capacity'],
  ['capacity_trend','Capacity trend'],
  ['snapshot_age','Snapshot age'],['user_activity','User activity'],
  ['power_events','Power events'],['chargeback','Ownership, usage & chargeback']];
+const REPORT_PALETTES={
+ vibrant:['#14b8a6','#38bdf8','#a78bfa','#f472b6','#fbbf24','#34d399','#fb7185','#60a5fa','#facc15','#2dd4bf'],
+ teal:['#0d9488','#14b8a6','#2dd4bf','#0891b2','#22d3ee','#0f766e','#5eead4','#0369a1','#34d399','#67e8f9'],
+ violet:['#8b5cf6','#a78bfa','#ec4899','#6366f1','#d946ef','#38bdf8','#f472b6','#818cf8','#c084fc','#22d3ee'],
+ corporate:['#2563eb','#0d9488','#64748b','#f59e0b','#dc2626','#7c3aed','#0891b2','#16a34a','#475569','#ea580c'],
+ sunset:['#f97316','#ef4444','#ec4899','#f59e0b','#8b5cf6','#06b6d4','#84cc16','#eab308','#fb7185','#14b8a6']};
+const REPORT_THEMES={
+ 'midnight-teal':{bg:'#0f172a',surface:'#1e293b',mutedSurface:'#16233a',text:'#f1f5f9',muted:'#94a3b8',border:'#334155',accent:'#14b8a6'},
+ daylight:{bg:'#ffffff',surface:'#f8fafc',mutedSurface:'#eef4f7',text:'#0f172a',muted:'#52657a',border:'#d7e1ea',accent:'#0d9488'},
+ 'graphite-violet':{bg:'#111827',surface:'#1f2937',mutedSurface:'#182234',text:'#f9fafb',muted:'#9ca3af',border:'#374151',accent:'#8b5cf6'},
+ 'corporate-light':{bg:'#ffffff',surface:'#f4f7fb',mutedSurface:'#e8eef7',text:'#14213d',muted:'#5b6b82',border:'#ccd8e8',accent:'#2563eb'}};
+const REPORT_SECTION_LABELS=[['cover','Cover page'],['toc','Contents'],
+ ['summary','Executive summary / KPIs'],['charts','Charts'],
+ ['operations','Operations (alerts & backups)'],['insights','Insights'],
+ ['table','Data table']];
+function defaultReportOptions(){return {title:'',company:'MosVM',logo_text:'MosVM',
+ show_logo:true,footer:'MosVM enterprise report',theme:'midnight-teal',
+ palette:'vibrant',accent:'',page_size:'A4',orientation:'auto',
+ chart_style:'auto',density:'comfortable',
+ sections:{cover:true,toc:true,summary:true,charts:true,operations:true,
+  insights:true,table:true}};}
+function reportOptions(){const o={...defaultReportOptions(),...(S.reportOptions||{})};
+ o.sections={...defaultReportOptions().sections,...((S.reportOptions||{}).sections||{})};
+ return o;}
+function saveReportOptions(){try{localStorage.setItem('mosvm-report-options',
+ JSON.stringify(S.reportOptions));}catch(e){}}
 function reportFiltersFromForm(form){return {...(S.listFilters.reports||{})};}
-function viewReports(){const t=S.reportTemplate;
- const exportQs=f=>`template=${encodeURIComponent(t)}&format=${f}`+(filterQs('reports')?'&'+filterQs('reports'):'');
- const preview=S.reportPreview;
- let previewHtml='';
- if(preview?.error)previewHtml=`<div class="error">${esc(preview.error)}</div>`;
- else if(preview){const cols=preview.columns||(preview.rows?.[0]&&!Array.isArray(preview.rows[0])
-    ?Object.keys(preview.rows[0]):[]);
-  const rows=preview.rows||[];
-  previewHtml=rows.length?`<div style="overflow-x:auto"><table><thead><tr>
-    ${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>
-    ${rows.map(r=>`<tr>${cols.map((c,i)=>`<td>${esc(Array.isArray(r)?r[i]:r[c])}</td>`).join('')}</tr>`).join('')}
-    </tbody></table></div><p class="small muted">${rows.length} row(s) in preview.</p>`
-   :'<p class="small muted">The preview returned no rows for these filters.</p>';}
+function reportChartColor(chart,i,palette){return (chart.colors&&chart.colors[i])||
+ palette[i%palette.length];}
+function reportChartSvg(chart,opts){
+ const pal=REPORT_PALETTES[opts.palette]||REPORT_PALETTES.vibrant;
+ const th=REPORT_THEMES[opts.theme]||REPORT_THEMES['midnight-teal'];
+ const W=540,H=300,labels=chart.labels||[],series=chart.series||[];
+ const fmt=v=>{const n=+v||0;return Math.abs(n)>=1000?Math.round(n).toLocaleString():
+  (Number.isInteger(n)?String(n):n.toFixed(1));};
+ let body='';
+ if(chart.type==='donut'&&series.length===1){
+  const vals=series[0].values.map(v=>Math.max(0,+v||0));
+  const total=vals.reduce((a,b)=>a+b,0)||1;let start=-Math.PI/2;
+  const cx=150,cy=158,rO=92,rI=54;
+  vals.forEach((v,i)=>{const sweep=2*Math.PI*v/total;if(sweep<=0)return;
+   const a0=start,a1=start+sweep;start=a1;
+   const p=(r,a)=>`${(cx+r*Math.cos(a)).toFixed(1)} ${(cy+r*Math.sin(a)).toFixed(1)}`;
+   const large=sweep>Math.PI?1:0;
+   body+=`<path d="M ${p(rO,a0)} A ${rO} ${rO} 0 ${large} 1 ${p(rO,a1)} L ${p(rI,a1)} A ${rI} ${rI} 0 ${large} 0 ${p(rI,a0)} Z" fill="${reportChartColor(chart,i,pal)}"><title>${esc(labels[i])}: ${esc(fmt(v))} ${esc(chart.unit||'')}</title></path>`;});
+  body+=`<text x="${cx}" y="${cy+2}" text-anchor="middle" font-size="24" font-weight="700" fill="${th.text}">${esc(fmt(total))}</text>
+   <text x="${cx}" y="${cy+22}" text-anchor="middle" font-size="11" fill="${th.muted}">total</text>`;
+  labels.forEach((lab,i)=>{const y=62+i*26;if(y>H-18)return;
+   body+=`<rect x="282" y="${y-10}" width="12" height="12" rx="2" fill="${reportChartColor(chart,i,pal)}"/>
+    <text x="302" y="${y}" font-size="12.5" fill="${th.text}">${esc(String(lab).length>24?String(lab).slice(0,23)+'…':lab)}: ${esc(fmt(vals[i]))}${chart.unit?' '+esc(chart.unit):''} (${Math.round(100*vals[i]/total)}%)</text>`;});
+ }else{
+  const px=48,py=44,pw=W-68,ph=H-104;
+  let maxV=Math.max(1,...series.flatMap(s=>s.values.map(v=>+v||0)));
+  if(chart.unit==='%')maxV=Math.max(maxV,100);
+  for(let g=0;g<=4;g++){const y=py+ph-g*ph/4;
+   body+=`<line x1="${px}" y1="${y}" x2="${px+pw}" y2="${y}" stroke="${th.border}"/>
+    <text x="${px-6}" y="${y+4}" text-anchor="end" font-size="10.5" fill="${th.muted}">${esc(fmt(maxV*g/4))}</text>`;}
+  const n=Math.max(1,labels.length);
+  if(chart.type==='bar'){
+   const gw=pw/n,bw=Math.max(3,Math.min(38,gw*0.72/Math.max(1,series.length)));
+   labels.forEach((lab,i)=>{series.forEach((s,j)=>{const v=+s.values[i]||0;
+    const bh=ph*Math.max(0,v)/maxV;
+    const x=px+gw*i+gw/2-bw*series.length/2+j*bw;
+    const color=series.length===1?reportChartColor(chart,i,pal):pal[j%pal.length];
+    body+=`<rect x="${x.toFixed(1)}" y="${(py+ph-bh).toFixed(1)}" width="${Math.max(2,bw-2)}" height="${bh.toFixed(1)}" rx="2" fill="${color}"><title>${esc(lab)} — ${esc(s.name)}: ${esc(fmt(v))} ${esc(chart.unit||'')}</title></rect>`;
+    if(n<=12)body+=`<text x="${(x+bw/2).toFixed(1)}" y="${(py+ph-bh-4).toFixed(1)}" text-anchor="middle" font-size="10" fill="${th.muted}">${esc(fmt(v))}</text>`;});});
+  }else{
+   series.forEach((s,j)=>{const color=pal[j%pal.length];
+    const pts=s.values.map((v,i)=>[px+(n>1?pw*i/(n-1):pw/2),
+     py+ph-ph*Math.max(0,+v||0)/maxV]);
+    if(chart.type==='area'&&pts.length)
+     body+=`<polygon points="${px},${py+ph} ${pts.map(p=>p.map(x=>x.toFixed(1)).join(',')).join(' ')} ${px+pw},${py+ph}" fill="${color}" opacity="0.28"/>`;
+    body+=`<polyline points="${pts.map(p=>p.map(x=>x.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>`;
+    pts.forEach((p,i)=>{if(i%Math.max(1,Math.floor(pts.length/14))===0)
+     body+=`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.2" fill="${color}"><title>${esc(labels[i])}: ${esc(fmt(s.values[i]))} ${esc(chart.unit||'')}</title></circle>`;});});
+  }
+  const step=Math.max(1,Math.ceil(n/8));
+  labels.forEach((lab,i)=>{if(i%step&&i!==n-1)return;
+   const x=chart.type==='bar'?px+pw*(i+0.5)/n:px+(n>1?pw*i/(n-1):pw/2);
+   const txt=String(lab).length>16?String(lab).slice(0,15)+'…':lab;
+   body+=`<text x="${x.toFixed(1)}" y="${py+ph+18}" text-anchor="middle" font-size="10.5" fill="${th.muted}"><title>${esc(lab)}</title>${esc(txt)}</text>`;});
+  if(series.length>1){let lx=14;series.forEach((s,j)=>{
+   body+=`<rect x="${lx}" y="30" width="11" height="11" rx="2" fill="${pal[j%pal.length]}"/>
+    <text x="${lx+16}" y="40" font-size="11.5" fill="${th.text}">${esc(s.name)}</text>`;
+   lx+=34+String(s.name).length*7;});}
+ }
+ return `<svg class="report-chart-svg" viewBox="0 0 ${W} ${H}" role="img"
+  aria-label="${esc(chart.title)}">
+  <rect width="${W}" height="${H}" fill="${th.surface}"/>
+  <rect width="${W}" height="5" fill="${reportChartColor(chart,0,pal)}"/>
+  <text x="14" y="26" font-size="14" font-weight="700" fill="${th.text}">${esc(chart.title)}</text>
+  ${body}${chart.note?`<text x="14" y="${H-10}" font-size="10.5" fill="${th.muted}">${esc(chart.note)}</text>`:''}
+ </svg>`;
+}
+function reportPreviewHtml(preview,opts){
+ if(!preview)return '<p class="small muted">Loading preview…</p>';
+ if(preview.error)return `<div class="error">${esc(preview.error)}</div>`;
+ const th=REPORT_THEMES[opts.theme]||REPORT_THEMES['midnight-teal'];
+ const accent=opts.accent||th.accent;
+ const pal=REPORT_PALETTES[opts.palette]||REPORT_PALETTES.vibrant;
+ const cols=preview.columns||[];
+ const rows=preview.rows||[];
+ const title=opts.title||preview.display_title||preview.title||'Report';
+ let h=`<div class="report-preview" style="--rep-bg:${th.bg};--rep-surface:${th.surface};--rep-muted-surface:${th.mutedSurface};--rep-text:${th.text};--rep-muted:${th.muted};--rep-border:${th.border};--rep-accent:${accent}">`;
+ if(opts.sections.cover)h+=`<div class="report-cover">
+   <div class="report-bands">${pal.slice(0,5).map(c=>`<i style="background:${c}"></i>`).join('')}</div>
+   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.8.0" alt="">`:''}
+    <div><b>${esc(opts.company)}</b><span>${esc(opts.logo_text)}</span></div></div>
+   <h2>${esc(title)}</h2><div class="report-rule"></div>
+   <dl class="report-meta"><dt>Generated</dt><dd>${esc(fmtDate(preview.generated_at))}</dd>
+   <dt>Template</dt><dd>${esc(preview.title||'')}</dd>
+   <dt>Rows</dt><dd>${rows.length}</dd>
+   <dt>Page setup</dt><dd>${esc(opts.page_size)} ${esc(opts.orientation)}</dd></dl></div>`;
+ if(opts.sections.summary&&(preview.kpis||[]).length)
+  h+=`<h3 class="report-h">Executive summary</h3><div class="report-kpis">${
+   preview.kpis.map((k,i)=>`<div class="report-kpi"><i style="background:${pal[i%pal.length]}"></i>
+    <span>${esc(k.label)}</span><b>${esc(k.value)}</b>
+    ${k.detail?`<small>${esc(k.detail)}</small>`:''}</div>`).join('')}</div>`;
+ const charts=preview.charts||[];
+ const mainCharts=charts.filter(c=>c.group!=='operations');
+ const opsCharts=charts.filter(c=>c.group==='operations');
+ if(opts.sections.charts)h+=`<h3 class="report-h">Charts</h3>`+
+  (mainCharts.length?`<div class="report-charts">${mainCharts.map(c=>
+   `<figure>${reportChartSvg(c,opts)}</figure>`).join('')}</div>`
+   :'<p class="report-note">No chartable data for the current filters.</p>');
+ if(opts.sections.operations&&opsCharts.length)
+  h+=`<h3 class="report-h">Operations: alerts &amp; backups</h3>
+   <div class="report-charts">${opsCharts.map(c=>
+    `<figure>${reportChartSvg(c,opts)}</figure>`).join('')}</div>`;
+ if(opts.sections.insights&&(preview.insights||[]).length)
+  h+=`<h3 class="report-h">Insights &amp; notes</h3><ul class="report-insights">${
+   preview.insights.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`;
+ if(opts.sections.table)h+=`<h3 class="report-h">Data table</h3>
+  <p class="report-note">${rows.length} row(s). Long values wrap in full in the PDF; wide tables split into readable column groups.</p>
+  <div class="report-table-wrap"><table class="report-table"><thead><tr>
+  ${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>
+  ${rows.map(r=>`<tr>${cols.map((c,i)=>`<td>${esc(Array.isArray(r)?r[i]:r[c])}</td>`).join('')}</tr>`).join('')}
+  </tbody></table></div>`;
+ return h+'</div>';
+}
+async function loadReportPreview(){
+ if(S.reportPreviewLoading)return;S.reportPreviewLoading=true;
+ try{S.reportPreview=await post('/api/reports/preview',
+  {template:S.reportTemplate,filters:{...(S.listFilters.reports||{})},
+   options:reportOptions()});}
+ catch(e){S.reportPreview={error:e.message};}
+ S.reportPreviewLoading=false;
+ if(S.page==='reports')renderCentre();}
+function viewReports(){const t=S.reportTemplate;const opts=reportOptions();
+ const optsQs='&options='+encodeURIComponent(JSON.stringify(opts));
+ const exportQs=f=>`template=${encodeURIComponent(t)}&format=${f}`+
+  (filterQs('reports')?'&'+filterQs('reports'):'')+optsQs;
+ if(!S.reportPreview&&!S.reportPreviewLoading)
+  setTimeout(()=>{if(S.page==='reports')loadReportPreview();},0);
+ const sel=(name,options,val)=>`<select data-report-opt="${name}">${
+  options.map(([v,l])=>`<option value="${v}" ${val===v?'selected':''}>${l}</option>`).join('')}</select>`;
  const defs=S.definitions;
- return card('reports','Reports',
-  'Preview live data, export CSV/PDF, or save a definition on a schedule.',
-  `<form id="reportForm">
-   <div class="formgrid">
+ return card('reports','Enterprise report builder',
+  'Colourful charts, KPI cards and insights — identical in preview and PDF. Customise, preview live, then export.',
+  `<form id="reportForm"><div class="formgrid">
     <div><label>Template</label><select name="template" id="reportTemplate">
      ${REPORT_TEMPLATES.map(([v,l])=>`<option value="${v}" ${t===v?'selected':''}>${l}</option>`).join('')}
     </select></div>
-   </div>`+filterBar('reports')+`
+    <div><label>Report title</label><input data-report-opt="title" value="${esc(opts.title)}" placeholder="${esc((REPORT_TEMPLATES.find(x=>x[0]===t)||[])[1]||'Report')}"></div>
+    <div><label>Company / organisation</label><input data-report-opt="company" value="${esc(opts.company)}"></div>
+    <div><label>Logo text</label><input data-report-opt="logo_text" value="${esc(opts.logo_text)}"></div>
+    <div><label>Footer</label><input data-report-opt="footer" value="${esc(opts.footer)}"></div>
+    <div><label>Theme</label>${sel('theme',[['midnight-teal','Midnight Teal (dark)'],['daylight','Daylight (light)'],['graphite-violet','Graphite Violet (dark)'],['corporate-light','Corporate Light']],opts.theme)}</div>
+    <div><label>Chart palette</label>${sel('palette',[['vibrant','Vibrant'],['teal','Teal'],['violet','Violet'],['corporate','Corporate'],['sunset','Sunset']],opts.palette)}</div>
+    <div><label>Accent colour</label><input type="color" data-report-opt="accent" value="${esc(opts.accent||(REPORT_THEMES[opts.theme]||{}).accent||'#14b8a6')}"></div>
+    <div><label>Page size</label>${sel('page_size',[['A4','A4'],['Letter','Letter'],['A3','A3']],opts.page_size)}</div>
+    <div><label>Orientation</label>${sel('orientation',[['auto','Auto (wide tables landscape)'],['portrait','Portrait'],['landscape','Landscape']],opts.orientation)}</div>
+    <div><label>Chart style</label>${sel('chart_style',[['auto','Auto (best per chart)'],['bar','Bars'],['donut','Donuts'],['line','Lines'],['area','Areas']],opts.chart_style)}</div>
+    <div><label>Density</label>${sel('density',[['comfortable','Comfortable'],['compact','Compact']],opts.density)}</div>
+   </div>
+   <fieldset class="report-sections"><legend>Sections</legend>
+    ${REPORT_SECTION_LABELS.map(([k,l])=>`<label class="check">
+     <input type="checkbox" data-report-section="${k}" ${opts.sections[k]?'checked':''}> ${l}</label>`).join('')}
+    <label class="check"><input type="checkbox" data-report-opt-check="show_logo" ${opts.show_logo?'checked':''}> Show MosVM logo on cover</label>
+   </fieldset>`+filterBar('reports')+`
    <div class="actions">
-    <button class="btn primary" type="submit">Preview</button>
+    <button class="btn primary" type="submit">Preview with filters</button>
     ${can('reports.export')?`<a class="btn" href="/api/reports/export?${exportQs('csv')}">Export CSV</a>
-     <a class="btn" href="/api/reports/export?${exportQs('pdf')}">Export PDF</a>`
+     <a class="btn primary" href="/api/reports/export?${exportQs('pdf')}">Export PDF</a>`
      :'<span class="small muted">Export needs the reports.export permission.</span>'}
-   </div></form><div id="reportPreview" style="margin-top:12px">${previewHtml}</div>`)
- +card('report-defs','Saved report definitions',
-  'Run on demand or on a daily/weekly schedule.',
+   </div></form>
+   <div id="reportPreview" style="margin-top:14px">${reportPreviewHtml(S.reportPreview,opts)}</div>`)
+ +card('report-defs','My saved report templates',
+  'Per-user templates: template, filters and builder options. Daily/weekly scheduled runs are recorded in-app (no email is sent).',
   defs===null?'<p class="small"><span class="spin"></span> Loading…</p>'
   :(defs.length?`<div style="overflow-x:auto"><table><thead><tr><th>Name</th><th>Template</th>
-     <th>Schedule</th><th>Last run</th><th></th></tr></thead><tbody>
+     <th>Owner</th><th>Schedule</th><th>Last run</th><th></th></tr></thead><tbody>
      ${defs.map(d=>`<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.template)}</td>
-      <td>${esc(d.schedule||'none')}${d.time?' at '+esc(d.time):''}</td>
-      <td>${esc(fmtDate(d.last_run_at||d.last_run))}</td>
+      <td>${esc(d.created_by||'')}</td>
+      <td>${esc(d.schedule||'none')}${d.schedule_time?' at '+esc(d.schedule_time):''}</td>
+      <td>${esc(fmtDate(d.last_run))}</td>
       <td><span class="row">
+       <button class="btn sm" data-act="report-apply" data-id="${esc(d.id)}">Apply</button>
        <button class="btn sm" data-act="report-run" data-id="${esc(d.id)}">Run now</button>
        <button class="btn sm danger" data-act="report-del" data-id="${esc(d.id)}">Delete</button>
       </span></td></tr>`).join('')}</tbody></table></div>`
-    :'<p class="small muted">No saved definitions yet.</p>')
+    :'<p class="small muted">No saved templates yet.</p>')
   +`<form id="reportDefForm"><div class="formgrid">
-     <div><label>Definition name</label><input name="name" required placeholder="e.g. Weekly inventory"></div>
-     <div><label>Template</label><select name="template">
-      ${REPORT_TEMPLATES.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></div>
+     <div><label>Template name</label><input name="name" required placeholder="e.g. Weekly inventory — board pack"></div>
      <div><label>Schedule</label><select name="schedule">
       <option value="none">None (manual)</option><option value="daily">Daily</option>
       <option value="weekly">Weekly</option></select></div>
      <div><label>Time</label><input name="time" type="time" value="08:00"></div>
     </div>
-    <div class="actions"><button class="btn primary" type="submit">Save definition</button></div>
+    <p class="small muted">Saves the current template, filters and builder options above.</p>
+    <div class="actions"><button class="btn primary" type="submit">Save my template</button></div>
    </form>`);}
 async function loadDefinitions(){try{S.definitions=asList(
   await api('/api/reports/definitions'),'definitions');}
@@ -2722,7 +2925,7 @@ async function loadTasks(){loadFilterViews('tasks');
 function viewHost(){const st=S.settings;
  const twoPerson=st?.two_person??st?.two_person_approval;
  return card('host-settings','Host & SSH settings',
-   'The Linux host running VMware Workstation. Agentless over SSH/vmrun.',
+   'The Linux Workstation host running VMware Workstation. Agentless over SSH/vmrun.',
    hostForm('hostpage'))
   +card('host-state','Connection state','Last known state from the host.',
    `<dl class="kv">
@@ -2830,7 +3033,7 @@ function hostAdminForm(h){
   <input name="passphrase" type="password" autocomplete="new-password" ${ro?'disabled':''}>
   <div class="formgrid">
    <div><label>VM folder</label><span class="pathrow"><input name="vm_folder" required
-     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/VMWare" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>ISO folder</label><span class="pathrow"><input name="iso_folder"
      value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>vmrun path</label><input name="vmrun_path"
@@ -3028,7 +3231,7 @@ function hostActionsCard(){
 function renderTermPopout(){
  document.title='Host terminal — MosVM';
  $('#app').innerHTML=`<div class="popout">
-  <header class="popout-head"><img src="/icon.png?v=1.7.0" alt="Mo">
+  <header class="popout-head"><img src="/icon.png?v=1.8.0" alt="Mo">
    <div><h1>Host terminal</h1><div class="sub">MosVM · SSH CLI · transcript recording off</div></div>
    <span class="spacer"></span>${themeSwitcher()}
    <button class="btn sm primary" data-act="host-term-connect" data-id="${esc(POPOUT_TERM_ID)}">Connect / reconnect</button>
@@ -4254,9 +4457,16 @@ document.addEventListener('click',async e=>{
  else if(act==='snap-revert')await snapshotAction('revert',el.dataset.id,el.dataset.name,el);
  else if(act==='snap-delete')await snapshotAction('delete',el.dataset.id,el.dataset.name,el);
  else if(act==='snap-clone')await snapshotAction('clone',el.dataset.id,el.dataset.name,el);
+ else if(act==='report-apply'){const d=(S.definitions||[]).find(
+   x=>String(x.id)===String(el.dataset.id));
+  if(d){S.reportTemplate=d.template;S.listFilters.reports={...(d.filters||{})};
+   S.reportOptions=d.options||null;saveReportOptions();S.reportPreview=null;
+   renderCentre();toast('Template applied: '+d.name);}}
  else if(act==='report-run')await busy(el,async()=>{try{
    const r=await post('/api/reports/definitions/'+encodeURIComponent(el.dataset.id)+'/run',{});
-   actionToast(r,'Report run started.');await refreshOverview(false).catch(()=>{});
+   if(r.report)S.reportPreview=r.report;
+   actionToast(r,'Report run complete.');renderCentre();
+   await refreshOverview(false).catch(()=>{});
   }catch(err){toast(err.message,'err');}});
  else if(act==='report-del'){const ok=await confirmModal({title:'Delete report definition?',
    body:'The saved definition and its schedule are removed.',confirmLabel:'Delete',danger:true});
@@ -4329,7 +4539,16 @@ document.addEventListener('change',e=>{const el=e.target;
   S.approvalsRows=null;renderCentre();loadApprovals();}
  else if(el.id==='taskStatus'){S.tasksStatus=el.value;
   S.tasksRows=null;renderCentre();loadTasks();}
- else if(el.id==='reportTemplate'){S.reportTemplate=el.value;renderCentre();}
+ else if(el.id==='reportTemplate'){S.reportTemplate=el.value;
+  S.reportPreview=null;renderCentre();}
+ else if(el.dataset&&el.dataset.reportOpt){S.reportOptions=reportOptions();
+  S.reportOptions[el.dataset.reportOpt]=el.value;saveReportOptions();renderCentre();}
+ else if(el.dataset&&el.dataset.reportSection){S.reportOptions=reportOptions();
+  S.reportOptions.sections[el.dataset.reportSection]=el.checked;
+  saveReportOptions();renderCentre();}
+ else if(el.dataset&&el.dataset.reportOptCheck){S.reportOptions=reportOptions();
+  S.reportOptions[el.dataset.reportOptCheck]=el.checked;
+  saveReportOptions();renderCentre();}
  else if(el.id==='provSource'){S.provSource=el.value;renderCentre();}
  else if(el.id==='wallState'){S.wall.state=el.value;renderCentre();}
  else if(el.id==='wallFolder'){S.wall.folder=el.value;renderCentre();}
@@ -4513,14 +4732,16 @@ document.addEventListener('submit',async e=>{const form=e.target;
   S.reportTemplate=d.template;
   await busy(btn,async()=>{try{
    S.reportPreview=await post('/api/reports/preview',
-    {template:d.template,filters:reportFiltersFromForm(form)});
+    {template:d.template,filters:reportFiltersFromForm(form),
+     options:reportOptions()});
   }catch(err){S.reportPreview={error:err.message};}
   renderCentre();});}
  else if(form.id==='reportDefForm'){e.preventDefault();
   const d=Object.fromEntries(new FormData(form));
   await busy(btn,async()=>{try{
    const r=await post('/api/reports/definitions',{name:d.name.trim(),
-    template:d.template,schedule:d.schedule,time:d.time,filters:{}});
+    template:S.reportTemplate,schedule:d.schedule,time:d.time,
+    filters:{...(S.listFilters.reports||{})},options:reportOptions()});
    actionToast(r,'Report definition saved.');
    S.definitions=null;loadDefinitions();
   }catch(err){toast(err.message,'err');}});}
@@ -5578,8 +5799,8 @@ function viewChargeback(){
    <label class="small">Days <input id="chargeDays" type="number" min="1" max="365"
      value="${esc(S.chargeDays||30)}" style="width:70px"></label>
    <button class="btn sm" data-act="charge-reload">Reload</button>
-   <a class="btn sm" href="/api/reports/export?template=chargeback&format=csv&group_by=${esc(S.chargeGroup||'owner')}&days=${esc(S.chargeDays||30)}">Export CSV</a>
-   <a class="btn sm" href="/api/reports/export?template=chargeback&format=pdf&group_by=${esc(S.chargeGroup||'owner')}&days=${esc(S.chargeDays||30)}">Export PDF</a></div>
+   <a class="btn sm" href="/api/reports/export?template=chargeback&format=csv&group_by=${esc(S.chargeGroup||'owner')}&days=${esc(S.chargeDays||30)}&options=${encodeURIComponent(JSON.stringify(reportOptions()))}">Export CSV</a>
+   <a class="btn sm" href="/api/reports/export?template=chargeback&format=pdf&group_by=${esc(S.chargeGroup||'owner')}&days=${esc(S.chargeDays||30)}&options=${encodeURIComponent(JSON.stringify(reportOptions()))}">Export PDF</a></div>
    <p class="small muted">${esc(d.summary?.hours_note||'')}</p>
    <div style="overflow-x:auto"><table><thead><tr>
     ${(d.columns||[]).map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>
@@ -5756,14 +5977,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="source_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="source_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)

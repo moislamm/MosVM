@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -73,7 +73,7 @@ HELP = {
     "Host & SSH": "MosVM installs nothing on the Workstation host; it connects over SSH (password or key) and uses the already-installed vmrun. Secrets are encrypted at rest and never displayed. If the SSH host key fingerprint changes, MosVM flags it and does not silently trust the new key — re-save the host settings (or tick accept) only if you expected the change.",
     "Users & roles": "Super Admin, VM Admin, Operator and Read-only roles, plus per-VM operate/delete overrides in the VM inspector. Overrides only restrict: the role must also grant the permission. Super Admin bypasses per-VM overrides.",
     "Approvals": "Deletes, hard power-off of critical VMs and snapshot deletes on critical VMs wait for approval. With two-person mode on, the requester cannot approve their own request while another approver exists.",
-    "Reports": "Inventory, host capacity, snapshots, user activity and power events — preview, CSV/PDF export, saved definitions and daily/weekly scheduled runs (recorded in-app; no email is sent).",
+    "Reports": "Enterprise report builder (1.8.0): inventory, host capacity, capacity trend, snapshots, user activity, power events and chargeback with colourful bar/donut/line/area charts in the live preview and the PDF, KPI cards and insights. Customise title/company/logo text, theme, palette/accent, page size/orientation, chart style, density and sections (cover, contents, summary, charts, operations alerts/backups, insights, data table). PDFs have a cover page, contents, headers/footers with page numbers and wrapping tables with repeating headers — long values are never truncated. Save per-user report templates (filters + builder options) on a daily/weekly schedule; scheduled runs are recorded in-app and no email is sent.",
     "Audit": "Logins, host changes, power/clone/snapshot/delete, approvals, users, reports and settings are audited with user, object, detail and IP. Secrets are never written to the audit log.",
     "Hosts (multi-host)": "MosVM can manage several VMware Workstation hosts. Each VM belongs to one host; use the host switcher in the status strip for a single host or the All hosts fleet view. Adding, editing or removing hosts is admin-only (hosts.manage). Removing a host never deletes VM files on that host — with cascade confirmed it only removes MosVM's metadata records.",
     "Autostart & schedules": "Per-VM autostart flag, boot order and delay (VM inspector), a Start autostart VMs action per host, and optional host-boot detection (uptime reset or offline-to-online) that starts autostart VMs — OFF by default per host. Schedules run power on/off/restart/hard-off or snapshot actions per VM, folder or tag on a cron expression or preset; destructive scheduled actions can be set to need approval first. Nothing is scheduled or autostarted until you create and enable it.",
@@ -1059,7 +1059,8 @@ def _vm_matches(vm, filters):
     return True
 
 def build_report(template, vms=None, host=None, audit=None, filters=None,
-                 hosts=None, trends=None):
+                 hosts=None, trends=None, alerts=None, backups=None,
+                 samples=None, options=None):
     """Pure report builder from already-loaded rows (dicts)."""
     vms = [v for v in (vms or []) if _vm_matches(v, filters)]
     host = host or {}
@@ -1172,6 +1173,7 @@ def build_report(template, vms=None, host=None, audit=None, filters=None,
         rows = [[g["group"], g["vms"], g["running"], g["vcpus"],
                  g["ram_gb"], g["disk_gb"], g["powered_on_hours_est"],
                  g["monthly_cost"]] for g in grouped]
+        report_groups = grouped
         summary = {"groups": len(rows), "vms": len(vms),
                    "note": "Set cost rates and use the Chargeback "
                            "report for priced, grouped output."}
@@ -1204,70 +1206,1152 @@ def build_report(template, vms=None, host=None, audit=None, filters=None,
         summary = {"events": len(events)}
     else:
         raise ApiError(400, f"unknown report template: {template}")
-    return {"template": template, "title": title, "generated_at": now_iso(),
-            "columns": columns, "rows": rows, "summary": summary}
+    report = {"template": template, "title": title,
+              "groups": locals().get("report_groups"),
+              "generated_at": now_iso(), "columns": columns, "rows": rows,
+              "summary": summary}
+    return enrich_report(report, vms=vms,
+                         hosts=hosts or ([host] if host else []),
+                         audit=audit, alerts=alerts, backups=backups,
+                         samples=samples, options=options)
+
+# ------------------------------------------------- enterprise reports (1.8.0)
+REPORT_PALETTES = {
+    "vibrant": ["#14b8a6", "#38bdf8", "#a78bfa", "#f472b6", "#fbbf24",
+                "#34d399", "#fb7185", "#60a5fa", "#facc15", "#2dd4bf"],
+    "teal": ["#0d9488", "#14b8a6", "#2dd4bf", "#0891b2", "#22d3ee",
+             "#0f766e", "#5eead4", "#0369a1", "#34d399", "#67e8f9"],
+    "violet": ["#8b5cf6", "#a78bfa", "#ec4899", "#6366f1", "#d946ef",
+               "#38bdf8", "#f472b6", "#818cf8", "#c084fc", "#22d3ee"],
+    "corporate": ["#2563eb", "#0d9488", "#64748b", "#f59e0b", "#dc2626",
+                  "#7c3aed", "#0891b2", "#16a34a", "#475569", "#ea580c"],
+    "sunset": ["#f97316", "#ef4444", "#ec4899", "#f59e0b", "#8b5cf6",
+               "#06b6d4", "#84cc16", "#eab308", "#fb7185", "#14b8a6"],
+}
+REPORT_THEMES = {
+    "midnight-teal": {"bg": "#0f172a", "surface": "#1e293b",
+                      "muted_surface": "#16233a", "text": "#f1f5f9",
+                      "muted": "#94a3b8", "border": "#334155",
+                      "accent": "#14b8a6", "on_accent": "#042f2e",
+                      "dark": True},
+    "daylight": {"bg": "#ffffff", "surface": "#f8fafc",
+                 "muted_surface": "#eef4f7", "text": "#0f172a",
+                 "muted": "#52657a", "border": "#d7e1ea",
+                 "accent": "#0d9488", "on_accent": "#ffffff",
+                 "dark": False},
+    "graphite-violet": {"bg": "#111827", "surface": "#1f2937",
+                        "muted_surface": "#182234", "text": "#f9fafb",
+                        "muted": "#9ca3af", "border": "#374151",
+                        "accent": "#8b5cf6", "on_accent": "#ffffff",
+                        "dark": True},
+    "corporate-light": {"bg": "#ffffff", "surface": "#f4f7fb",
+                        "muted_surface": "#e8eef7", "text": "#14213d",
+                        "muted": "#5b6b82", "border": "#ccd8e8",
+                        "accent": "#2563eb", "on_accent": "#ffffff",
+                        "dark": False},
+}
+REPORT_SECTIONS = ("cover", "toc", "summary", "charts", "operations",
+                   "insights", "table")
+_STATE_COLORS = {"running": "#22c55e", "stopped": "#64748b",
+                 "suspended": "#f59e0b", "paused": "#38bdf8",
+                 "critical": "#ef4444", "warning": "#f59e0b",
+                 "info": "#38bdf8", "active": "#ef4444",
+                 "acknowledged": "#f59e0b", "resolved": "#22c55e",
+                 "complete": "#22c55e", "success": "#22c55e",
+                 "failed": "#ef4444", "running ": "#38bdf8"}
+
+def normalize_report_options(options=None, template="inventory"):
+    """Validate/clamp report-builder options. Pure; unknown values fall
+    back to enterprise defaults rather than failing an export."""
+    o = options if isinstance(options, dict) else {}
+    def pick(key, allowed, default):
+        v = str(o.get(key) or default)
+        return v if v in allowed else default
+    def text(key, default="", limit=90):
+        v = re.sub(r"\s+", " ", str(o.get(key) or "")).strip()
+        return (v or default)[:limit]
+    sections_in = o.get("sections") if isinstance(o.get("sections"), dict) else {}
+    sections = {k: bool(sections_in.get(k, True)) for k in REPORT_SECTIONS}
+    accent = str(o.get("accent") or "").strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
+        accent = ""
+    return {
+        "title": text("title", REPORT_TEMPLATES.get(template, "MosVM report")),
+        "company": text("company", "MosVM", 60),
+        "logo_text": text("logo_text", "MosVM", 32),
+        "show_logo": bool(o.get("show_logo", True)),
+        "footer": text("footer", "MosVM enterprise report", 90),
+        "theme": pick("theme", REPORT_THEMES, "midnight-teal"),
+        "palette": pick("palette", REPORT_PALETTES, "vibrant"),
+        "accent": accent,
+        "page_size": pick("page_size", ("A4", "Letter", "A3"), "A4"),
+        "orientation": pick("orientation",
+                            ("auto", "portrait", "landscape"), "auto"),
+        "chart_style": pick("chart_style",
+                            ("auto", "bar", "donut", "line", "area"), "auto"),
+        "density": pick("density", ("comfortable", "compact"), "comfortable"),
+        "sections": sections,
+    }
+
+def _rep_num(v):
+    try:
+        return float(v or 0)
+    except Exception:
+        return 0.0
+
+def _rep_fmt(v, unit=""):
+    n = _rep_num(v)
+    if abs(n) >= 1000:
+        s = f"{n:,.0f}"
+    elif float(n).is_integer():
+        s = f"{n:,.0f}"
+    else:
+        s = f"{n:,.1f}"
+    return s + (f" {unit}" if unit else "")
+
+def _count_by(items, key, limit=10):
+    counts = {}
+    for it in items or []:
+        k = str(key(it) or "Unassigned").strip() or "Unassigned"
+        counts[k] = counts.get(k, 0) + 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))[:limit]
+
+def _sum_by(items, key, value, limit=10):
+    totals = {}
+    for it in items or []:
+        k = str(key(it) or "Unassigned").strip() or "Unassigned"
+        totals[k] = totals.get(k, 0) + _rep_num(value(it))
+    return sorted(totals.items(), key=lambda kv: (-kv[1], kv[0].lower()))[:limit]
+
+def _chart(cid, title, ctype, labels, series, unit="", group="charts",
+           note="", colors=None):
+    labels = [str(x) for x in labels]
+    clean = []
+    for s in series:
+        vals = [round(_rep_num(v), 3) for v in (s.get("values") or [])]
+        vals = (vals + [0] * len(labels))[:len(labels)]
+        clean.append({"name": str(s.get("name") or title), "values": vals})
+    if not labels or not clean or all(
+            all(v == 0 for v in s["values"]) for s in clean):
+        return None
+    out = {"id": cid, "title": title, "type": ctype, "labels": labels,
+           "series": clean, "unit": unit, "group": group, "note": note}
+    if colors:
+        out["colors"] = colors
+    return out
+
+def _pairs_chart(cid, title, pairs, ctype="bar", unit="", group="charts",
+                 series_name=None, semantic=False):
+    if not pairs:
+        return None
+    colors = None
+    if semantic:
+        colors = [_STATE_COLORS.get(str(k).lower()) for k, _ in pairs]
+        if not any(colors):
+            colors = None
+    return _chart(cid, title, ctype, [k for k, _ in pairs],
+                  [{"name": series_name or title,
+                    "values": [v for _, v in pairs]}],
+                  unit=unit, group=group, colors=colors)
+
+def _downsample(rows, limit=42):
+    rows = list(rows or [])
+    if len(rows) <= limit:
+        return rows
+    step = (len(rows) - 1) / float(limit - 1)
+    return [rows[round(i * step)] for i in range(limit)]
+
+def _report_charts(report, vms, hosts, audit, alerts, backups, samples):
+    template = report.get("template")
+    charts = []
+    def add(c):
+        if c:
+            charts.append(c)
+    host_names = {h.get("id"): (h.get("name") or h.get("address") or
+                                f"Host {h.get('id')}")
+                  for h in hosts}
+    if template in ("inventory", "host_capacity", "capacity_trend",
+                    "snapshot_age", "chargeback"):
+        add(_pairs_chart("vm-state", "VMs by state",
+                         _count_by(vms, lambda v: v.get("state")),
+                         "donut", semantic=True))
+    if template == "inventory":
+        add(_pairs_chart("vm-folder", "VMs by folder",
+                         _count_by(vms, lambda v: v.get("folder"))))
+        add(_pairs_chart("vm-host", "VMs by host",
+                         _count_by(vms, lambda v: host_names.get(
+                             v.get("host_id") or 1, v.get("host_id") or 1))))
+        add(_pairs_chart("vm-owner", "VMs by owner",
+                         _count_by(vms, lambda v: v.get("owner"))))
+        add(_pairs_chart("vm-disk-folder", "Allocated disk by folder",
+                         _sum_by(vms, lambda v: v.get("folder"),
+                                 lambda v: v.get("disk_gb")), unit="GB"))
+        add(_pairs_chart("vm-snapshots", "Snapshots by VM (top 10)",
+                         _sum_by([v for v in vms if v.get("snapshot_count")],
+                                 lambda v: v.get("name"),
+                                 lambda v: v.get("snapshot_count"))))
+    if template in ("host_capacity", "capacity_trend"):
+        labels = [h.get("name") or h.get("address") or "Host" for h in hosts]
+        add(_chart("host-utilisation", "Host utilisation", "bar", labels, [
+            {"name": "CPU", "values": [h.get("cpu_pct") for h in hosts]},
+            {"name": "Memory", "values": [h.get("mem_pct") for h in hosts]},
+            {"name": "Disk", "values": [h.get("disk_pct") for h in hosts]}],
+            unit="%"))
+        add(_chart("host-disk", "Datastore capacity", "bar", labels, [
+            {"name": "Used GB",
+             "values": [max(0, _rep_num(h.get("disk_total_gb")) -
+                            _rep_num(h.get("disk_free_gb"))) for h in hosts]},
+            {"name": "Free GB",
+             "values": [h.get("disk_free_gb") for h in hosts]}], unit="GB"))
+        add(_pairs_chart("allocated-vcpu", "Allocated vCPUs by folder",
+                         _sum_by(vms, lambda v: v.get("folder"),
+                                 lambda v: v.get("vcpus"))))
+    if samples:
+        rows = _downsample(samples)
+        labels = [str(r.get("ts") or "")[5:16].replace("T", " ")
+                  for r in rows]
+        add(_chart("capacity-history", "Disk free history", "area", labels,
+                   [{"name": "Disk free",
+                     "values": [r.get("disk_free_gb") for r in rows]}],
+                   unit="GB", note="Recorded host samples"))
+        add(_chart("utilisation-history", "CPU / memory / disk history",
+                   "line", labels, [
+                       {"name": "CPU %",
+                        "values": [r.get("cpu_pct") for r in rows]},
+                       {"name": "Memory %",
+                        "values": [r.get("mem_pct") for r in rows]},
+                       {"name": "Disk %",
+                        "values": [r.get("disk_pct") for r in rows]}],
+                   unit="%", note="Recorded host samples"))
+    if template == "snapshot_age":
+        add(_pairs_chart("snapshot-vm", "Snapshots by VM (top 10)",
+                         _sum_by(vms, lambda v: v.get("name"),
+                                 lambda v: v.get("snapshot_count"))))
+        with_s = sum(1 for v in vms if v.get("snapshot_count"))
+        add(_pairs_chart("snapshot-coverage", "Snapshot coverage",
+                         [("With snapshots", with_s),
+                          ("Without snapshots", max(0, len(vms) - with_s))],
+                         "donut"))
+        add(_pairs_chart("snapshot-folder", "Snapshots by folder",
+                         _sum_by(vms, lambda v: v.get("folder"),
+                                 lambda v: v.get("snapshot_count"))))
+    if template == "user_activity":
+        add(_pairs_chart("audit-user", "Events by user",
+                         _count_by(audit, lambda a: a.get("username"))))
+        add(_pairs_chart("audit-action", "Events by action",
+                         _count_by(audit, lambda a: a.get("action")),
+                         "donut"))
+        add(_pairs_chart("audit-day", "Events by day",
+                         sorted(_count_by(audit, lambda a: str(
+                             a.get("ts") or "")[:10], limit=31)),
+                         "line"))
+    if template == "power_events":
+        events = [a for a in audit if str(a.get("action", "")).startswith(
+            ("vm.", "snapshot."))]
+        add(_pairs_chart("power-action", "Power events by action",
+                         _count_by(events, lambda a: a.get("action")),
+                         "donut"))
+        add(_pairs_chart("power-user", "Power events by user",
+                         _count_by(events, lambda a: a.get("username"))))
+        add(_pairs_chart("power-day", "Power events by day",
+                         sorted(_count_by(events, lambda a: str(
+                             a.get("ts") or "")[:10], limit=31)), "area"))
+    if template == "chargeback":
+        groups = report.get("groups") or []
+        cur = (report.get("rates") or {}).get("currency") or ""
+        add(_pairs_chart("chargeback-cost", "Monthly cost by group",
+                         [(g.get("group"), g.get("monthly_cost"))
+                          for g in groups], unit=cur))
+        add(_pairs_chart("chargeback-share", "Cost share",
+                         [(g.get("group"), g.get("monthly_cost"))
+                          for g in groups], "donut", unit=cur))
+        labels = [g.get("group") for g in groups]
+        add(_chart("chargeback-resources", "Resources by group", "bar",
+                   labels, [
+                       {"name": "vCPUs",
+                        "values": [g.get("vcpus") for g in groups]},
+                       {"name": "RAM GB",
+                        "values": [g.get("ram_gb") for g in groups]},
+                       {"name": "Disk GB",
+                        "values": [g.get("disk_gb") for g in groups]}]))
+        add(_pairs_chart("chargeback-vms", "VMs by group",
+                         [(g.get("group"), g.get("vms")) for g in groups]))
+    # Operations charts (separately toggleable section).
+    if alerts:
+        add(_pairs_chart("alert-severity", "Alerts by severity",
+                         _count_by(alerts, lambda a: a.get("severity")),
+                         "donut", group="operations", semantic=True))
+        add(_pairs_chart("alert-status", "Alerts by status",
+                         _count_by(alerts, lambda a: a.get("status")),
+                         group="operations", semantic=True))
+        add(_pairs_chart("alert-category", "Alerts by category",
+                         _count_by(alerts, lambda a: a.get("category")),
+                         group="operations"))
+    if backups:
+        add(_pairs_chart("backup-status", "Backups by status",
+                         _count_by(backups, lambda b: b.get("status")),
+                         "donut", group="operations", semantic=True))
+        add(_pairs_chart("backup-size", "Backup size by VM (GB)",
+                         _sum_by(backups, lambda b: b.get("vm_name"),
+                                 lambda b: _rep_num(b.get("size_bytes")) /
+                                 1073741824.0), unit="GB",
+                         group="operations"))
+    return charts
+
+def _apply_chart_style(charts, style):
+    if style == "auto":
+        return charts
+    for c in charts:
+        single = len(c.get("series") or []) == 1
+        if style in ("bar", "donut") and c["type"] in ("bar", "donut") and single:
+            c["type"] = style
+        elif style in ("line", "area") and c["type"] in ("line", "area"):
+            c["type"] = style
+        elif style == "bar" and c["type"] in ("line", "area"):
+            c["type"] = "bar"
+    return charts
+
+def enrich_report(report, vms=None, hosts=None, audit=None, alerts=None,
+                  backups=None, samples=None, options=None):
+    """Attach KPI cards, chart specs, insights and builder options."""
+    vms, hosts, audit = vms or [], hosts or [], audit or []
+    alerts, backups, samples = alerts or [], backups or [], samples or []
+    opts = normalize_report_options(options or report.get("options"),
+                                    report.get("template", "inventory"))
+    report["options"] = opts
+    report["display_title"] = opts["title"]
+    summary = report.get("summary") or {}
+    running = sum(1 for v in vms if v.get("state") == "running")
+    kpis = []
+    def kpi(label, value, detail=""):
+        kpis.append({"label": label, "value": str(value), "detail": detail})
+    if vms:
+        kpi("Virtual machines", len(vms),
+            f"{running} running ({round(100 * running / len(vms))}%)")
+        kpi("Allocated vCPUs", sum(int(_rep_num(v.get("vcpus"))) for v in vms))
+        kpi("Allocated RAM",
+            _rep_fmt(sum(_rep_num(v.get("ram_mb")) for v in vms) / 1024, "GB"))
+        kpi("Allocated disk",
+            _rep_fmt(sum(_rep_num(v.get("disk_gb")) for v in vms), "GB"))
+        kpi("Snapshots", sum(int(_rep_num(v.get("snapshot_count")))
+                             for v in vms))
+        kpi("Critical VMs", sum(1 for v in vms if v.get("critical")))
+    for h in hosts[:2]:
+        name = h.get("name") or h.get("address") or "Host"
+        kpi(f"{name} disk", f"{_rep_fmt(h.get('disk_pct'))}%",
+            f"{_rep_fmt(h.get('disk_free_gb'), 'GB')} free")
+        kpi(f"{name} memory", f"{_rep_fmt(h.get('mem_pct'))}%",
+            f"CPU {_rep_fmt(h.get('cpu_pct'))}%")
+    if alerts:
+        kpi("Active alerts",
+            sum(1 for a in alerts if a.get("status") == "active"),
+            f"{len(alerts)} recorded")
+    if backups:
+        kpi("Backup sets", len(backups),
+            _rep_fmt(sum(_rep_num(b.get("size_bytes")) for b in backups) /
+                     1073741824.0, "GB"))
+    if report.get("template") == "chargeback":
+        kpi("Monthly total",
+            f"{summary.get('currency', '')} "
+            f"{_rep_fmt(summary.get('monthly_total'))}".strip())
+    if not kpis:
+        for k, v in list(summary.items())[:6]:
+            if not isinstance(v, (dict, list)):
+                kpis.append({"label": str(k).replace("_", " ").title(),
+                             "value": str(v), "detail": ""})
+    report["kpis"] = kpis[:8]
+    report["charts"] = _apply_chart_style(
+        _report_charts(report, vms, hosts, audit, alerts, backups, samples),
+        opts["chart_style"])
+    insights = []
+    if vms:
+        insights.append(
+            f"{running} of {len(vms)} VMs are running "
+            f"({round(100 * running / len(vms))}%); "
+            f"{sum(1 for v in vms if v.get('critical'))} are marked critical "
+            f"and {sum(1 for v in vms if v.get('missing'))} are missing.")
+        folders = _count_by(vms, lambda v: v.get("folder"), 1)
+        if folders:
+            insights.append(f"Largest folder is {folders[0][0]} with "
+                            f"{folders[0][1]} VM(s).")
+        snap_total = sum(int(_rep_num(v.get("snapshot_count"))) for v in vms)
+        if snap_total:
+            top = max(vms, key=lambda v: _rep_num(v.get("snapshot_count")))
+            insights.append(f"{snap_total} snapshots are recorded; the "
+                            f"largest holder is {top.get('name')} "
+                            f"({top.get('snapshot_count')}).")
+    for h in hosts:
+        if _rep_num(h.get("disk_pct")) >= 90:
+            insights.append(
+                f"Capacity warning: {h.get('name') or h.get('address')} "
+                f"datastore is {_rep_fmt(h.get('disk_pct'))}% full with "
+                f"{_rep_fmt(h.get('disk_free_gb'), 'GB')} free.")
+        if _rep_num(h.get("mem_pct")) >= 85:
+            insights.append(
+                f"Memory pressure: {h.get('name') or h.get('address')} "
+                f"is at {_rep_fmt(h.get('mem_pct'))}% memory utilisation.")
+    active_alerts = [a for a in alerts if a.get("status") == "active"]
+    if active_alerts:
+        crit = sum(1 for a in active_alerts
+                   if a.get("severity") == "critical")
+        insights.append(f"{len(active_alerts)} alert(s) are active"
+                        + (f", including {crit} critical." if crit else "."))
+    if backups:
+        failed = sum(1 for b in backups if b.get("status") == "failed")
+        insights.append(f"{len(backups)} backup set(s) are catalogued"
+                        + (f"; {failed} are marked failed." if failed
+                           else "; none are marked failed."))
+    if audit:
+        top_action = _count_by(audit, lambda a: a.get("action"), 1)
+        if top_action:
+            insights.append(f"Most frequent audited action is "
+                            f"{top_action[0][0]} ({top_action[0][1]} events).")
+    if summary.get("note"):
+        insights.append(str(summary["note"]))
+    if summary.get("hours_note"):
+        insights.append(str(summary["hours_note"]))
+    report["insights"] = insights
+    return report
 
 def report_csv(report):
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow([f"MosVM — {report['title']}"])
+    opts = normalize_report_options(report.get("options"),
+                                    report.get("template", "inventory"))
+    w.writerow([f"{opts['company']} — {opts['title']}"])
     w.writerow([f"Generated: {report['generated_at']}"])
     w.writerow([])
+    if report.get("kpis"):
+        w.writerow(["KPI", "Value", "Detail"])
+        for k in report["kpis"]:
+            w.writerow([k["label"], k["value"], k["detail"]])
+        w.writerow([])
     w.writerow(report["columns"])
     w.writerows(report["rows"])
     return buf.getvalue()
 
-def report_pdf(report, generated_by=""):
-    summary = "; ".join(f"{k}: {v}" for k, v in (report.get("summary") or {}).items())
-    lines = [f"MosVM — {report['title']}",
-             f"Generated: {report['generated_at']}  By: {generated_by}",
-             summary, "", " | ".join(str(c) for c in report["columns"])]
-    for row in report["rows"]:
-        lines.append(" | ".join(str(v) for v in row))
-    pages, chunk, header = [], 42, lines[:5]
-    body = lines[5:] or ["(no rows)"]
-    for i in range(0, len(body), chunk):
-        pages.append(header + body[i:i + chunk] + [f"Page {len(pages)+1}"])
-    objects = []
-    def add(obj):
-        objects.append(obj if isinstance(obj, bytes) else obj.encode())
-        return len(objects)
-    font_id = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-    page_ids, content_ids = [], []
-    for page in pages:
-        stream_lines = ["BT /F1 9 Tf 36 806 Td 13 TL"]
-        for line in page:
-            safe = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-            safe = safe.encode("latin-1", "replace").decode("latin-1")[:165]
-            stream_lines.append(f"({safe}) Tj T*")
-        stream_lines.append("ET")
-        stream = "\n".join(stream_lines).encode("latin-1", "replace")
-        content_ids.append(add(b"<< /Length " + str(len(stream)).encode() +
-                               b" >>\nstream\n" + stream + b"\nendstream"))
-    pages_placeholder = len(objects) + len(pages) + 1
-    for cid in content_ids:
-        page_ids.append(add(
-            f"<< /Type /Page /Parent {pages_placeholder} 0 R "
-            f"/MediaBox [0 0 595 842] /Contents {cid} 0 R "
-            f"/Resources << /Font << /F1 {font_id} 0 R >> >> >>"))
-    pages_id = add("<< /Type /Pages /Kids [" +
-                   " ".join(f"{p} 0 R" for p in page_ids) +
-                   f"] /Count {len(page_ids)} >>")
-    add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
-    out = io.BytesIO()
-    out.write(b"%PDF-1.4\n")
-    offsets = []
-    for i, obj in enumerate(objects, 1):
-        offsets.append(out.tell())
-        out.write(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
-    xref = out.tell()
-    out.write(f"xref\n0 {len(objects)+1}\n".encode())
-    out.write(b"0000000000 65535 f \n")
-    for off in offsets:
-        out.write(f"{off:010d} 00000 n \n".encode())
-    out.write(f"trailer << /Size {len(objects)+1} /Root {len(objects)} 0 R >>\n"
-              f"startxref\n{xref}\n%%EOF".encode())
-    return out.getvalue()
+# ------------------------------------------------------------ PDF engine
+def _hex_rgb(value, fallback="#14b8a6"):
+    v = str(value or fallback).lstrip("#")
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", v):
+        v = fallback.lstrip("#")
+    return tuple(int(v[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+def _pdf_text(value):
+    s = str(value if value is not None else "")
+    s = (s.replace("—", "-").replace("–", "-").replace("•", "-")
+         .replace("’", "'").replace("‘", "'").replace("“", '"')
+         .replace("”", '"').replace("…", "...").replace("\t", "  "))
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+def _text_width(text, size, bold=False):
+    # Helvetica-ish metrics: enough for wrapping without truncation.
+    total = 0.0
+    for ch in _pdf_text(text):
+        if ch == " ":
+            w = 0.278
+        elif ch in "ilj.,:;'!|":
+            w = 0.28
+        elif ch in "mwMW@%":
+            w = 0.92
+        elif ch.isupper() or ch.isdigit():
+            w = 0.67
+        elif ch in "-_/()[]":
+            w = 0.36
+        else:
+            w = 0.52
+        total += w * size * (1.04 if bold else 1.0)
+    return total
+
+def _wrap_text(text, width, size, bold=False):
+    words, lines, cur = [], [], ""
+    for raw in _pdf_text(text).split("\n"):
+        for word in raw.split(" "):
+            # Break over-long tokens (paths, IDs) instead of truncating.
+            while _text_width(word, size, bold) > width and len(word) > 1:
+                cut = max(1, int(len(word) * width /
+                                 max(1.0, _text_width(word, size, bold))))
+                words.append(word[:cut])
+                word = word[cut:]
+            words.append(word)
+        for word in words:
+            trial = f"{cur} {word}".strip()
+            if cur and _text_width(trial, size, bold) > width:
+                lines.append(cur)
+                cur = word
+            else:
+                cur = trial
+        words = []
+        if cur:
+            lines.append(cur)
+            cur = ""
+    return lines or [""]
+
+def _png_rgb(path):
+    """Decode a non-interlaced 8-bit RGB/RGBA PNG to raw RGB rows.
+    Returns (width, height, zlib-compressed RGB) or None."""
+    try:
+        data = Path(path).read_bytes()
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            return None
+        pos, idat, w, h, depth, ctype, interlace = 8, b"", 0, 0, 0, 0, 0
+        while pos + 8 <= len(data):
+            length = struct.unpack(">I", data[pos:pos + 4])[0]
+            kind = data[pos + 4:pos + 8]
+            chunk = data[pos + 8:pos + 8 + length]
+            if kind == b"IHDR":
+                w, h, depth, ctype, _c, _f, interlace = struct.unpack(
+                    ">IIBBBBB", chunk[:13])
+            elif kind == b"IDAT":
+                idat += chunk
+            elif kind == b"IEND":
+                break
+            pos += 12 + length
+        if depth != 8 or interlace or ctype not in (2, 6) or not w or not h:
+            return None
+        bpp = 3 if ctype == 2 else 4
+        raw = zlib.decompress(idat)
+        stride = w * bpp
+        out, prev, p = bytearray(), bytearray(stride), 0
+        for _y in range(h):
+            filt = raw[p]; p += 1
+            line = bytearray(raw[p:p + stride]); p += stride
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                if filt == 1:
+                    line[i] = (line[i] + a) & 255
+                elif filt == 2:
+                    line[i] = (line[i] + b) & 255
+                elif filt == 3:
+                    line[i] = (line[i] + (a + b) // 2) & 255
+                elif filt == 4:
+                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    line[i] = (line[i] + pr) & 255
+            prev = line
+            if bpp == 3:
+                out += line
+            else:  # composite RGBA over light tile (icon presentation)
+                for i in range(0, stride, 4):
+                    alpha = line[i + 3] / 255.0
+                    for j in range(3):
+                        out.append(round(line[i + j] * alpha +
+                                         232 * (1 - alpha)))
+        return w, h, zlib.compress(bytes(out), 6)
+    except Exception:
+        return None
+
+class _ReportPdf:
+    def __init__(self, report, generated_by=""):
+        self.report = report
+        self.generated_by = generated_by or "MosVM"
+        self.opts = normalize_report_options(
+            report.get("options"), report.get("template", "inventory"))
+        self.theme = dict(REPORT_THEMES[self.opts["theme"]])
+        if self.opts["accent"]:
+            self.theme["accent"] = self.opts["accent"]
+        self.palette = REPORT_PALETTES[self.opts["palette"]]
+        sizes = {"A4": (595.28, 841.89), "Letter": (612, 792),
+                 "A3": (841.89, 1190.55)}
+        w, h = sizes[self.opts["page_size"]]
+        orient = self.opts["orientation"]
+        if orient == "auto":
+            orient = "landscape" if len(report.get("columns") or []) > 8 \
+                else "portrait"
+        if orient == "landscape":
+            w, h = h, w
+        self.w, self.h, self.orient = w, h, orient
+        self.margin = 42
+        self.pages = []          # list of (ops list, is_cover)
+        self.ops = None
+        self.y = 0
+        self.section_pages = []  # (title, content page index)
+
+    # -- low-level drawing (PDF coords, origin bottom-left) --
+    def _new_page(self, cover=False):
+        self.ops = []
+        self.pages.append((self.ops, cover))
+        self.y = self.h - self.margin - 34
+        self._rect(0, 0, self.w, self.h, self.theme["bg"])
+        if not cover:
+            self._header()
+        return len(self.pages) - 1
+
+    def _header(self):
+        t = self.theme
+        self._rect(0, self.h - 34, self.w, 34, t["surface"])
+        self._rect(0, self.h - 37, self.w, 3, t["accent"])
+        self._text(self.margin, self.h - 23, self.opts["logo_text"],
+                   10, True, t["accent"])
+        title = self.opts["title"]
+        self._text(self.w - self.margin - _text_width(title, 9, True),
+                   self.h - 23, title, 9, True, t["muted"])
+
+    def _color(self, value, stroke=False):
+        r, g, b = _hex_rgb(value)
+        self.ops.append(f"{r:.3f} {g:.3f} {b:.3f} "
+                        f"{'RG' if stroke else 'rg'}")
+
+    def _rect(self, x, y, w, h, fill=None, stroke=None, width=0.7):
+        if fill:
+            self._color(fill)
+        if stroke:
+            self._color(stroke, True)
+            self.ops.append(f"{width} w")
+        op = "B" if (fill and stroke) else ("f" if fill else "S")
+        self.ops.append(f"{x:.1f} {y:.1f} {w:.1f} {h:.1f} re {op}")
+
+    def _line(self, x1, y1, x2, y2, color, width=0.8):
+        self._color(color, True)
+        self.ops.append(f"{width} w {x1:.1f} {y1:.1f} m "
+                        f"{x2:.1f} {y2:.1f} l S")
+
+    def _text(self, x, y, text, size=9, bold=False, color=None):
+        self._color(color or self.theme["text"])
+        font = "F2" if bold else "F1"
+        safe = (_pdf_text(text).replace("\\", "\\\\")
+                .replace("(", "\\(").replace(")", "\\)"))
+        self.ops.append(f"BT /{font} {size} Tf {x:.1f} {y:.1f} Td "
+                        f"({safe}) Tj ET")
+
+    def _wrapped(self, x, y_top, text, width, size=9, bold=False,
+                 color=None, leading=None):
+        leading = leading or size * 1.35
+        lines = _wrap_text(text, width, size, bold)
+        for i, line in enumerate(lines):
+            self._text(x, y_top - i * leading, line, size, bold, color)
+        return len(lines) * leading
+
+    def _ensure(self, height):
+        if self.y - height < self.margin + 18:
+            self._new_page()
+
+    def _section(self, title):
+        self._ensure(150)
+        self.section_pages.append((title, len(self.pages) - 1))
+        self._rect(self.margin, self.y - 4, 5, 20, self.theme["accent"])
+        self._text(self.margin + 13, self.y, title, 15, True)
+        self.y -= 30
+
+    # -- charts --
+    def _chart_color(self, chart, i):
+        colors = chart.get("colors") or []
+        if i < len(colors) and colors[i]:
+            return colors[i]
+        return self.palette[i % len(self.palette)]
+
+    def _draw_chart(self, chart, x, y_top, w, h):
+        t = self.theme
+        self._rect(x, y_top - h, w, h, t["surface"], t["border"])
+        self._rect(x, y_top - 4, w, 4, self._chart_color(chart, 0))
+        self._wrapped(x + 12, y_top - 20, chart["title"], w - 24, 10.5,
+                      True)
+        labels, series = chart["labels"], chart["series"]
+        unit = chart.get("unit") or ""
+        if chart["type"] == "donut" and len(series) == 1:
+            vals = [max(0, v) for v in series[0]["values"]]
+            total = sum(vals) or 1
+            cx, cy = x + min(w * 0.34, 120), y_top - h / 2 - 8
+            r_out = min(h * 0.32, w * 0.24, 78)
+            r_in = r_out * 0.58
+            start = 90.0
+            import math
+            for i, v in enumerate(vals):
+                sweep = 360.0 * v / total
+                if sweep <= 0:
+                    continue
+                steps = max(2, int(sweep / 6))
+                pts = []
+                for s in range(steps + 1):
+                    a = math.radians(start - sweep * s / steps)
+                    pts.append((cx + r_out * math.cos(a),
+                                cy + r_out * math.sin(a)))
+                for s in range(steps, -1, -1):
+                    a = math.radians(start - sweep * s / steps)
+                    pts.append((cx + r_in * math.cos(a),
+                                cy + r_in * math.sin(a)))
+                self._color(self._chart_color(chart, i))
+                path = " ".join(
+                    f"{px:.1f} {py:.1f} {'m' if j == 0 else 'l'}"
+                    for j, (px, py) in enumerate(pts))
+                self.ops.append(path + " h f")
+                start -= sweep
+            self._text(cx - _text_width(_rep_fmt(total), 13, True) / 2,
+                       cy + 2, _rep_fmt(total), 13, True)
+            self._text(cx - _text_width("total", 7.5) / 2, cy - 11,
+                       "total", 7.5, False, t["muted"])
+            lx = x + min(w * 0.34, 120) + r_out + 18
+            ly = y_top - 48
+            for i, (lab, v) in enumerate(zip(labels, vals)):
+                if ly < y_top - h + 14:
+                    break
+                self._rect(lx, ly - 2, 9, 9, self._chart_color(chart, i))
+                pct = round(100 * v / total)
+                txt = f"{lab}: {_rep_fmt(v, unit)} ({pct}%)"
+                used = self._wrapped(lx + 14, ly + 5, txt,
+                                     x + w - lx - 24, 8.5)
+                ly -= max(15, used + 3)
+            return
+        # Cartesian: bar / line / area
+        plot_x, plot_y = x + 44, y_top - h + 34
+        plot_w, plot_h = w - 60, h - 92
+        max_v = max([max(s["values"]) if s["values"] else 0
+                     for s in series] + [1])
+        if unit == "%":
+            max_v = max(max_v, 100)
+        for g in range(5):
+            gy = plot_y + plot_h * g / 4
+            self._line(plot_x, gy, plot_x + plot_w, gy, t["border"], 0.5)
+            val = _rep_fmt(max_v * g / 4)
+            self._text(plot_x - _text_width(val, 7.5) - 5, gy - 2.5,
+                       val, 7.5, False, t["muted"])
+        n = max(1, len(labels))
+        if chart["type"] == "bar":
+            group_w = plot_w / n
+            bar_w = max(3, min(34, group_w * 0.72 / max(1, len(series))))
+            for i in range(n):
+                gx = plot_x + group_w * i + group_w / 2
+                for j, s in enumerate(series):
+                    v = s["values"][i]
+                    bh = plot_h * max(0, v) / max_v
+                    bx = gx - bar_w * len(series) / 2 + j * bar_w
+                    color = (self._chart_color(chart, i)
+                             if len(series) == 1 else
+                             self.palette[j % len(self.palette)])
+                    self._rect(bx, plot_y, max(2, bar_w - 2), bh, color)
+                    if n <= 12:
+                        val = _rep_fmt(v)
+                        self._text(bx + bar_w / 2 -
+                                   _text_width(val, 7) / 2,
+                                   plot_y + bh + 3, val, 7, False,
+                                   t["muted"])
+        else:
+            import math
+            for j, s in enumerate(series):
+                color = self.palette[j % len(self.palette)]
+                pts = []
+                for i, v in enumerate(s["values"]):
+                    px = plot_x + (plot_w * i / max(1, n - 1) if n > 1
+                                   else plot_w / 2)
+                    py = plot_y + plot_h * max(0, v) / max_v
+                    pts.append((px, py))
+                if chart["type"] == "area" and pts:
+                    self._color(color)
+                    # translucent-looking area: draw with ExtGState alpha
+                    self.ops.append("/GSa gs")
+                    path = (f"{pts[0][0]:.1f} {plot_y:.1f} m " +
+                            " ".join(f"{px:.1f} {py:.1f} l"
+                                     for px, py in pts) +
+                            f" {pts[-1][0]:.1f} {plot_y:.1f} l h f")
+                    self.ops.append(path)
+                    self.ops.append("/GS1 gs")
+                self._color(color, True)
+                self.ops.append("2 w " + " ".join(
+                    f"{px:.1f} {py:.1f} {'m' if i == 0 else 'l'}"
+                    for i, (px, py) in enumerate(pts)) + " S")
+                for px, py in pts[::max(1, len(pts) // 14)]:
+                    self._rect(px - 2.2, py - 2.2, 4.4, 4.4, color)
+        # x labels (wrapped, thinned when crowded)
+        step = max(1, int(n / max(4, int(plot_w / 62))) + (1 if n > 8 else 0))
+        for i, lab in enumerate(labels):
+            if i % step and i != n - 1:
+                continue
+            cx = plot_x + (plot_w * (i + 0.5) / n if chart["type"] == "bar"
+                           else plot_w * i / max(1, n - 1))
+            txt = str(lab)
+            if _text_width(txt, 7.5) > 74:
+                txt = txt[:16] + "..."
+            self._text(max(plot_x - 8, cx - _text_width(txt, 7.5) / 2),
+                       plot_y - 13, txt, 7.5, False, t["muted"])
+        # legend
+        if len(series) > 1:
+            lx = x + 12
+            for j, s in enumerate(series):
+                self._rect(lx, y_top - 38, 9, 9,
+                            self.palette[j % len(self.palette)])
+                self._text(lx + 13, y_top - 37, s["name"], 8.5)
+                lx += 26 + _text_width(s["name"], 8.5)
+        if chart.get("note"):
+            self._text(x + 12, y_top - h + 10, chart["note"], 7.5,
+                       False, t["muted"])
+
+    def _charts_block(self, charts):
+        if not charts:
+            self._wrapped(self.margin, self.y,
+                          "No chartable data for the current filters.",
+                          self.w - 2 * self.margin, 9, False,
+                          self.theme["muted"])
+            self.y -= 24
+            return
+        avail = self.w - 2 * self.margin
+        two = avail >= 640
+        cw = (avail - 14) / 2 if two else avail
+        ch = (205 if self.orient == "landscape" else 238) \
+            if self.opts["density"] == "comfortable" else 185
+        i = 0
+        while i < len(charts):
+            row = charts[i:i + 2] if two else charts[i:i + 1]
+            # Wide time-series charts get a full row.
+            if row[0]["type"] in ("line", "area") and \
+                    len(row[0]["labels"]) > 10:
+                row = row[:1]
+            self._ensure(ch + 16)
+            for j, chart in enumerate(row):
+                self._draw_chart(chart, self.margin + j * (cw + 14)
+                                 if len(row) > 1 else self.margin,
+                                 self.y, cw if len(row) > 1 else avail, ch)
+            self.y -= ch + 16
+            i += len(row)
+
+    def _kpis(self, kpis):
+        if not kpis:
+            return
+        avail = self.w - 2 * self.margin
+        cols = 4 if avail >= 700 else (3 if avail >= 500 else 2)
+        cw = (avail - (cols - 1) * 12) / cols
+        ch = 64
+        for i in range(0, len(kpis), cols):
+            self._ensure(ch + 14)
+            for j, k in enumerate(kpis[i:i + cols]):
+                x = self.margin + j * (cw + 12)
+                y = self.y - ch
+                self._rect(x, y, cw, ch, self.theme["surface"],
+                           self.theme["border"])
+                self._rect(x, y + ch - 5, cw, 5,
+                           self.palette[(i + j) % len(self.palette)])
+                self._wrapped(x + 11, y + ch - 22, k["label"].upper(),
+                              cw - 22, 7.5, True, self.theme["muted"])
+                self._wrapped(x + 11, y + ch - 40, k["value"], cw - 22,
+                              15, True)
+                if k.get("detail"):
+                    self._wrapped(x + 11, y + 17, k["detail"], cw - 22,
+                                  8, False, self.theme["muted"])
+            self.y -= ch + 14
+
+    def _table(self, columns, rows, _split=True):
+        avail = self.w - 2 * self.margin
+        if not columns:
+            return
+        if _split and len(columns) > 9:
+            # Wide tables: readable column groups with the key column
+            # repeated, instead of squeezing every column to a sliver.
+            groups = []
+            rest = list(range(1, len(columns)))
+            for i in range(0, len(rest), 7):
+                groups.append([0] + rest[i:i + 7])
+            for gi, idxs in enumerate(groups):
+                self._ensure(90)
+                self._text(self.margin, self.y,
+                           f"Columns {idxs[1] + 1}-{idxs[-1] + 1} of "
+                           f"{len(columns)} (key column repeated)  -  "
+                           f"part {gi + 1} of {len(groups)}",
+                           9, True, self.theme["accent"])
+                self.y -= 18
+                self._table([columns[i] for i in idxs],
+                            [[r[i] if i < len(r) else "" for i in idxs]
+                             for r in rows], _split=False)
+            return
+        # Column widths from content, bounded; text wraps, never truncates.
+        weights = []
+        for ci, col in enumerate(columns):
+            longest = max([len(str(col))] +
+                          [len(str(r[ci])) if ci < len(r) else 0
+                           for r in rows[:250]])
+            weights.append(min(34, max(7, longest ** 0.72)))
+        total_w = sum(weights)
+        widths = [max(38, avail * wt / total_w) for wt in weights]
+        scale = avail / sum(widths)
+        widths = [w * scale for w in widths]
+        fs = 8.2 if self.opts["density"] == "comfortable" else 7.6
+        leading = fs * 1.32
+        pad = 5
+
+        def header():
+            cells = [_wrap_text(c, widths[i] - 2 * pad, fs, True)
+                     for i, c in enumerate(columns)]
+            hh = max(len(c) for c in cells) * leading + 2 * pad
+            self._ensure(hh + 30)
+            x = self.margin
+            for i, lines in enumerate(cells):
+                self._rect(x, self.y - hh, widths[i], hh,
+                            self.theme["accent"])
+                for li, line in enumerate(lines):
+                    self._text(x + pad, self.y - pad - fs - li * leading,
+                               line, fs, True, self.theme["on_accent"])
+                x += widths[i]
+            self.y -= hh
+
+        if not rows:
+            header()
+            self._wrapped(self.margin, self.y - 16,
+                          "No rows match the current filters.", avail, 9,
+                          False, self.theme["muted"])
+            self.y -= 36
+            return
+        header()
+        for ri, row in enumerate(rows):
+            cells = [_wrap_text("" if ci >= len(row) or row[ci] is None
+                                else row[ci], widths[ci] - 2 * pad, fs)
+                     for ci in range(len(columns))]
+            rh = max(len(c) for c in cells) * leading + 2 * pad
+            if self.y - rh < self.margin + 18:
+                self._new_page()
+                header()
+            fill = (self.theme["surface"] if ri % 2 == 0
+                    else self.theme["muted_surface"])
+            x = self.margin
+            for ci, lines in enumerate(cells):
+                self._rect(x, self.y - rh, widths[ci], rh, fill,
+                           self.theme["border"], 0.4)
+                numeric = ci < len(row) and isinstance(
+                    row[ci], (int, float)) and not isinstance(row[ci], bool)
+                for li, line in enumerate(lines):
+                    tx = (x + widths[ci] - pad - _text_width(line, fs)
+                          if numeric else x + pad)
+                    self._text(tx, self.y - pad - fs - li * leading,
+                               line, fs)
+                x += widths[ci]
+            self.y -= rh
+        self.y -= 14
+
+    def build(self):
+        report, opts, t = self.report, self.opts, self.theme
+        sec = opts["sections"]
+        # Content first (so TOC page numbers are known), cover/TOC prepended.
+        content_start = 0
+        self._new_page()
+        if sec["summary"]:
+            self._section("Executive summary")
+            self._kpis(report.get("kpis") or [])
+            summary = report.get("summary") or {}
+            bits = [f"{str(k).replace('_', ' ')}: {v}"
+                    for k, v in summary.items()
+                    if not isinstance(v, (dict, list)) and
+                    k not in ("note", "hours_note")]
+            if bits:
+                used = self._wrapped(self.margin, self.y,
+                                     "  |  ".join(bits),
+                                     self.w - 2 * self.margin, 9,
+                                     False, t["muted"])
+                self.y -= used + 14
+        charts = report.get("charts") or []
+        if sec["charts"]:
+            self._section("Charts")
+            self._charts_block([c for c in charts
+                                if c.get("group") != "operations"])
+        if sec["operations"]:
+            ops = [c for c in charts if c.get("group") == "operations"]
+            if ops:
+                self._section("Operations: alerts & backups")
+                self._charts_block(ops)
+        if sec["insights"] and report.get("insights"):
+            self._section("Insights & notes")
+            for ins in report["insights"]:
+                self._ensure(34)
+                self._rect(self.margin, self.y - 3, 7, 7, t["accent"])
+                used = self._wrapped(self.margin + 16, self.y, ins,
+                                     self.w - 2 * self.margin - 16, 9.5)
+                self.y -= used + 9
+            self.y -= 6
+        if sec["table"]:
+            self._section("Data table")
+            self._wrapped(self.margin, self.y,
+                          f"{len(report.get('rows') or [])} row(s). "
+                          "Long values wrap in full; nothing is truncated.",
+                          self.w - 2 * self.margin, 8.5, False, t["muted"])
+            self.y -= 20
+            self._table(report.get("columns") or [],
+                        report.get("rows") or [])
+        content_pages = list(self.pages)
+        front = []
+        if sec["cover"]:
+            front.append(self._cover_page())
+        if sec["toc"]:
+            front.append(self._toc_page(len(front)))
+        self.pages = front + content_pages
+        return self._assemble()
+
+    def _cover_page(self):
+        # Render into a temporary page buffer.
+        saved_ops, saved_y = self.ops, self.y
+        self.ops = []
+        ops = self.ops
+        t, opts = self.theme, self.opts
+        self._rect(0, 0, self.w, self.h, t["bg"])
+        # Colourful accent bands.
+        for i, color in enumerate(self.palette[:5]):
+            self._rect(0, self.h - 14 - i * 7, self.w, 7, color)
+        self._rect(0, 0, self.w, 10, t["accent"])
+        x = self.margin + 18
+        top = self.h - 150
+        if opts["show_logo"]:
+            self._rect(x, top - 6, 92, 92, "#e8ebee", t["border"])
+            self.ops.append(f"q 80 0 0 80 {x + 6:.1f} {top:.1f} cm "
+                            "/Im1 Do Q")
+        self._text(x + (112 if opts["show_logo"] else 0), top + 58,
+                   opts["company"], 15, True, t["accent"])
+        self._text(x + (112 if opts["show_logo"] else 0), top + 36,
+                   opts["logo_text"], 11, False, t["muted"])
+        y = top - 58
+        used = self._wrapped(x, y, opts["title"],
+                             self.w - 2 * self.margin - 36, 34, True,
+                             leading=40)
+        y -= used + 16
+        self._rect(x, y, 120, 5, t["accent"])
+        y -= 34
+        meta = [("Generated", str(self.report.get("generated_at") or "")),
+                ("Generated by", self.generated_by),
+                ("Template", REPORT_TEMPLATES.get(
+                    self.report.get("template"), self.report.get("template", ""))),
+                ("Rows", str(len(self.report.get("rows") or []))),
+                ("Page setup", f"{opts['page_size']} {self.orient}")]
+        for label, value in meta:
+            self._text(x, y, label.upper(), 8, True, t["muted"])
+            self._wrapped(x + 130, y, value,
+                          self.w - self.margin - x - 150, 10.5)
+            y -= 24
+        kpis = (self.report.get("kpis") or [])[:4]
+        if kpis:
+            y -= 26
+            avail = self.w - 2 * self.margin - 36
+            cw = (avail - (len(kpis) - 1) * 12) / len(kpis)
+            for i, k in enumerate(kpis):
+                kx = x + i * (cw + 12)
+                self._rect(kx, y - 74, cw, 74, t["surface"], t["border"])
+                self._rect(kx, y - 5, cw, 5,
+                           self.palette[i % len(self.palette)])
+                self._wrapped(kx + 10, y - 24, k["label"].upper(),
+                              cw - 20, 7.5, True, t["muted"])
+                self._wrapped(kx + 10, y - 47, k["value"], cw - 20,
+                              15, True)
+        self._text(x, self.margin + 22, opts["footer"], 9, False,
+                   t["muted"])
+        self.ops, self.y = saved_ops, saved_y
+        return (ops, True)
+
+    def _toc_page(self, front_before):
+        saved_ops, saved_y = self.ops, self.y
+        self.ops = []
+        ops = self.ops
+        t = self.theme
+        self._rect(0, 0, self.w, self.h, t["bg"])
+        self._header()
+        y = self.h - self.margin - 70
+        self._rect(self.margin, y - 4, 5, 20, t["accent"])
+        self._text(self.margin + 13, y, "Contents", 18, True)
+        y -= 48
+        entries = list(self.section_pages)
+        if not entries:
+            entries = [("Report", 0)]
+        for i, (title, content_idx) in enumerate(entries):
+            page_no = front_before + 1 + content_idx + 1
+            self._rect(self.margin, y - 3, 8, 8,
+                       self.palette[i % len(self.palette)])
+            self._text(self.margin + 16, y, title, 11.5, True)
+            dots = "." * 40
+            self._text(self.margin + 16 + _text_width(title, 11.5, True) + 8,
+                       y, dots, 9, False, t["border"])
+            self._text(self.w - self.margin -
+                       _text_width(str(page_no), 11.5, True), y,
+                       str(page_no), 11.5, True, t["accent"])
+            y -= 30
+        self._wrapped(self.margin, y - 18,
+                      "Charts and tables in this report are generated from "
+                      "the same filtered data as the on-screen preview.",
+                      self.w - 2 * self.margin, 9, False, t["muted"])
+        self.ops, self.y = saved_ops, saved_y
+        return (ops, False)
+
+    def _assemble(self):
+        total = len(self.pages)
+        # Footers (page numbers known now).
+        for idx, (ops, cover) in enumerate(self.pages):
+            if cover:
+                continue
+            saved = self.ops
+            self.ops = ops
+            t = self.theme
+            self._line(self.margin, self.margin - 8,
+                       self.w - self.margin, self.margin - 8,
+                       t["border"], 0.6)
+            self._text(self.margin, self.margin - 22,
+                       self.opts["footer"], 8, False, t["muted"])
+            label = f"Page {idx + 1} of {total}"
+            self._text(self.w - self.margin - _text_width(label, 8, True),
+                       self.margin - 22, label, 8, True, t["muted"])
+            self.ops = saved
+        objects = []
+        def add(obj):
+            objects.append(obj if isinstance(obj, bytes)
+                           else obj.encode("latin-1", "replace"))
+            return len(objects)
+        font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+                   "/Encoding /WinAnsiEncoding >>")
+        font_b = add("<< /Type /Font /Subtype /Type1 "
+                     "/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+        gsa = add("<< /Type /ExtGState /ca 0.28 /CA 0.28 >>")
+        gs1 = add("<< /Type /ExtGState /ca 1 /CA 1 >>")
+        image_id = None
+        icon = _png_rgb(APP_DIR / "icon.png") if self.opts["show_logo"] else None
+        if icon:
+            iw, ih, raw = icon
+            image_id = add(b"<< /Type /XObject /Subtype /Image /Width " +
+                           str(iw).encode() + b" /Height " + str(ih).encode() +
+                           b" /ColorSpace /DeviceRGB /BitsPerComponent 8 "
+                           b"/Filter /FlateDecode /Length " +
+                           str(len(raw)).encode() + b" >>\nstream\n" + raw +
+                           b"\nendstream")
+        content_ids = []
+        for ops, _cover in self.pages:
+            stream = "\n".join(ops).encode("latin-1", "replace")
+            stream = zlib.compress(stream, 6)
+            content_ids.append(add(
+                b"<< /Length " + str(len(stream)).encode() +
+                b" /Filter /FlateDecode >>\nstream\n" + stream +
+                b"\nendstream"))
+        pages_id = len(objects) + len(self.pages) + 1
+        xobject = f" /XObject << /Im1 {image_id} 0 R >>" if image_id else ""
+        page_ids = []
+        for cid in content_ids:
+            page_ids.append(add(
+                f"<< /Type /Page /Parent {pages_id} 0 R "
+                f"/MediaBox [0 0 {self.w:.2f} {self.h:.2f}] "
+                f"/Contents {cid} 0 R /Resources << /Font << /F1 {font} 0 R "
+                f"/F2 {font_b} 0 R >> /ExtGState << /GSa {gsa} 0 R "
+                f"/GS1 {gs1} 0 R >>{xobject} >> >>"))
+        real_pages = add("<< /Type /Pages /Kids [" +
+                         " ".join(f"{p} 0 R" for p in page_ids) +
+                         f"] /Count {len(page_ids)} >>")
+        assert real_pages == pages_id
+        title = _pdf_text(self.opts["title"]).replace("(", "").replace(")", "")
+        info = add(f"<< /Title ({title}) /Author (MosVM) "
+                   f"/Creator (MosVM {VERSION}) /Producer (MosVM) >>")
+        catalog = add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+        out = io.BytesIO()
+        out.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        offsets = []
+        for i, obj in enumerate(objects, 1):
+            offsets.append(out.tell())
+            out.write(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
+        xref = out.tell()
+        out.write(f"xref\n0 {len(objects) + 1}\n".encode())
+        out.write(b"0000000000 65535 f \n")
+        for off in offsets:
+            out.write(f"{off:010d} 00000 n \n".encode())
+        out.write(f"trailer << /Size {len(objects) + 1} /Root {catalog} 0 R "
+                   f"/Info {info} 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+        return out.getvalue()
+
+def report_pdf(report, generated_by="", options=None):
+    if options:
+        report = dict(report)
+        report["options"] = normalize_report_options(
+            options, report.get("template", "inventory"))
+    if "charts" not in report or "kpis" not in report:
+        report = enrich_report(dict(report), options=report.get("options"))
+    return _ReportPdf(report, generated_by).build()
 
 # ----------------------------------------------------------------------- DB
 SCHEMA = """
@@ -1401,7 +2485,8 @@ CREATE TABLE IF NOT EXISTS report_definitions(id INTEGER PRIMARY KEY,
   name TEXT NOT NULL DEFAULT '', template TEXT NOT NULL DEFAULT 'inventory',
   filters_json TEXT NOT NULL DEFAULT '{}', schedule TEXT NOT NULL DEFAULT 'none',
   schedule_time TEXT NOT NULL DEFAULT '09:00', created_by TEXT NOT NULL DEFAULT '',
-  last_run TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');
+  last_run TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+  options_json TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS report_runs(id INTEGER PRIMARY KEY, definition_id INTEGER,
   template TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'success',
   rows INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '',
@@ -1697,6 +2782,11 @@ def migrate_db(c):
         for col, ddl in cols:
             if existing and col not in existing:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    # 1.8.0 report-builder options on saved definitions (lossless).
+    _cols = _table_columns(c, "report_definitions")
+    if _cols and "options_json" not in _cols:
+        c.execute("ALTER TABLE report_definitions ADD COLUMN "
+                  "options_json TEXT NOT NULL DEFAULT '{}'")
     if not c.execute("SELECT id FROM hosts WHERE is_primary=1").fetchone():
         first = c.execute("SELECT id FROM hosts ORDER BY id LIMIT 1").fetchone()
         if first:
@@ -1711,8 +2801,8 @@ def init_db():
             "INSERT OR IGNORE INTO host_config(id,address,port,ssh_user,"
             "auth_method,vm_folder,iso_folder,vmrun_path,workstation_version,"
             "configured) VALUES(1,'192.168.1.10',22,'youruser','password',"
-            "'/home/you/VMWare',"
-            "'/home/you/VMWare','','',0)")
+            "'/home/you/vmware',"
+            "'/home/you/vmware','','',0)")
         migrate_db(c)
         c.commit()
 
@@ -7736,7 +8826,8 @@ def powered_hours_by_vm(c, days=30):
         out[vm["id"]] = {"hours": hours, "samples": count}
     return out
 
-def chargeback_report(c, user, group_by="owner", days=30):
+def chargeback_report(c, user, group_by="owner", days=30, options=None,
+                      context=None):
     rates = cost_settings(c)
     vms = [public_vm(c, user, r) for r in c.execute(
         "SELECT * FROM vms ORDER BY name COLLATE NOCASE").fetchall()]
@@ -7753,7 +8844,7 @@ def chargeback_report(c, user, group_by="owner", days=30):
     table = [[r["group"], r["vms"], r["running"], r["vcpus"], r["ram_gb"],
               r["disk_gb"], r["powered_on_hours_est"], r["monthly_cost"]]
              for r in rows]
-    return {"template": "chargeback",
+    report = {"template": "chargeback",
             "title": REPORT_TEMPLATES["chargeback"],
             "generated_at": now_iso(), "columns": columns, "rows": table,
             "groups": rows, "rates": rates, "group_by": group_by,
@@ -7769,6 +8860,11 @@ def chargeback_report(c, user, group_by="owner", days=30):
                             f"{days} days; gaps capped at 30 min). "
                             "VMs without samples show 0 — not a "
                             "measurement.")}}
+    ctx = context or {}
+    return enrich_report(report, vms=vms, hosts=public_hosts(c),
+                         audit=ctx.get("audit"), alerts=ctx.get("alerts"),
+                         backups=ctx.get("backups"),
+                         samples=ctx.get("samples"), options=options)
 
 # --------------------------------------------------------------- LDAP
 class LDAPError(Exception):
@@ -9301,7 +10397,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/reports/preview" and m == "POST":
             self.require_perm(c, "reports.view")
             report = self.make_report(c, user, body.get("template", "inventory"),
-                                      body.get("filters") or {})
+                                      body.get("filters") or {},
+                                      body.get("options"))
             audit(c, user["username"], "report.preview", report["template"],
                   f"{len(report['rows'])} rows", self.client_ip())
             return self.send_json(200, report)
@@ -9310,7 +10407,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_report_export(c, user, params)
         if path == "/api/reports/definitions" and m == "GET":
             self.require_perm(c, "reports.view")
-            rows = c.execute("SELECT * FROM report_definitions ORDER BY name").fetchall()
+            if "settings.manage" in role_permissions(user["role"]):
+                rows = c.execute("SELECT * FROM report_definitions "
+                                 "ORDER BY name").fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT * FROM report_definitions WHERE created_by IN "
+                    "('',?) ORDER BY name", (user["username"],)).fetchall()
             return self.send_json(200, {"definitions": [self.definition_public(r)
                                                         for r in rows]})
         if path == "/api/reports/definitions" and m == "POST":
@@ -9331,8 +10434,13 @@ class Handler(BaseHTTPRequestHandler):
         defn = re.match(r"^/api/reports/definitions/(\d+)(/run)?$", path)
         if defn and m == "DELETE" and not defn.group(2):
             self.require_perm(c, "reports.view")
-            c.execute("DELETE FROM report_definitions WHERE id=?",
-                      (int(defn.group(1)),))
+            if "settings.manage" in role_permissions(user["role"]):
+                c.execute("DELETE FROM report_definitions WHERE id=?",
+                          (int(defn.group(1)),))
+            else:
+                c.execute("DELETE FROM report_definitions WHERE id=? "
+                          "AND created_by IN ('',?)",
+                          (int(defn.group(1)), user["username"]))
             audit(c, user["username"], "report.definition.delete",
                   defn.group(1), "", self.client_ip())
             return self.send_json(200, {"ok": True})
@@ -10053,11 +11161,11 @@ class Handler(BaseHTTPRequestHandler):
                      "scope": "admin"}],
                 "examples": [
                     "curl -H 'Authorization: Bearer mosvm_…' "
-                    "http://192.168.1.10:8092/api/v1/vms",
+                    "http://192.168.1.100:8092/api/v1/vms",
                     "curl -X POST -H 'Authorization: Bearer mosvm_…' "
                     "-H 'Content-Type: application/json' "
                     "-d '{\"action\":\"start\"}' "
-                    "http://192.168.1.10:8092/api/v1/vms/1/action"]}) or True
+                    "http://192.168.1.100:8092/api/v1/vms/1/action"]}) or True
         # ---- webhooks
         if path == "/api/webhooks" and m == "GET":
             self.require_perm(c, "api.manage")
@@ -12211,12 +13319,34 @@ class Handler(BaseHTTPRequestHandler):
                                     **meta})
 
     # ----------------------------------------------------------- report APIs
-    def make_report(self, c, user, template, filters):
+    def report_context(self, c):
+        """Alerts/backups/history for report charts (best-effort)."""
+        def rows(sql):
+            try:
+                return [dict(r) for r in c.execute(sql).fetchall()]
+            except Exception:
+                return []
+        return {
+            "alerts": rows("SELECT severity,status,category,title,host_id,"
+                           "vm_id,first_seen,last_seen FROM alerts "
+                           "ORDER BY id DESC LIMIT 1000"),
+            "backups": rows("SELECT vm_name,status,method,size_bytes,"
+                            "file_count,created_at FROM backups "
+                            "ORDER BY id DESC LIMIT 1000"),
+            "samples": rows("SELECT ts,ts_epoch,host_id,cpu_pct,mem_pct,"
+                            "disk_pct,disk_free_gb,disk_total_gb "
+                            "FROM metric_samples WHERE vm_id IS NULL "
+                            "ORDER BY ts_epoch DESC LIMIT 600")[::-1],
+        }
+
+    def make_report(self, c, user, template, filters, options=None):
+        ctx = self.report_context(c)
         if template == "chargeback":
             filters = filters or {}
             return chargeback_report(
                 c, user, str(filters.get("group_by") or "owner"),
-                _int_range(filters.get("days", 30), 1, 365, "days"))
+                _int_range(filters.get("days", 30), 1, 365, "days"),
+                options=options, context=ctx)
         if template not in REPORT_TEMPLATES:
             raise ApiError(400, f"template must be one of "
                                 f"{', '.join(REPORT_TEMPLATES)}")
@@ -12226,7 +13356,9 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT * FROM audit ORDER BY id DESC LIMIT 2000").fetchall()]
         return build_report(template, vms=vms, host=public_host(get_host(c)),
                             audit=audit_rows, filters=filters or {},
-                            hosts=public_hosts(c), trends=host_trends(c))
+                            hosts=public_hosts(c), trends=host_trends(c),
+                            alerts=ctx["alerts"], backups=ctx["backups"],
+                            samples=ctx["samples"], options=options)
 
     def api_report_export(self, c, user, params):
         template = params.get("template", "inventory")
@@ -12237,7 +13369,13 @@ class Handler(BaseHTTPRequestHandler):
                                           "q", "host_id", "group_by", "days",
                                           "from", "to", "vm", "user", "action")
                    if params.get(k)}
-        report = self.make_report(c, user, template, filters)
+        options = None
+        if params.get("options"):
+            try:
+                options = json.loads(params["options"])
+            except Exception:
+                raise ApiError(400, "options must be valid JSON")
+        report = self.make_report(c, user, template, filters, options)
         audit(c, user["username"], "report.export", template,
               f"{fmt} export, {len(report['rows'])} rows", self.client_ip())
         c.commit()
@@ -12254,6 +13392,9 @@ class Handler(BaseHTTPRequestHandler):
         d = dict(row)
         return {"id": d["id"], "name": d["name"], "template": d["template"],
                 "filters": json.loads(d["filters_json"] or "{}"),
+                "options": normalize_report_options(
+                    json.loads(d.get("options_json") or "{}"),
+                    d["template"]),
                 "schedule": d["schedule"], "schedule_time": d["schedule_time"],
                 "created_by": d["created_by"], "last_run": d["last_run"],
                 "created_at": d["created_at"]}
@@ -12271,11 +13412,14 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "schedule must be none, daily or weekly")
         if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", schedule_time):
             raise ApiError(400, "schedule_time must be HH:MM")
+        options = normalize_report_options(body.get("options"), template)
         cur = c.execute(
             "INSERT INTO report_definitions(name,template,filters_json,schedule,"
-            "schedule_time,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+            "schedule_time,created_by,created_at,options_json) "
+            "VALUES(?,?,?,?,?,?,?,?)",
             (name, template, json.dumps(body.get("filters") or {}), schedule,
-             schedule_time, user["username"], now_iso()))
+             schedule_time, user["username"], now_iso(),
+             json.dumps(options)))
         audit(c, user["username"], "report.definition.create", name,
               f"{template} schedule={schedule}", self.client_ip())
         c.commit()
@@ -12289,8 +13433,14 @@ class Handler(BaseHTTPRequestHandler):
                         (definition_id,)).fetchone()
         if not row:
             raise ApiError(404, "Report definition not found")
-        report = self.make_report(c, user, row["template"],
-                                  json.loads(row["filters_json"] or "{}"))
+        if row["created_by"] not in ("", user["username"]) and \
+                "settings.manage" not in role_permissions(user["role"]):
+            raise ApiError(403, "That report template belongs to "
+                                "another user")
+        report = self.make_report(
+            c, user, row["template"],
+            json.loads(row["filters_json"] or "{}"),
+            json.loads(dict(row).get("options_json") or "{}"))
         cur = c.execute(
             "INSERT INTO report_runs(definition_id,template,status,rows,"
             "created_by,created_at) VALUES(?,?,'success',?,?,?)",
@@ -12340,7 +13490,9 @@ def report_scheduler():
                         d["template"], vms=vms, host=public_host(get_host(c)),
                         audit=audit_rows,
                         filters=json.loads(d["filters_json"] or "{}"),
-                        hosts=public_hosts(c))
+                        hosts=public_hosts(c), trends=host_trends(c),
+                        options=json.loads(
+                            dict(d).get("options_json") or "{}"))
                     c.execute(
                         "INSERT INTO report_runs(definition_id,template,status,"
                         "rows,created_by,created_at) VALUES(?,?,'success',?,"
@@ -12368,7 +13520,7 @@ def ensure_certificate():
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "MosVM")])
         sans = [x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-                x509.IPAddress(ipaddress.ip_address("192.168.1.10"))]
+                x509.IPAddress(ipaddress.ip_address("192.168.1.100"))]
         certificate = (x509.CertificateBuilder().subject_name(subject)
                        .issuer_name(subject).public_key(private.public_key())
                        .serial_number(x509.random_serial_number())

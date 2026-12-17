@@ -69,13 +69,13 @@ def test_validation():
     check("reject snapshot injection", not app.valid_snapshot_name("x`id`"))
 
 def test_vmrun_command_quoting():
-    cmd = app.vmrun_command("start", "/home/you/VMWare/Lab VM/Lab VM.vmx",
+    cmd = app.vmrun_command("start", "/home/you/vmware/Lab VM/Lab VM.vmx",
                             "/usr/bin/vmrun")
     s = cmd if isinstance(cmd, str) else " ".join(cmd)
     check("vmrun -T ws", "-T" in s and "ws" in s)
     check("vmrun nogui", "nogui" in s)
     if isinstance(cmd, str):
-        check("path quoted", "'/home/you/VMWare/Lab VM/Lab VM.vmx'" in s)
+        check("path quoted", "'/home/you/vmware/Lab VM/Lab VM.vmx'" in s)
 
 def test_secrets_roundtrip():
     token = app.encrypt_secret("correct horse battery staple")
@@ -134,7 +134,7 @@ def test_api_smoke():
         check("host prefilled address", host["address"] == "192.168.1.10")
         check("host prefilled user", host["ssh_user"] == "youruser")
         check("host prefilled vm folder",
-              host["vm_folder"] == "/home/you/VMWare")
+              host["vm_folder"] == "/home/you/vmware")
         check("host not configured yet", not host["configured"])
         check("no secrets in overview", "password" not in json.dumps(host).lower()
               or host.get("has_password") is False)
@@ -208,7 +208,7 @@ def test_refresh_enrichment_isolation():
     # Isolated DB so the smoke test's empty state is untouched.
     old_db = app.DB_PATH
     app.DB_PATH = Path(tempfile.mkdtemp(prefix="mosvm-refresh-")) / "mosvm.db"
-    folder = "/home/you/VMWare"
+    folder = "/home/you/vmware"
     paths = [f"{folder}/VM {n}/VM {n}.vmx" for n in "ABCD"]
     def fake_exec(client, command, timeout=30):
         if "command -v vmrun" in command:
@@ -429,13 +429,13 @@ def test_migration_from_102():
             "INSERT INTO host_config(id,address,port,ssh_user,auth_method,"
             "password_enc,vm_folder,iso_folder,workstation_version,state,"
             "disk_pct,uptime_s,configured) VALUES(1,'192.168.1.10',22,"
-            "'youruser','password',?,'/home/you/VMWare',"
-            "'/home/you/VMWare','','connected',95,"
+            "'youruser','password',?,'/home/you/vmware',"
+            "'/home/you/vmware','','connected',95,"
             "123456,1)", (secret,))
         for n in range(16):
             raw.execute(
                 "INSERT INTO vms(vmx_path,name,state,folder) VALUES(?,?,?,?)",
-                (f"/home/you/VMWare/VM{n}/VM{n}.vmx",
+                (f"/home/you/vmware/VM{n}/VM{n}.vmx",
                  f"VM{n}", "running" if n < 5 else "stopped", "Active"))
         raw.commit(); raw.close()
         app.init_db()
@@ -467,7 +467,7 @@ def test_migration_from_102():
             c.execute("INSERT INTO hosts(name,address,ssh_user,configured) "
                       "VALUES('Host B','192.0.2.20','bob',1)")
             c.execute("INSERT INTO vms(host_id,vmx_path,name) VALUES(2,?,?)",
-                      ("/home/you/VMWare/VM0/VM0.vmx", "VM0-B"))
+                      ("/home/you/vmware/VM0/VM0.vmx", "VM0-B"))
             c.commit()
             check("multi-host same path allowed",
                   app.counts(c)["total"] == 17
@@ -1628,9 +1628,9 @@ def test_132_stale_tasks():
             "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
             "message,requested_by,created_at,started_at) "
             "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
-            (kind, vm_id, "demo-vm-01", action, status, ts, ts))
+            (kind, vm_id, "netbox-muse-clone", action, status, ts, ts))
         c.commit(); return cur.lastrowid
-    vm = {"id": 999001, "name": "demo-vm-01"}
+    vm = {"id": 999001, "name": "netbox-muse-clone"}
     # fresh snapshot task blocks, message names kind+action
     t1 = ins("snapshot", "create", 999001, 60)
     try:
@@ -1680,14 +1680,14 @@ def test_133_vnc_reapply():
     c = app.connect()
     written = {}
     orig = (app.sftp_read, app.sftp_write, app.backup_vmx)
-    stripped = ('displayName = "demo-vm-01"\n'
+    stripped = ('displayName = "netbox-muse-clone"\n'
                 'memsize = "4096"\n')  # RemoteDisplay stripped
     app.sftp_read = lambda client, path: stripped
     app.sftp_write = lambda client, path, text: written.update(text=text)
     app.backup_vmx = lambda client, path: path + ".mosvm-backup-test"
     try:
-        vm = {"id": 999002, "name": "demo-vm-01",
-              "vmx_path": "/vm/demo-vm-01/demo-vm-01.vmx",
+        vm = {"id": 999002, "name": "netbox-muse-clone",
+              "vmx_path": "/vm/netbox-muse-clone/netbox-muse-clone.vmx",
               "vnc_enabled": 1, "vnc_port": 5901,
               "vnc_password_enc": app.encrypt_secret("keep-me-pw")}
         changed = app.reapply_vnc_keys(c, None, vm,
@@ -2354,15 +2354,15 @@ def test_143_clone_display_name():
     rsrc = _inspect.getsource(app.refresh_host)
     check("143 refresh no clobber",
           "name_repair" in rsrc and "clone of " in rsrc)
-    inv = ('vmlist7.config = "/vm/demo-clone/demo-clone.vmx"\n'
+    inv = ('vmlist7.config = "/vm/boooo/boooo.vmx"\n'
            'vmlist7.DisplayName = "Clone of Ubuntu Server Clone"\n'
            'vmlist7.ParentID = "0"\n')
     new, changed = app.update_inventory_display_name(
-        inv, "/vm/demo-clone/demo-clone.vmx", "demo-clone")
+        inv, "/vm/boooo/boooo.vmx", "boooo")
     check("143 inventory rename", changed
-          and 'DisplayName = "demo-clone"' in new)
+          and 'DisplayName = "boooo"' in new)
     # set_vm_display_name against a fake SFTP client.
-    store = {"/vm/demo-clone/demo-clone.vmx":
+    store = {"/vm/boooo/boooo.vmx":
              'displayName = "Clone of Ubuntu Server Clone"\n'
              'guestOS = "ubuntu-64"\n'}
     class _FH:
@@ -2387,14 +2387,14 @@ def test_143_clone_display_name():
     orig_exec = app.ssh_exec
     app.ssh_exec = lambda c, cmd, timeout=None: (0, "", "")
     try:
-        backup = app.set_vm_display_name(_Client(), "/vm/demo-clone/demo-clone.vmx",
-                                         "demo-clone")
+        backup = app.set_vm_display_name(_Client(), "/vm/boooo/boooo.vmx",
+                                         "boooo")
     finally:
         app.ssh_exec = orig_exec
     check("143 vmx displayName repaired",
-          app.parse_vmx(store["/vm/demo-clone/demo-clone.vmx"]).get("displayname")
-          == "demo-clone" and bool(backup))
-    check("143 version", app.VERSION == "1.7.0")
+          app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
+          == "boooo" and bool(backup))
+    check("143 version", app.VERSION == "1.8.0")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2466,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.7.0")
+    check("144 version", app.VERSION == "1.8.0")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2482,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.7.0")
+    check("145 version", app.VERSION == "1.8.0")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2506,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION == "1.7.0")
+    check("146 version",app.VERSION == "1.8.0")
 
 
 def test_147_filters():
@@ -2542,9 +2542,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.7.0"]:
+                   "Export filtered CSV","v=1.8.0"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION == "1.7.0")
+    check("147 version", app.VERSION == "1.8.0")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2573,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.7.0"]:
+                   "Send test message","Preview template","v=1.8.0"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION == "1.7.0")
+    check("148 version", app.VERSION == "1.8.0")
 
 
 def test_149_popout_console():
@@ -2679,9 +2679,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.7.0"):
+                   "Operate permission required", "v=1.8.0"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.7.0")
+    check("149 version", app.VERSION == "1.8.0")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2733,7 +2733,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.7.0")
+    check("1410 version", app.VERSION == "1.8.0")
 
 
 def test_150_syslog():
@@ -2881,9 +2881,9 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.7.0"):
+                   "Delivery history", "v=1.8.0"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.7.0")
+    check("150 version", app.VERSION == "1.8.0")
 
 
 def test_160_palette_shortcuts_clipboard():
@@ -2902,7 +2902,7 @@ def test_160_palette_shortcuts_clipboard():
                    "ServerCutText", "ClientCutText",
                    "Paste to guest", "Type text", "Copy guest clipboard",
                    "pane-paste", "popout-paste", "console-paste",
-                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.7.0"):
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.8.0"):
         check(f"160 ui {needle}", needle in html)
     # Palette commands are RBAC-filtered with the same checks as menus
     for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
@@ -2917,7 +2917,7 @@ def test_160_palette_shortcuts_clipboard():
     check("160 shortcut typing guard",
           "const typing=inConsole" in html
           and "if(typing||S.modalOpen||PALETTE.open" in html)
-    check("160 version", app.VERSION == "1.7.0")
+    check("160 version", app.VERSION == "1.8.0")
     node = shutil.which("node")
     if node:
         script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
@@ -2967,7 +2967,7 @@ def test_161_ctrl_v_paste_cli():
                    "works in CLI guests",
                    "sendCutText(t,{quiet:true})",
                    "typeText(t,{quiet:true})",
-                   "v=1.7.0"):
+                   "v=1.8.0"):
         check(f"161 ui {needle}", needle in html)
     # Plain Ctrl+V intercepted only when setting on; Ctrl+Shift+V/C
     # always; no blanket Ctrl interception (Ctrl+C reaches guest)
@@ -2979,7 +2979,7 @@ def test_161_ctrl_v_paste_cli():
     check("161 paste box uses smart paste",
           "return this.pasteSmart(entered)" in html
           and "return this.pasteSmart(text)" in html)
-    check("161 version", app.VERSION == "1.7.0")
+    check("161 version", app.VERSION == "1.8.0")
 
 
 def test_170_host_actions():
@@ -2992,7 +2992,7 @@ def test_170_host_actions():
                    "host-terminal", "Run diagnostics", "Export txt",
                    "Clear stale VM locks", "Reboot host",
                    "Type host name exactly", "transcript recording is",
-                   "host-power", "diagQ", "v=1.7.0"):
+                   "host-power", "diagQ", "v=1.8.0"):
         check(f"170 ui {needle}", needle in html)
     check("170 rbac host.manage vm-admin",
           "host.manage" in app.role_permissions("VM Admin")
@@ -3107,7 +3107,114 @@ def test_170_host_actions():
                   and ev["severity"] == "critical")
         finally:
             app.ssh_exec = orig_exec
-    check("170 version", app.VERSION == "1.7.0")
+    check("170 version", app.VERSION == "1.8.0")
+
+
+def test_180_enterprise_reports():
+    """1.8.0: report builder options, charts, non-truncating PDF."""
+    import re as _re, zlib as _zlib
+    html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    for needle in ("Enterprise report builder", "reportChartSvg",
+                   "data-report-opt", "data-report-section",
+                   "My saved report templates", "report-apply",
+                   "v=1.8.0"):
+        check(f"180 ui {needle}", needle in html)
+    opts = app.normalize_report_options(
+        {"theme": "bogus", "palette": "sunset", "page_size": "Letter",
+         "orientation": "landscape", "accent": "#ff0000",
+         "sections": {"table": False}}, "inventory")
+    check("180 options clamp", opts["theme"] == "midnight-teal"
+          and opts["palette"] == "sunset" and opts["accent"] == "#ff0000"
+          and opts["sections"]["table"] is False
+          and opts["sections"]["charts"] is True)
+    long_tail = "END-OF-LONG-VALUE-12345"
+    vms = []
+    for i in range(14):
+        vms.append({
+            "name": f"demo-vm-{i:02d}", "host_id": 1 + i % 2,
+            "state": ["running", "stopped", "suspended"][i % 3],
+            "guest_os": "Ubuntu Server 24.04 LTS 64-bit " + "x" * 60 +
+                        long_tail,
+            "ip": f"10.0.0.{10 + i}", "vcpus": 4, "ram_mb": 8192,
+            "disk_gb": 120, "network": "custom (VMnet12)",
+            "folder": ["Production", "Labs"][i % 2],
+            "owner": ["platform", "network"][i % 2], "tags": ["prod"],
+            "critical": i % 5 == 0, "template": False,
+            "snapshot_count": i % 4,
+            "snapshots": [{"name": f"s{j}"} for j in range(i % 4)],
+            "health": "healthy", "missing": 0})
+    hosts = [{"id": 1, "name": "demo-host-a", "address": "192.0.2.10",
+              "state": "connected", "cpu_pct": 42, "mem_pct": 58,
+              "disk_pct": 71, "disk_total_gb": 1800, "disk_free_gb": 520},
+             {"id": 2, "name": "demo-host-b", "address": "192.0.2.11",
+              "state": "connected", "cpu_pct": 27, "mem_pct": 39,
+              "disk_pct": 54, "disk_total_gb": 1200, "disk_free_gb": 550}]
+    audit = [{"ts": f"2026-12-{10 + i % 7:02d}T10:00:00+00:00",
+              "username": ["admin", "operator"][i % 2],
+              "action": ["vm.start", "snapshot.create"][i % 2],
+              "obj": f"demo-vm-{i % 5:02d}", "detail": "ok"}
+             for i in range(30)]
+    alerts = [{"severity": s, "status": st, "category": c}
+              for s, st, c in [("critical", "active", "disk"),
+                               ("warning", "active", "cpu"),
+                               ("info", "resolved", "host")]]
+    backups = [{"vm_name": f"demo-vm-{i:02d}",
+                "status": "complete" if i % 4 else "failed",
+                "size_bytes": (i + 2) * 2 ** 30} for i in range(8)]
+    samples = [{"ts": f"2026-12-{1 + i // 4:02d}T{(i % 4) * 6:02d}:00:00",
+                "cpu_pct": 30 + i, "mem_pct": 45 + i // 2,
+                "disk_pct": 60 + i // 3, "disk_free_gb": 700 - i * 6}
+               for i in range(24)]
+    report = app.build_report(
+        "inventory", vms=vms, host=hosts[0], hosts=hosts, audit=audit,
+        alerts=alerts, backups=backups, samples=samples,
+        options={"company": "Demo Infrastructure",
+                 "title": "December infrastructure review"})
+    types = {c["type"] for c in report["charts"]}
+    check("180 chart types", {"bar", "donut", "line", "area"} <= types,
+          str(types))
+    titles = [c["title"] for c in report["charts"]]
+    for needle in ("VMs by state", "VMs by folder", "VMs by owner",
+                   "Disk free history", "Alerts by severity",
+                   "Backups by status"):
+        check(f"180 chart {needle}", needle in titles)
+    check("180 kpis+insights", len(report["kpis"]) >= 6
+          and len(report["insights"]) >= 3)
+    pdf = app.report_pdf(report, "admin")
+    check("180 pdf header", pdf.startswith(b"%PDF-1.4")
+          and b"/MediaBox [0 0 841.89 595.28]" in pdf)  # auto landscape
+    # Decompress content streams and verify no truncation + structure.
+    text = b""
+    for m in _re.finditer(rb"stream\n(.*?)\nendstream", pdf, _re.S):
+        try:
+            text += _zlib.decompress(m.group(1)) + b"\n"
+        except Exception:
+            pass
+    plain = text.decode("latin-1", "replace")
+    check("180 pdf cover+toc", "December infrastructure review" in plain
+          and "Contents" in plain and "Executive summary" in plain)
+    tj = "".join(_re.findall(r"\((.*?)\) Tj", plain, _re.S))
+    check("180 pdf no truncation",
+          long_tail.replace("-", "") in tj.replace("-", "").replace(" ", ""))
+    check("180 pdf page numbers", "Page 2 of" in plain
+          and "Page 3 of" in plain)
+    check("180 pdf table header repeats",
+          plain.count("(Name)") >= 2 and "Columns 2-8 of 17" in plain)
+    check("180 pdf colourful", plain.count(" rg") > 40)
+    # Portrait + sections off + light theme still renders.
+    pdf2 = app.report_pdf(report, "admin", options={
+        "theme": "daylight", "orientation": "portrait",
+        "sections": {"cover": False, "toc": False, "table": False}})
+    check("180 pdf portrait no-cover",
+          b"/MediaBox [0 0 595.28 841.89]" in pdf2)
+    # Chargeback charts from groups.
+    cb = app.build_report("chargeback", vms=vms, hosts=hosts)
+    cb_titles = [c["title"] for c in cb["charts"]]
+    check("180 chargeback charts", "Resources by group" in cb_titles
+          and "VMs by group" in cb_titles, str(cb_titles))
+    # CSV carries KPIs.
+    check("180 csv kpis", "Virtual machines" in app.report_csv(report))
+    check("180 version", app.VERSION == "1.8.0")
 
 
 if __name__ == "__main__":
@@ -3120,7 +3227,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()
