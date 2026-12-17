@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.11.4 — patch-cache allowlist: vendor repos + Allow-from-failure
+
+- Default patch-cache allowlist now includes common distro/vendor
+  apt/dnf repo hosts: Docker (`docker.com`, `download.docker.com`),
+  Microsoft, Google, MongoDB, PostgreSQL, GitLab, MySQL, Elastic,
+  NodeSource, Yarn, Zabbix, Grafana, Proxmox, Sury and Launchpad
+  PPAs (one-time migration for existing databases; edits afterwards
+  stick). A guest patch that fetched `docker-compose-plugin` from
+  `download.docker.com` previously failed with proxy 403.
+- Allowlist is editable on the Patch page: full suffix list in
+  Policy settings, removable chips and an Allow-host form in the
+  patch-cache card (`POST /api/patch/cache/allowlist`,
+  patch.manage, audited).
+- Blocked upstreams are remembered: CONNECT/fetch denials record
+  the host, the Patch page shows it with a one-click
+  "Allow <host>" button, and the 403 error itself names the host
+  and how to allow it. Guest patch failures append the same hint.
+  Re-running after allowing reuses the pre-patch snapshot.
+
 ## 1.11.3 — patch-cache proxy endpoint + CONNECT tunnel
 
 - Fix: guest patch-cache proxy URL was built from the admin's Host

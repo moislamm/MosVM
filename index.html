@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.11.3">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.11.4">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -468,7 +468,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -816,7 +816,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -824,7 +824,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -853,7 +853,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -973,7 +973,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.11.3" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.11.4" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -2185,7 +2185,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.11.3" alt="Mo">
+   <img src="/icon.png?v=1.11.4" alt="Mo">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2610,7 +2610,7 @@ function reportPreviewHtml(preview,opts){
  let h=`<div class="report-preview" style="--rep-bg:${th.bg};--rep-surface:${th.surface};--rep-muted-surface:${th.mutedSurface};--rep-text:${th.text};--rep-muted:${th.muted};--rep-border:${th.border};--rep-accent:${accent}">`;
  if(opts.sections.cover)h+=`<div class="report-cover">
    <div class="report-bands">${pal.slice(0,5).map(c=>`<i style="background:${c}"></i>`).join('')}</div>
-   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.11.3" alt="">`:''}
+   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.11.4" alt="">`:''}
     <div><b>${esc(opts.company)}</b><span>${esc(opts.logo_text)}</span></div></div>
    <h2>${esc(title)}</h2><div class="report-rule"></div>
    <dl class="report-meta"><dt>Generated</dt><dd>${esc(fmtDate(preview.generated_at))}</dd>
@@ -3265,7 +3265,7 @@ function hostActionsCard(){
 function renderTermPopout(){
  document.title='Host terminal — MosVM';
  $('#app').innerHTML=`<div class="popout">
-  <header class="popout-head"><img src="/icon.png?v=1.11.3" alt="Mo">
+  <header class="popout-head"><img src="/icon.png?v=1.11.4" alt="Mo">
    <div><h1>Host terminal</h1><div class="sub">MosVM · SSH CLI · transcript recording off</div></div>
    <span class="spacer"></span>${themeSwitcher()}
    <button class="btn sm primary" data-act="host-term-connect" data-id="${esc(POPOUT_TERM_ID)}">Connect / reconnect</button>
@@ -3920,7 +3920,9 @@ function viewPatch(){const d=S.patch;
     <div><label>Cache cap (MB)</label><input name="cache_cap_mb" type="number" min="64" max="102400" value="${s.cache_cap_mb}"></div>
     <div><label>Cache retention (days)</label><input name="cache_retention_days" type="number" min="1" max="365" value="${s.cache_retention_days}"></div>
     <div><label>Cache path (blank = /data/patch-cache)</label><input name="cache_path" value="${esc(s.cache_path||'')}" placeholder="/mnt/nas/mosvm-patch-cache"></div>
-    <div><label>Cache upstream allowlist (suffixes)</label><input name="cache_allowlist" value="${esc((s.cache_allowlist||[]).join(','))}"></div>
+    <div style="grid-column:1/-1"><label>Cache upstream allowlist (host suffixes, comma-separated — editable)</label>
+     <textarea name="cache_allowlist" rows="4" style="width:100%">${esc((s.cache_allowlist||[]).join(','))}</textarea>
+     <div class="small muted">Suffix match: <span class="mono">docker.com</span> also allows <span class="mono">download.docker.com</span>. Common distro/vendor repo hosts are included by default. Blocked hosts from a failed patch appear in the patch-cache card below with an Allow button.</div></div>
     <div><label>Cache token (blank = none; LAN only)</label><input name="cache_token" type="password" placeholder="${s.cache_token_set?'set — type to replace, blank keeps? no: blank clears on save if typed':''}"></div>
    </div>
    <p class="small muted">Cache path is inside the MosVM container — mount NAS storage into the container first, then set that mount path here. The host path browser browses the Workstation host, not the container, so it does not apply here.</p>
@@ -3940,6 +3942,21 @@ function viewPatch(){const d=S.patch;
     <div><div class="small muted">Disk free</div><b>${fmtBytes(cache.disk?.free_bytes)}</b></div>
    </div>
    <p class="small muted">${esc(cache.note)}</p>
+   ${(d.cache_blocked_hosts||[]).length?`<div class="error" style="margin:8px 0">
+     <b>Blocked upstream host(s) from guest patching:</b>
+     ${(d.cache_blocked_hosts||[]).map(b=>`<div class="row" style="justify-content:space-between;gap:8px;margin-top:6px">
+       <span><span class="mono">${esc(b.host)}</span> <span class="small muted">blocked ${esc(b.hits)}× · last ${esc(fmtDate(b.last_seen))}</span></span>
+       ${can('patch.manage')?`<button class="btn sm primary" type="button" data-act="patch-cache-allow-host" data-host="${esc(b.host)}">Allow ${esc(b.host)}</button>`:''}
+      </div>`).join('')}
+     <div class="small">Allow the host, then re-run the patch — the pre-patch snapshot is reused.</div></div>`:''}
+   <div style="margin:8px 0"><div class="small muted">Allowed upstream suffixes (${(s.cache_allowlist||[]).length}) — click × to remove, or edit the full list in Policy settings above:</div>
+    <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">
+     ${(s.cache_allowlist||[]).map(h=>`<span class="pill mono">${esc(h)}${can('patch.manage')?` <button type="button" class="btn sm" style="padding:0 5px" data-act="patch-cache-allow-remove" data-host="${esc(h)}" title="Remove ${esc(h)}" aria-label="Remove ${esc(h)}">×</button>`:''}</span>`).join('')||'<span class="small muted">None — all upstream fetches will be blocked.</span>'}
+    </div>
+    ${can('patch.manage')?`<form id="patchAllowlistForm" class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+      <input name="host" required placeholder="download.docker.com" aria-label="Host to allow" style="flex:1;min-width:220px">
+      <button class="btn primary" type="submit">Allow host</button></form>`:''}
+   </div>
    <div style="background:var(--mosnic-surface-muted);border-radius:8px;height:14px;overflow:hidden;margin:8px 0">
     <div style="height:100%;width:${cache.cap_bytes?Math.min(100,Math.round(100*cache.size_bytes/cache.cap_bytes)):0}%;background:#14b8a6"></div></div>
    <pre class="small mono" style="white-space:pre-wrap">${esc(d.apt_config)}\n${esc(d.dnf_config)}\n${esc(d.windows_guidance)}</pre>
@@ -4526,6 +4543,12 @@ document.addEventListener('click',async e=>{
      body:{vm_id:+el.dataset.id,reason,expires_at:expires}});
      toast('Waiver saved');S.patch=null;loadPatch();}
     catch(err){toast(err.message,'err');}}
+  else if(act==='patch-cache-allow-host'||act==='patch-cache-allow-remove'){
+    const remove=act==='patch-cache-allow-remove';
+    if(remove&&!confirm('Remove '+el.dataset.host+' from the patch-cache allowlist? Guests will no longer be able to fetch from it through MosVM.'))return;
+    try{const r=await api('/api/patch/cache/allowlist',{method:'POST',
+     body:{host:el.dataset.host,remove}});toast(r.message);
+     S.patch=null;loadPatch();}catch(err){toast(err.message,'err');}}
   else if(act==='patch-cache-prune'||act==='patch-cache-purge'){
     const all=act==='patch-cache-purge';
     if(all&&!confirm('Purge the entire patch cache?'))return;
@@ -5077,6 +5100,11 @@ document.addEventListener('submit',async e=>{const form=e.target;
   if(d.cache_token)body.cache_token=d.cache_token;
   try{await api('/api/patch/settings',{method:'POST',body});
    toast('Patch settings saved');S.patch=null;loadPatch();}
+  catch(err){toast(err.message,'err');}}
+ else if(form.id==='patchAllowlistForm'){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  try{const r=await api('/api/patch/cache/allowlist',{method:'POST',
+   body:{host:d.host}});toast(r.message);S.patch=null;loadPatch();}
   catch(err){toast(err.message,'err');}}
  else if(form.id==='patchPrefetchForm'){e.preventDefault();
   const d=Object.fromEntries(new FormData(form));

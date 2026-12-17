@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.11.3"
+VERSION = "1.11.4"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -100,7 +100,7 @@ HELP = {
     "OVF/OVA & cross-host clone": "Export a VM to OVF/OVA and import OVF/OVA as a new VM using ovftool on the host when present; if ovftool is missing MosVM shows detection results and install guidance instead of failing obscurely. Clone-to-another-host copies the VM folder host-to-host through MosVM (SFTP relay) with a dry-run size estimate, name-collision guard and post-copy verification.",
     "Host actions": "Hosts page (host.manage): browser SSH terminal to the host (PTY over the saved SSH credentials, pop-out window, resize, session limits and idle timeout; session start/end audited, transcript recording OFF — metadata only), one-click diagnostics bundle (vmrun/Workstation, processes, CPU/RAM/disk, network, SSH service, journal tail, VM lock files, inventory, datastore usage) with filterable sections, run history and txt/JSON export, service actions (restart VMware services, restart SSH, clear demonstrably stale VM locks), and host reboot/shutdown with safeguards: running VMs listed, optional clean VM shutdown first, typed host-name confirmation, approval flow, maintenance flag set, audit + Telegram/syslog events. Nothing is installed on the host; everything runs over the existing SSH connection. Service/power commands use sudo -n and fail honestly when passwordless sudo is not available.",
     "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at MosLog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
-    "Patch compliance & cache": "Patch compliance (1.9.0) checks guests agentlessly: Linux over SSH to the guest IP (apt/dnf, read-only check), Windows via VMware Tools guest operations running a PowerShell update scan that writes JSON MosVM copies back. Guest credentials come from the encrypted per-VM vault; without them, or when the VM is off/unreachable, status is honestly Unknown. RAG status uses SLA policy (critical/security days, important days), EOL dates and waivers with expiry. The MosVM patch cache (model 2) downloads packages once and serves them to guests on the LAN: point apt/dnf at MosVM as an HTTP proxy, or use the reverse-proxy URL in guest repo config; Windows .msu/.cab files can be pre-fetched/staged with SHA-256 verification, but MosVM is not a WSUS server and does not speak the WSUS protocol. Cache is OFF by default with a conservative 1 GB cap — the MosVM VM disk is tight, so raise the cap only with headroom or mount NAS storage into the container and set that path. Remediation is OFF by default, snapshots first, respects maintenance/change windows, needs approval for critical/production-tagged VMs, reboots only if needed and requested, re-checks afterwards, and offers snapshot rollback. Dry-run never contacts the guest. Live progress (1.11.0): runs stream guest output with stage, current package, elapsed and ETA in the Patch page and linked task; cancel is offered only at safe stages, never during snapshot/install/reboot. Linux remediation uses passwordless sudo when available; otherwise the vault guest password is fed to sudo -S over SSH stdin only — never in the command, logs, audit or output. Snapshot and other no-feedback stages show an animated indeterminate bar with elapsed time and the typical snapshot duration for that VM from history, instead of a frozen percentage.",
+    "Patch compliance & cache": "Patch compliance (1.9.0) checks guests agentlessly: Linux over SSH to the guest IP (apt/dnf, read-only check), Windows via VMware Tools guest operations running a PowerShell update scan that writes JSON MosVM copies back. Guest credentials come from the encrypted per-VM vault; without them, or when the VM is off/unreachable, status is honestly Unknown. RAG status uses SLA policy (critical/security days, important days), EOL dates and waivers with expiry. The MosVM patch cache (model 2) downloads packages once and serves them to guests on the LAN: point apt/dnf at MosVM as an HTTP proxy, or use the reverse-proxy URL in guest repo config; Windows .msu/.cab files can be pre-fetched/staged with SHA-256 verification, but MosVM is not a WSUS server and does not speak the WSUS protocol. Cache is OFF by default with a conservative 1 GB cap — the MosVM VM disk is tight, so raise the cap only with headroom or mount NAS storage into the container and set that path. Remediation is OFF by default, snapshots first, respects maintenance/change windows, needs approval for critical/production-tagged VMs, reboots only if needed and requested, re-checks afterwards, and offers snapshot rollback. Dry-run never contacts the guest. Live progress (1.11.0): runs stream guest output with stage, current package, elapsed and ETA in the Patch page and linked task; cancel is offered only at safe stages, never during snapshot/install/reboot. Linux remediation uses passwordless sudo when available; otherwise the vault guest password is fed to sudo -S over SSH stdin only — never in the command, logs, audit or output. Snapshot and other no-feedback stages show an animated indeterminate bar with elapsed time and the typical snapshot duration for that VM from history, instead of a frozen percentage. The patch-cache allowlist ships with common distro/vendor repo hosts (Docker, Microsoft, Google, MongoDB, PostgreSQL, GitLab, MySQL, Elastic, NodeSource, Yarn, Zabbix, Grafana, Proxmox, Sury, Launchpad PPAs and more), is editable on the Patch page, and a blocked upstream is remembered there with an Allow button so a failed patch can be fixed in one click and re-run.",
     "Virtual switches (Tier 1)": "Networks page, read-only discovery: MosVM reads /etc/vmware/networking plus interface/sub-interface state over SSH and lists VMnets as virtual switches — type (bridged/custom-bridged/host-only/NAT), uplink interface and VLAN sub-interface, subnet/DHCP/NAT where readable, attached VMs/NICs and a host NIC to sub-interface to switch to VMs topology. Display labels/notes are stored in MosVM only. Tier 1 makes NO host changes: no writes, no sudo, no VMware service restarts. Creating new bridged VMnets would need host sub-interfaces, sudo and VLAN provisioning on your switch/router — not in this tier.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
@@ -2772,6 +2772,9 @@ CREATE TABLE IF NOT EXISTS vswitch_labels(host_id INTEGER NOT NULL,
 CREATE TABLE IF NOT EXISTS vswitch_discovery(host_id INTEGER PRIMARY KEY,
   data_json TEXT NOT NULL DEFAULT '{}',
   discovered_at TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS patch_cache_blocked_hosts(host TEXT PRIMARY KEY,
+  hits INTEGER NOT NULL DEFAULT 1, first_seen TEXT NOT NULL DEFAULT '',
+  last_seen TEXT NOT NULL DEFAULT '', last_detail TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS patch_cache_items(id INTEGER PRIMARY KEY,
   cache_key TEXT UNIQUE NOT NULL, url TEXT NOT NULL DEFAULT '',
   filename TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
@@ -2779,6 +2782,41 @@ CREATE TABLE IF NOT EXISTS patch_cache_items(id INTEGER PRIMARY KEY,
   rel_path TEXT NOT NULL DEFAULT '', hits INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT '', last_access_at TEXT NOT NULL DEFAULT '');
 """
+# Common distro/vendor apt/dnf repo hosts (1.11.4). Suffix match:
+# docker.com also covers download.docker.com, etc.; both are listed
+# explicitly so the UI allowlist reads as users expect.
+PATCH_CACHE_DEFAULT_ALLOWLIST = (
+    'ubuntu.com',
+    'canonical.com',
+    'debian.org',
+    'microsoft.com',
+    'windowsupdate.com',
+    'fedoraproject.org',
+    'rockylinux.org',
+    'almalinux.org',
+    'centos.org',
+    'epel.cloud',
+    'tailscale.com',
+    'docker.com',
+    'download.docker.com',
+    'packages.microsoft.com',
+    'dl.google.com',
+    'repo.mongodb.org',
+    'packages.cloud.google.com',
+    'apt.postgresql.org',
+    'packages.gitlab.com',
+    'repo.mysql.com',
+    'packages.elastic.co',
+    'artifacts.elastic.co',
+    'deb.nodesource.com',
+    'dl.yarnpkg.com',
+    'repo.zabbix.com',
+    'packages.grafana.com',
+    'apt.grafana.com',
+    'download.proxmox.com',
+    'packages.sury.org',
+    'ppa.launchpadcontent.net',
+    'launchpad.net')
 DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
     "alert_cpu_warn": "85", "alert_cpu_crit": "95",
     "alert_mem_warn": "85", "alert_mem_crit": "95",
@@ -2802,7 +2840,7 @@ DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
     "patch_window_start": "02:00", "patch_window_end": "05:00",
     "patch_cache_enabled": "0", "patch_cache_cap_mb": "1024",
     "patch_cache_retention_days": "30", "patch_cache_path": "",
-    "patch_cache_allowlist": "ubuntu.com,canonical.com,debian.org,microsoft.com,windowsupdate.com,fedoraproject.org,rockylinux.org,almalinux.org,centos.org,epel.cloud,tailscale.com",
+    "patch_cache_allowlist": ",".join(PATCH_CACHE_DEFAULT_ALLOWLIST),
     "patch_cache_token": "", "patch_last_scheduled_check": "0",
     "ldap_use_tls": "0", "ldap_base_dn": "", "ldap_bind_dn": "",
     "ldap_bind_password_enc": "", "ldap_user_filter": "(uid={username})",
@@ -2995,6 +3033,18 @@ def init_db():
                 cur.append("tailscale.com")
                 set_setting(c, "patch_cache_allowlist", ",".join(cur))
             set_setting(c, "patch_cache_allowlist_v1113", "1")
+        # 1.11.4: common vendor repo hosts (Docker, Microsoft,
+        # Google, MongoDB, PostgreSQL, GitLab, MySQL, Elastic,
+        # NodeSource, Yarn, Zabbix, Grafana, Proxmox, Sury, Launchpad
+        # PPAs) join the default allowlist once; edits afterwards stick.
+        if get_setting(c, "patch_cache_allowlist_v1114", "") != "1":
+            cur = [x.strip().lower() for x in get_setting(
+                c, "patch_cache_allowlist", "").split(",") if x.strip()]
+            for host in PATCH_CACHE_DEFAULT_ALLOWLIST:
+                if host not in cur:
+                    cur.append(host)
+            set_setting(c, "patch_cache_allowlist", ",".join(cur))
+            set_setting(c, "patch_cache_allowlist_v1114", "1")
         c.commit()
 
 def get_setting(c, key, default=""):
@@ -9935,7 +9985,7 @@ def validate_patch_settings(body, existing):
     for host in [x.strip() for x in allow.split(",") if x.strip()]:
         if not re.match(r"^[a-z0-9.-]+$", host.lower()):
             raise ApiError(400, f"Invalid allowlist host suffix: {host}")
-    out["cache_allowlist"] = allow.lower()[:1000]
+    out["cache_allowlist"] = allow.lower()[:4000]
     out["snapshot_timeout_minutes"] = _int_range(
         b.get("snapshot_timeout_minutes", 30), 1, 240,
         "snapshot_timeout_minutes")
@@ -9990,6 +10040,91 @@ def patch_cache_url_allowed(url, allowlist):
         return False
     return any(host == suf or host.endswith("." + suf)
                for suf in (allowlist or []))
+
+def patch_cache_blocked_message(host):
+    host = str(host or "unknown host")
+    return (f"MosVM patch cache blocked {host}: {host} is not on "
+            "the patch-cache allowlist. Allow it in MosVM > Patch "
+            "compliance > MosVM patch cache (click 'Allow "
+            f"{host}'), then re-run the patch.")
+
+def normalize_patch_cache_host(value):
+    """Accept a host, host:port or URL; return a bare suffix or raise."""
+    raw = str(value or "").strip().lower()
+    if "://" in raw:
+        raw = urlparse(raw).hostname or ""
+    raw = raw.split("/")[0].split("@")[-1]
+    if raw.startswith("["):
+        raise ApiError(400, "Allowlist entries must be hostnames, "
+                            "not IP addresses")
+    raw = raw.split(":")[0].strip(".")
+    if (not raw or len(raw) > 253 or "." not in raw
+            or not re.match(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+                            r"(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", raw)):
+        raise ApiError(400, f"Invalid allowlist host: {value!r} "
+                            "(use a hostname such as "
+                            "download.docker.com)")
+    try:
+        ipaddress.ip_address(raw)
+        raise ApiError(400, "Allowlist entries must be hostnames, "
+                            "not IP addresses")
+    except ValueError:
+        pass
+    if raw == "localhost" or raw.endswith(".local"):
+        raise ApiError(400, "Localhost/.local hosts cannot be "
+                            "allowlisted for the patch cache")
+    return raw
+
+def record_patch_cache_blocked(c, host, detail=""):
+    """Remember a denied upstream so the UI can offer Allow <host>."""
+    try:
+        host = normalize_patch_cache_host(host)
+    except ApiError:
+        return None
+    now = now_iso()
+    c.execute(
+        "INSERT INTO patch_cache_blocked_hosts(host,hits,first_seen,"
+        "last_seen,last_detail) VALUES(?,1,?,?,?) "
+        "ON CONFLICT(host) DO UPDATE SET hits=hits+1,"
+        "last_seen=excluded.last_seen,last_detail=excluded.last_detail",
+        (host, now, now, str(detail or "")[:300]))
+    c.commit()
+    return host
+
+def patch_cache_blocked_hosts(c, allowlist=None):
+    if allowlist is None:
+        allowlist = patch_settings(c)["cache_allowlist"]
+    try:
+        rows = [dict(r) for r in c.execute(
+            "SELECT host,hits,first_seen,last_seen,last_detail "
+            "FROM patch_cache_blocked_hosts ORDER BY last_seen DESC "
+            "LIMIT 50").fetchall()]
+    except Exception:
+        return []
+    return [r for r in rows if not patch_cache_url_allowed(
+        f"https://{r['host']}/", allowlist)]
+
+def add_patch_cache_allowlist_host(c, value):
+    host = normalize_patch_cache_host(value)
+    cfg = patch_settings(c)
+    allow = list(cfg["cache_allowlist"])
+    added = host not in allow and not patch_cache_url_allowed(
+        f"https://{host}/", allow)
+    if host not in allow:
+        allow.append(host)
+        set_setting(c, "patch_cache_allowlist", ",".join(allow)[:4000])
+    c.execute("DELETE FROM patch_cache_blocked_hosts WHERE host=?",
+              (host,))
+    c.commit()
+    return host, added, allow
+
+def remove_patch_cache_allowlist_host(c, value):
+    host = normalize_patch_cache_host(value)
+    allow = [x for x in patch_settings(c)["cache_allowlist"]
+             if x != host]
+    set_setting(c, "patch_cache_allowlist", ",".join(allow)[:4000])
+    c.commit()
+    return host, allow
 
 def patch_cache_key(url):
     return hashlib.sha256(str(url).encode()).hexdigest()
@@ -10213,9 +10348,9 @@ def patch_cache_fetch(c, url, expected_sha256="", opener=None):
     """Download url into cache (allowlist + cap + SHA-256). Returns row."""
     cfg = patch_settings(c)
     if not patch_cache_url_allowed(url, cfg["cache_allowlist"]):
-        raise ApiError(400, "URL host is not on the patch-cache "
-                            "allowlist (or is an IP/localhost): "
-                            + str(urlparse(str(url)).hostname or url))
+        host = str(urlparse(str(url)).hostname or url)
+        record_patch_cache_blocked(c, host, f"fetch {url}")
+        raise ApiError(403, patch_cache_blocked_message(host))
     key = patch_cache_key(url)
     existing = c.execute("SELECT * FROM patch_cache_items "
                          "WHERE cache_key=?", (key,)).fetchone()
@@ -11283,8 +11418,27 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                     "credentials in the vault and the guest sudoers "
                     f"config. Guest said: {output.strip()[-300:]}")
             if rc != 0:
+                hint = ""
+                if cfg.get("cache_enabled"):
+                    blocked = []
+                    for host in re.findall(
+                            r"https?://([a-z0-9.-]+)", output.lower()):
+                        if (host not in blocked and not
+                                patch_cache_url_allowed(
+                                    f"https://{host}/",
+                                    cfg["cache_allowlist"])):
+                            blocked.append(host)
+                    if blocked and ("403" in output
+                                    or "proxy" in output.lower()):
+                        hint = (" — patch cache blocked "
+                                + ", ".join(blocked[:3])
+                                + ": allow the host in Patch "
+                                "compliance > MosVM patch cache "
+                                "(Allow button), then re-run; the "
+                                "pre-patch snapshot will be reused")
                 raise ApiError(502, f"Guest patch command failed "
-                                    f"(exit {rc}): {output[-500:]}")
+                                    f"(exit {rc}): {output[-500:]}"
+                                    f"{hint}")
         prog.stage_to("recheck", 88, "Patch command complete; "
                       "re-checking guest", cancel_safe=True)
         check = execute_patch_check(c, user, vm, ip=ip)
@@ -12211,11 +12365,17 @@ class Handler(BaseHTTPRequestHandler):
             cfg = patch_settings(c)
             if not cfg["cache_enabled"]:
                 return self.error(403, "MosVM patch cache is disabled")
-            if port != 443 or not patch_cache_url_allowed(
-                    f"https://{host}/", cfg["cache_allowlist"]):
+            if port != 443:
                 return self.error(
-                    403, "CONNECT only to allowlisted hosts on port "
-                         f"443 (got {host}:{port})")
+                    403, "MosVM patch cache CONNECT is only allowed "
+                         f"to port 443 (got {host}:{port})")
+            if not patch_cache_url_allowed(
+                    f"https://{host}/", cfg["cache_allowlist"]):
+                record_patch_cache_blocked(
+                    c, host, f"CONNECT {host}:{port} from "
+                             f"{self.client_ip()}")
+                return self.error(
+                    403, patch_cache_blocked_message(host))
             if not self.patch_cache_token_ok(c):
                 return self.error(403, "Patch cache token required")
         try:
@@ -13191,6 +13351,7 @@ class Handler(BaseHTTPRequestHandler):
                 "summary": patch_summary(rows),
                 "cache": patch_cache_stats(c), "runs": runs,
                 "waivers": waivers, "base_url": base,
+                "cache_blocked_hosts": patch_cache_blocked_hosts(c),
                 "apt_config": patch_apt_config(base),
                 "dnf_config": patch_dnf_config(base),
                 "windows_guidance": patch_windows_guidance(base)})
@@ -13267,6 +13428,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True,
                                             "results": results})
             raise ApiError(400, "Use /api/patch/vms/<id>/check or all=true")
+        if path == "/api/patch/cache/allowlist" and m == "POST":
+            self.require_perm(c, "patch.manage")
+            if body.get("remove"):
+                host, allow = remove_patch_cache_allowlist_host(
+                    c, body.get("host") or "")
+                audit(c, user["username"], "patch.cache.allowlist",
+                      host, "removed from patch-cache allowlist",
+                      self.client_ip())
+                c.commit()
+                return self.send_json(200, {
+                    "ok": True, "host": host, "removed": True,
+                    "cache_allowlist": allow,
+                    "cache_blocked_hosts":
+                        patch_cache_blocked_hosts(c, allow),
+                    "message": f"{host} removed from the "
+                               "patch-cache allowlist"})
+            host, added, allow = add_patch_cache_allowlist_host(
+                c, body.get("host") or body.get("url") or "")
+            audit(c, user["username"], "patch.cache.allowlist",
+                  host, "added to patch-cache allowlist",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {
+                "ok": True, "host": host, "added": added,
+                "cache_allowlist": allow,
+                "cache_blocked_hosts":
+                    patch_cache_blocked_hosts(c, allow),
+                "message": f"{host} is now allowed through the "
+                           "patch cache — re-run the patch "
+                           "(pre-patch snapshot will be reused)"})
         if path == "/api/patch/cache/prefetch" and m == "POST":
             self.require_perm(c, "patch.manage")
             item, hit = patch_cache_fetch(
