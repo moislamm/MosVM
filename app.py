@@ -25,13 +25,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.11.2"
+VERSION = "1.11.3"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
 HOST = os.environ.get("MOSVM_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MOSVM_PORT", "8080"))
 HTTPS_PORT = int(os.environ.get("MOSVM_HTTPS_PORT", "8443"))
+# External (published) ports, for building guest-facing URLs when the
+# admin browses MosVM over HTTPS: the patch-cache proxy is plain HTTP,
+# so guests must be sent to the HTTP port, never the TLS port.
+PUBLIC_HTTP_PORT = int(os.environ.get("MOSVM_PUBLIC_HTTP_PORT", "8092"))
+PUBLIC_HTTPS_PORT = int(os.environ.get("MOSVM_PUBLIC_HTTPS_PORT", "8446"))
 _db_lock = threading.RLock()
 
 PERMISSIONS = [
@@ -2797,7 +2802,7 @@ DEFAULT_SETTINGS = {"two_person": "1", "session_hours": "12",
     "patch_window_start": "02:00", "patch_window_end": "05:00",
     "patch_cache_enabled": "0", "patch_cache_cap_mb": "1024",
     "patch_cache_retention_days": "30", "patch_cache_path": "",
-    "patch_cache_allowlist": "ubuntu.com,canonical.com,debian.org,microsoft.com,windowsupdate.com,fedoraproject.org,rockylinux.org,almalinux.org,centos.org,epel.cloud",
+    "patch_cache_allowlist": "ubuntu.com,canonical.com,debian.org,microsoft.com,windowsupdate.com,fedoraproject.org,rockylinux.org,almalinux.org,centos.org,epel.cloud,tailscale.com",
     "patch_cache_token": "", "patch_last_scheduled_check": "0",
     "ldap_use_tls": "0", "ldap_base_dn": "", "ldap_bind_dn": "",
     "ldap_bind_password_enc": "", "ldap_user_filter": "(uid={username})",
@@ -2981,6 +2986,15 @@ def init_db():
             "'/home/you/VMWare',"
             "'/home/you/VMWare','','',0)")
         migrate_db(c)
+        # 1.11.3: tailscale.com joins the default patch-cache
+        # allowlist once (existing DBs); user edits afterwards stick.
+        if get_setting(c, "patch_cache_allowlist_v1113", "") != "1":
+            cur = [x.strip() for x in get_setting(
+                c, "patch_cache_allowlist", "").split(",") if x.strip()]
+            if "tailscale.com" not in cur:
+                cur.append("tailscale.com")
+                set_setting(c, "patch_cache_allowlist", ",".join(cur))
+            set_setting(c, "patch_cache_allowlist_v1113", "1")
         c.commit()
 
 def get_setting(c, key, default=""):
@@ -9980,10 +9994,49 @@ def patch_cache_url_allowed(url, allowlist):
 def patch_cache_key(url):
     return hashlib.sha256(str(url).encode()).hexdigest()
 
+def patch_proxy_base_url(host_header):
+    """Guest-facing patch-cache proxy base: ALWAYS plain HTTP.
+
+    apt/dnf speak plain HTTP to a proxy (absolute-URI for http repos,
+    CONNECT for https repos). Building the proxy URL from the admin's
+    Host header verbatim sent guests to http://<host>:8446 — plain
+    HTTP into the TLS listener — which resets the connection. Map
+    the HTTPS ports (published or container) to the published HTTP
+    port; keep any other explicit port as-is.
+    """
+    host = str(host_header or "").strip() or "mosvm"
+    hostname, port = host, None
+    if host.startswith("[") and "]" in host:
+        hostname, _, rest = host.partition("]")
+        hostname += "]"
+        if rest.startswith(":") and rest[1:].isdigit():
+            port = int(rest[1:])
+    elif ":" in host:
+        hostname, _, p = host.rpartition(":")
+        if p.isdigit():
+            port = int(p)
+        else:
+            hostname = host
+    if port is None or port in (PUBLIC_HTTPS_PORT, HTTPS_PORT):
+        port = PUBLIC_HTTP_PORT
+    return f"http://{hostname}:{port}"
+
+def patch_proxy_url_with_token(base_url, token):
+    """Embed cache token as proxy basic-auth (apt sends it as
+    Proxy-Authorization); no token -> plain base URL."""
+    if not token:
+        return base_url
+    u = urlparse(base_url)
+    return (f"{u.scheme}://mosvm:"
+            f"{urllib.parse.quote(str(token), safe='')}@{u.netloc}")
+
 def patch_apt_config(base_url):
     return (f"# MosVM patch cache — apt proxy (guest /etc/apt/apt.conf.d/99mosvm-cache)\n"
             f"Acquire::http::Proxy \"{base_url}\";\n"
             f"Acquire::https::Proxy \"{base_url}\";\n"
+            f"# Plain-HTTP proxy endpoint even for https repos: apt "
+            f"sends CONNECT, MosVM tunnels (TLS stays end-to-end, "
+            f"https packages are not cached). http repos are cached.\n"
             f"# Or rewrite sources to the reverse proxy, e.g.:\n"
             f"# deb {base_url}/patch-cache/proxy/archive.ubuntu.com/ubuntu noble main restricted universe multiverse\n")
 
@@ -11192,7 +11245,9 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                 prog.line(ln)
         else:
             pm = (status or {}).get("package_manager") or "apt"
-            proxy = base_url if cfg["cache_enabled"] and base_url else ""
+            proxy = (patch_proxy_url_with_token(
+                base_url, get_setting(c, "patch_cache_token", ""))
+                if cfg["cache_enabled"] and base_url else "")
             # Probe passwordless sudo first: only send the vault
             # password (stdin) when sudo actually needs it.
             if username == "root":
@@ -11217,7 +11272,9 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                 vm, username, password, command,
                 timeout=3600, on_line=prog.line,
                 cancel_check=prog._cancel_flag, **kwargs)
-            output = redact_secret_values(out + err, (password,))
+            output = redact_secret_values(
+                out + err,
+                (password, get_setting(c, "patch_cache_token", "")))
             if rc != 0 and sudo_auth_failed(output):
                 raise ApiError(
                     502, "Guest sudo authentication failed: the "
@@ -12136,6 +12193,75 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.route()
 
+    def do_CONNECT(self):
+        """HTTPS-repo proxy tunnel for apt/dnf (1.11.3).
+
+        apt sends CONNECT host:443 for https repos; without this it
+        got 501/reset. Tunnel only: cache enabled, allowlisted host,
+        port 443, token (if set) via Proxy-Authorization. TLS stays
+        end-to-end, so https packages are not cached — http repos
+        use absolute-URI requests and are cached.
+        """
+        host, _, p = str(self.path or "").rpartition(":")
+        try:
+            port = int(p)
+        except ValueError:
+            port = 0
+        with connect() as c:
+            cfg = patch_settings(c)
+            if not cfg["cache_enabled"]:
+                return self.error(403, "MosVM patch cache is disabled")
+            if port != 443 or not patch_cache_url_allowed(
+                    f"https://{host}/", cfg["cache_allowlist"]):
+                return self.error(
+                    403, "CONNECT only to allowlisted hosts on port "
+                         f"443 (got {host}:{port})")
+            if not self.patch_cache_token_ok(c):
+                return self.error(403, "Patch cache token required")
+        try:
+            upstream = socket.create_connection((host, port),
+                                                timeout=20)
+        except Exception as exc:
+            return self.error(502, f"CONNECT upstream failed: {exc}")
+        try:
+            self.send_response(200, "Connection Established")
+            self.end_headers()
+            self.close_connection = True
+            client = self.connection
+            client.settimeout(120)
+            upstream.settimeout(120)
+            socks = [client, upstream]
+            total = 0
+            while True:
+                readable, _, _ = select.select(socks, [], [], 120)
+                if not readable:
+                    break
+                done = False
+                for src in readable:
+                    data = src.recv(65536)
+                    if not data:
+                        done = True
+                        break
+                    total += len(data)
+                    (upstream if src is client else client).sendall(data)
+                if done:
+                    break
+            try:
+                with connect() as c:
+                    audit(c, "patch-cache", "patch.cache.connect",
+                          host, f"tunnel {total} bytes to "
+                                f"{self.client_ip()}")
+                    c.commit()
+            except Exception:
+                pass
+        except Exception:
+            pass
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+
     def route(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
@@ -12250,15 +12376,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def patch_cache_token_ok(self, c, params=None):
+        token = get_setting(c, "patch_cache_token", "")
+        if not token:
+            return True
+        supplied = self.headers.get("X-MosVM-Cache-Token", "")
+        if not supplied and params:
+            supplied = params.get("token", "")
+        if not supplied:
+            auth = self.headers.get("Proxy-Authorization", "")
+            if auth.lower().startswith("basic "):
+                try:
+                    decoded = base64.b64decode(
+                        auth[6:].strip()).decode("utf-8", "replace")
+                    supplied = decoded.partition(":")[2] or decoded
+                except Exception:
+                    supplied = ""
+        return hmac.compare_digest(token, supplied)
+
     def patch_cache_serve(self, url, params):
         with connect() as c:
             cfg = patch_settings(c)
             if not cfg["cache_enabled"]:
                 return self.error(403, "MosVM patch cache is disabled")
-            token = get_setting(c, "patch_cache_token", "")
-            supplied = (self.headers.get("X-MosVM-Cache-Token", "")
-                        or params.get("token", ""))
-            if token and not hmac.compare_digest(token, supplied):
+            if not self.patch_cache_token_ok(c, params):
                 return self.error(403, "Patch cache token required")
             try:
                 item, hit = patch_cache_fetch(c, url)
@@ -13036,7 +13177,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/patch" and m == "GET":
             self.require_perm(c, "patch.view")
             rows = patch_rows(c, params)
-            base = f"http://{self.headers.get('Host', 'mosvm:8092')}"
+            base = patch_proxy_base_url(self.headers.get('Host', ''))
             runs = [patch_run_public(
                         c, r, with_events=(r["status"] == "running"))
                     for r in c.execute(
@@ -13191,7 +13332,7 @@ class Handler(BaseHTTPRequestHandler):
             if not vm:
                 raise ApiError(404, "VM not found")
             action = patch_vm.group(2)
-            base = f"http://{self.headers.get('Host', 'mosvm:8092')}"
+            base = patch_proxy_base_url(self.headers.get('Host', ''))
             if action == "check":
                 return self.send_json(200, execute_patch_check(
                     c, user, vm, dry_run=bool(body.get("dry_run")),
@@ -15923,7 +16064,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = execute_patch_remediation(
                     c, user, vm, payload, ip=self.client_ip(),
                     bypass_approval=True,
-                    base_url=f"http://{self.headers.get('Host', 'mosvm:8092')}")
+                    base_url=patch_proxy_base_url(self.headers.get('Host', '')))
             elif row["kind"] == "schedule_action":
                 result = execute_vm_action(c, user, vm,
                                            payload.get("action", ""),

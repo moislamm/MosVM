@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.11.2">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.11.3">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -468,7 +468,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.11.2" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -816,7 +816,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.11.2" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -824,7 +824,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.11.2" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -853,7 +853,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.11.2" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.11.3" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -973,7 +973,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.11.2" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.11.3" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -2185,7 +2185,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.11.2" alt="Mo">
+   <img src="/icon.png?v=1.11.3" alt="Mo">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2610,7 +2610,7 @@ function reportPreviewHtml(preview,opts){
  let h=`<div class="report-preview" style="--rep-bg:${th.bg};--rep-surface:${th.surface};--rep-muted-surface:${th.mutedSurface};--rep-text:${th.text};--rep-muted:${th.muted};--rep-border:${th.border};--rep-accent:${accent}">`;
  if(opts.sections.cover)h+=`<div class="report-cover">
    <div class="report-bands">${pal.slice(0,5).map(c=>`<i style="background:${c}"></i>`).join('')}</div>
-   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.11.2" alt="">`:''}
+   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.11.3" alt="">`:''}
     <div><b>${esc(opts.company)}</b><span>${esc(opts.logo_text)}</span></div></div>
    <h2>${esc(title)}</h2><div class="report-rule"></div>
    <dl class="report-meta"><dt>Generated</dt><dd>${esc(fmtDate(preview.generated_at))}</dd>
@@ -3045,7 +3045,7 @@ function hostAdminForm(h){
  return `<form id="hostAdminForm" data-id="${h?esc(h.id):''}">
   <div class="formgrid">
    <div><label>Display name</label><input name="name" value="${esc(h?.name||'')}"
-     placeholder="e.g. Linux workstation" ${ro?'disabled':''}></div>
+     placeholder="e.g. Workstation workstation" ${ro?'disabled':''}></div>
    <div><label>Host address</label><input name="address" required
      value="${esc(h?.address||'')}" placeholder="192.168.1.10" ${ro?'disabled':''}></div>
    <div><label>SSH port</label><input name="port" type="number" min="1" max="65535"
@@ -3265,7 +3265,7 @@ function hostActionsCard(){
 function renderTermPopout(){
  document.title='Host terminal — MosVM';
  $('#app').innerHTML=`<div class="popout">
-  <header class="popout-head"><img src="/icon.png?v=1.11.2" alt="Mo">
+  <header class="popout-head"><img src="/icon.png?v=1.11.3" alt="Mo">
    <div><h1>Host terminal</h1><div class="sub">MosVM · SSH CLI · transcript recording off</div></div>
    <span class="spacer"></span>${themeSwitcher()}
    <button class="btn sm primary" data-act="host-term-connect" data-id="${esc(POPOUT_TERM_ID)}">Connect / reconnect</button>
@@ -5482,7 +5482,7 @@ function viewTemplates(){
     </div>
     <label>Guest customisation notes (stored and shown on the new VM)</label>
     <textarea name="customisation_notes" style="min-height:56px"
-     placeholder="e.g. set hostname, join domain, static IP 10.0.0.x"></textarea>
+     placeholder="e.g. set hostname, join domain, static IP 192.168.1.x"></textarea>
     <label class="check"><input type="checkbox" name="start_after">
      Start after deploy</label>
     <div class="actions"><button class="btn primary" type="submit">Deploy VM</button></div>
@@ -6357,14 +6357,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/vmware/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="source_path" required placeholder="/home/you/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="source_path" required placeholder="/home/you/vmware/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)

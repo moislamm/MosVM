@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: mosvm:1.11.2
+    image: mosvm:1.11.3
     container_name: mosvm-app
     restart: unless-stopped
     mem_limit: 512m
@@ -13,6 +13,8 @@ services:
       MOSVM_DATA: /data
       MOSVM_PORT: "8080"
       MOSVM_HTTPS_PORT: "8443"
+      MOSVM_PUBLIC_HTTP_PORT: "8092"
+      MOSVM_PUBLIC_HTTPS_PORT: "8446"
     ports:
       - "8092:8080"
       - "8446:8443"

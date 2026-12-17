@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.11.3 — patch-cache proxy endpoint + CONNECT tunnel
+
+- Fix: guest patch-cache proxy URL was built from the admin's Host
+  header, so browsing MosVM over HTTPS sent apt to plain HTTP on the
+  TLS port (connection reset). Proxy base is now always the published
+  plain-HTTP port (`MOSVM_PUBLIC_HTTP_PORT`, default 8092).
+- HTTPS repos: implement proxy `CONNECT host:443` tunnelling
+  (allowlisted hosts only, cache must be enabled, token via
+  Proxy-Authorization). TLS stays end-to-end; https packages are
+  tunnelled, http packages are cached.
+- `tailscale.com` added to the default patch-cache allowlist
+  (one-time migration for existing databases).
+- Cache token, when set, is passed to guests as proxy basic-auth
+  and redacted from output.
+
+
 ## 1.11.2 — sudo -S patch remediation + honest progress
 
 - Linux patch remediation no longer requires passwordless sudo:
