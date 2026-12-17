@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.11.2 — sudo -S patch remediation + honest progress
+
+- Linux patch remediation no longer requires passwordless sudo:
+  MosVM probes `sudo -n true` first and uses passwordless sudo when
+  available; otherwise it feeds the encrypted-vault guest password
+  to `sudo -S -p ''` over the SSH channel stdin only. The password
+  is never in the command/argv, progress output, task output,
+  audit detail or error messages (exact-value redaction on all
+  guest output). Root guests skip sudo. Sudo auth/permission
+  failures produce a clear error naming the vault/sudoers check.
+  One sudo invocation wraps the whole apt/dnf upgrade, and the
+  patch-cache proxy env is passed through sudo via `env`.
+- Honest progress for no-feedback stages: snapshot (and
+  connecting/scan/reboot/re-check, Windows install) show an
+  animated indeterminate bar with elapsed time and, for snapshots,
+  the typical duration for that VM from its snapshot history
+  (median of recent successful creates) — in the Patch page live
+  card, per-VM mini bar, run history, Tasks page and bottom tasks
+  pane. No more frozen 5%/10% stage markers; the stored progress
+  still advances stage-weighted (elapsed vs typical during
+  snapshot) and becomes determinate once apt/dnf reports real
+  download/install percentages.
+
 ## 1.11.1 — Snapshot timeout + pre-patch snapshot reuse
 
 - Snapshot create/revert/delete SSH timeout raised from a hard 180s
@@ -770,7 +793,7 @@ opt-in or read-only until used.
 ## 1.0.0 — 2026-12-15
 
 - First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
-- Agentless SSH/`vmrun -T ws` engine for VMware Workstation on Linux
+- Agentless SSH/`vmrun -T ws` engine for VMware Workstation.5 on Linux
   Linux; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
   `/home/you/VMWare`.
@@ -783,4 +806,4 @@ opt-in or read-only until used.
   destructive actions, tasks queue, logs & audit with CSV export.
 - Reporting (inventory, host capacity, snapshot age, user activity, power
   events) with preview, CSV/PDF export, saved definitions and schedules.
-- Separate Docker stack on 192.168.1.20: HTTP 8092, HTTPS 8446.
+- Separate Docker stack on 192.168.1.100: HTTP 8092, HTTPS 8446.

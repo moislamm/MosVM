@@ -1631,9 +1631,9 @@ def test_132_stale_tasks():
             "INSERT INTO tasks(kind,vm_id,vm_name,action,status,progress,"
             "message,requested_by,created_at,started_at) "
             "VALUES(?,?,?, ?,?,10,'m','youruser',?,?)",
-            (kind, vm_id, "docker-host-muse-clone", action, status, ts, ts))
+            (kind, vm_id, "demo-vm-01", action, status, ts, ts))
         c.commit(); return cur.lastrowid
-    vm = {"id": 999001, "name": "docker-host-muse-clone"}
+    vm = {"id": 999001, "name": "demo-vm-01"}
     # fresh snapshot task blocks, message names kind+action
     t1 = ins("snapshot", "create", 999001, 60)
     try:
@@ -1683,14 +1683,14 @@ def test_133_vnc_reapply():
     c = app.connect()
     written = {}
     orig = (app.sftp_read, app.sftp_write, app.backup_vmx)
-    stripped = ('displayName = "docker-host-muse-clone"\n'
+    stripped = ('displayName = "demo-vm-01"\n'
                 'memsize = "4096"\n')  # RemoteDisplay stripped
     app.sftp_read = lambda client, path: stripped
     app.sftp_write = lambda client, path, text: written.update(text=text)
     app.backup_vmx = lambda client, path: path + ".mosvm-backup-test"
     try:
-        vm = {"id": 999002, "name": "docker-host-muse-clone",
-              "vmx_path": "/vm/docker-host-muse-clone/docker-host-muse-clone.vmx",
+        vm = {"id": 999002, "name": "demo-vm-01",
+              "vmx_path": "/vm/demo-vm-01/demo-vm-01.vmx",
               "vnc_enabled": 1, "vnc_port": 5901,
               "vnc_password_enc": app.encrypt_secret("keep-me-pw")}
         changed = app.reapply_vnc_keys(c, None, vm,
@@ -2397,7 +2397,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
           == "boooo" and bool(backup))
-    check("143 version", app.VERSION == "1.11.1")
+    check("143 version", app.VERSION == "1.11.2")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2469,7 +2469,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.11.1")
+    check("144 version", app.VERSION == "1.11.2")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2485,7 +2485,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.11.1")
+    check("145 version", app.VERSION == "1.11.2")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2509,7 +2509,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION == "1.11.1")
+    check("146 version",app.VERSION == "1.11.2")
 
 
 def test_147_filters():
@@ -2545,9 +2545,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.11.1"]:
+                   "Export filtered CSV","v=1.11.2"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION == "1.11.1")
+    check("147 version", app.VERSION == "1.11.2")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2576,9 +2576,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.11.1"]:
+                   "Send test message","Preview template","v=1.11.2"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION == "1.11.1")
+    check("148 version", app.VERSION == "1.11.2")
 
 
 def test_149_popout_console():
@@ -2682,9 +2682,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.11.1"):
+                   "Operate permission required", "v=1.11.2"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.11.1")
+    check("149 version", app.VERSION == "1.11.2")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2736,7 +2736,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.11.1")
+    check("1410 version", app.VERSION == "1.11.2")
 
 
 def test_150_syslog():
@@ -2884,9 +2884,9 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.11.1"):
+                   "Delivery history", "v=1.11.2"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.11.1")
+    check("150 version", app.VERSION == "1.11.2")
 
 
 def test_160_palette_shortcuts_clipboard():
@@ -2905,7 +2905,7 @@ def test_160_palette_shortcuts_clipboard():
                    "ServerCutText", "ClientCutText",
                    "Paste to guest", "Type text", "Copy guest clipboard",
                    "pane-paste", "popout-paste", "console-paste",
-                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.11.1"):
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.11.2"):
         check(f"160 ui {needle}", needle in html)
     # Palette commands are RBAC-filtered with the same checks as menus
     for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
@@ -2920,7 +2920,7 @@ def test_160_palette_shortcuts_clipboard():
     check("160 shortcut typing guard",
           "const typing=inConsole" in html
           and "if(typing||S.modalOpen||PALETTE.open" in html)
-    check("160 version", app.VERSION == "1.11.1")
+    check("160 version", app.VERSION == "1.11.2")
     node = shutil.which("node")
     if node:
         script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
@@ -2970,7 +2970,7 @@ def test_161_ctrl_v_paste_cli():
                    "works in CLI guests",
                    "sendCutText(t,{quiet:true})",
                    "typeText(t,{quiet:true})",
-                   "v=1.11.1"):
+                   "v=1.11.2"):
         check(f"161 ui {needle}", needle in html)
     # Plain Ctrl+V intercepted only when setting on; Ctrl+Shift+V/C
     # always; no blanket Ctrl interception (Ctrl+C reaches guest)
@@ -2982,7 +2982,7 @@ def test_161_ctrl_v_paste_cli():
     check("161 paste box uses smart paste",
           "return this.pasteSmart(entered)" in html
           and "return this.pasteSmart(text)" in html)
-    check("161 version", app.VERSION == "1.11.1")
+    check("161 version", app.VERSION == "1.11.2")
 
 
 def test_170_host_actions():
@@ -2995,7 +2995,7 @@ def test_170_host_actions():
                    "host-terminal", "Run diagnostics", "Export txt",
                    "Clear stale VM locks", "Reboot host",
                    "Type host name exactly", "transcript recording is",
-                   "host-power", "diagQ", "v=1.11.1"):
+                   "host-power", "diagQ", "v=1.11.2"):
         check(f"170 ui {needle}", needle in html)
     check("170 rbac host.manage vm-admin",
           "host.manage" in app.role_permissions("VM Admin")
@@ -3110,7 +3110,7 @@ def test_170_host_actions():
                   and ev["severity"] == "critical")
         finally:
             app.ssh_exec = orig_exec
-    check("170 version", app.VERSION == "1.11.1")
+    check("170 version", app.VERSION == "1.11.2")
 
 
 def test_180_enterprise_reports():
@@ -3120,7 +3120,7 @@ def test_180_enterprise_reports():
     for needle in ("Enterprise report builder", "reportChartSvg",
                    "data-report-opt", "data-report-section",
                    "My saved report templates", "report-apply",
-                   "v=1.11.1"):
+                   "v=1.11.2"):
         check(f"180 ui {needle}", needle in html)
     opts = app.normalize_report_options(
         {"theme": "bogus", "palette": "sunset", "page_size": "Letter",
@@ -3217,7 +3217,7 @@ def test_180_enterprise_reports():
           and "VMs by group" in cb_titles, str(cb_titles))
     # CSV carries KPIs.
     check("180 csv kpis", "Virtual machines" in app.report_csv(report))
-    check("180 version", app.VERSION == "1.11.1")
+    check("180 version", app.VERSION == "1.11.2")
 
 
 def test_190_patch_compliance_cache():
@@ -3228,9 +3228,9 @@ def test_190_patch_compliance_cache():
     for needle in ("Patch compliance", "patch-check", "patch-remediate",
                    "patch-cache-prune", "patchPrefetchForm",
                    "MosVM patch cache (model 2)", "not a WSUS server",
-                   "patch_compliance", "v=1.11.1"):
+                   "patch_compliance", "v=1.11.2"):
         check(f"190 ui {needle}", needle in html)
-    check("190 version", app.VERSION == "1.11.1")
+    check("190 version", app.VERSION == "1.11.2")
     check("190 perms", "patch.view" in app.role_permissions("Operator")
           and "patch.manage" in app.role_permissions("VM Admin")
           and "patch.manage" not in app.role_permissions("Operator"))
@@ -3383,9 +3383,9 @@ def test_1100_vswitch_tier1():
     html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
     for needle in ("Virtual switches", "vswitch-discover",
                    "Tier 1 read-only", "Topology", "vswitchLabelForm",
-                   "/api/networks/export", "v=1.11.1"):
+                   "/api/networks/export", "v=1.11.2"):
         check(f"1100 ui {needle}", needle in html)
-    check("1100 version", app.VERSION == "1.11.1")
+    check("1100 version", app.VERSION == "1.11.2")
     check("1101 bridge process parse",
           app.parse_vmnet_processes(
               "/usr/bin/vmnet-bridge -s 6 -n 12 -ieno1.12\n"
@@ -3521,8 +3521,8 @@ def test_1102_manage_groups():
                    "manage-group-body", "tree-sec-head.sub",
                    "mosvm-tree-sections"):
         check(f"1102 {needle}", needle in html)
-    check("1102 version", app.VERSION == "1.11.1")
-    check("1102 icon cache-bust", "v=1.11.1" in html)
+    check("1102 version", app.VERSION == "1.11.2")
+    check("1102 icon cache-bust", "v=1.11.2" in html)
 
 
 def test_1103_api_object_body_and_vault_save():
@@ -3543,20 +3543,20 @@ def test_1103_api_object_body_and_vault_save():
                    "/api/patch/waivers", "/api/patch/settings",
                    "/api/patch/cache/prefetch", "/api/patch/cache/prune"):
         check(f"1103 patch route {needle}", needle in html)
-    check("1103 version", app.VERSION == "1.11.1")
-    check("1103 icon cache-bust", "v=1.11.1" in html)
+    check("1103 version", app.VERSION == "1.11.2")
+    check("1103 icon cache-bust", "v=1.11.2" in html)
 
 
 def test_1110_live_patch_progress():
-    """1.11.1: streaming patch progress, parsers, safe cancel, UI."""
+    """1.11.2: streaming patch progress, parsers, safe cancel, UI."""
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     for needle in ("Live patch progress", "patchLiveHtml",
                    "patch-output", "patch-cancel", "schedulePatchPoll",
                    "Cancel unavailable at this stage", "ETA",
-                   "v=1.11.1"):
+                   "v=1.11.2"):
         check(f"1110 ui {needle}", needle in html)
-    check("1110 version", app.VERSION == "1.11.1")
+    check("1110 version", app.VERSION == "1.11.2")
     apt = app.parse_patch_progress(
         "Get:3 http://archive.ubuntu.com/ubuntu noble-updates/main "
         "amd64 openssl amd64 3.0.13 [1,234 kB]")
@@ -3709,7 +3709,7 @@ def test_1110_live_patch_progress():
 
 
 def test_1111_snapshot_timeout_and_prepatch_reuse():
-    """1.11.1: 30-min snapshot timeout, verify-on-timeout via
+    """1.11.2: 30-min snapshot timeout, verify-on-timeout via
     listSnapshots, recent pre-patch snapshot reuse, elapsed heartbeat."""
     old_db, old_data = app.DB_PATH, app.DATA_DIR
     tmp = Path(tempfile.mkdtemp(prefix="mosvm-snap-timeout-"))
@@ -3896,7 +3896,250 @@ def test_1111_snapshot_timeout_and_prepatch_reuse():
                   "snapshot_timeout_minutes" in html
                   and "prepatch_reuse_hours" in html
                   and "will reuse pre-patch snapshot" in html
-                  and "v=1.11.1" in html)
+                  and "v=1.11.2" in html)
+    finally:
+        for k, v in orig.items():
+            setattr(app, k, v)
+        app.DB_PATH, app.DATA_DIR = old_db, old_data
+
+def test_1112_sudo_stdin_and_honest_progress():
+    """1.11.2: sudo -S vault password via stdin only; indeterminate
+    snapshot progress with elapsed + typical duration."""
+    html = (Path(app.APP_DIR) / "index.html").read_text()
+    for needle in ("indeterminate", "mosvm-indeterminate",
+                   "typically ~", "taskProgressHtml", "patchBarHtml",
+                   "progressLabel", "v=1.11.2"):
+        check(f"1112 ui {needle}", needle in html)
+    check("1112 version", app.VERSION == "1.11.2")
+    # Command builder: password never in command, modes correct.
+    cmd_pw = app.linux_patch_command("apt", "http://cache:8092",
+                                     "password")
+    check("1112 sudo -S command", cmd_pw.startswith("sudo -S -p '' ")
+          and "apt-get update" in cmd_pw
+          and "http_proxy=http://cache:8092" in cmd_pw)
+    check("1112 sudo -n command",
+          app.linux_patch_command("dnf", "", "passwordless")
+          .startswith("sudo -n "))
+    check("1112 root command no sudo",
+          "sudo" not in app.linux_patch_command("apt", "", "root"))
+    check("1112 sudo auth detect",
+          app.sudo_auth_failed("sudo: a password is required")
+          and app.sudo_auth_failed("Sorry, try again.")
+          and not app.sudo_auth_failed("Setting up curl ..."))
+    check("1112 exact secret redaction",
+          "hunter2" not in app.redact_secret_values(
+              "echo hunter2 done", ("hunter2",)))
+
+    old_db, old_data = app.DB_PATH, app.DATA_DIR
+    tmp = Path(tempfile.mkdtemp(prefix="mosvm-sudo-"))
+    app.DB_PATH = tmp / "mosvm.db"
+    app.DATA_DIR = tmp
+    orig = {k: getattr(app, k) for k in
+            ("patch_transport_linux", "execute_snapshot_op",
+             "refresh_vm_snapshots_live")}
+    secret = "vault-pw-XYZZY-123"
+    try:
+        app.init_db()
+        with app.connect() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO hosts(id,name,address,configured) "
+                "VALUES(1,'demo-host','192.0.2.10',1)")
+            cur = c.execute(
+                "INSERT INTO vms(vmx_path,host_id,name,guest_os,state,ip,"
+                "folder,owner,tags,guest_user_enc,guest_pass_enc,"
+                "snapshots_json) VALUES('/vm/demo/demo.vmx',1,'demo-vm',"
+                "'ubuntu-64','running','10.0.0.5','Labs','ops','[]',?,?,"
+                "'[]')",
+                (app.encrypt_secret("demo"),
+                 app.encrypt_secret(secret)))
+            vm_id = cur.lastrowid
+            c.commit()
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (vm_id,)).fetchone()
+            user = {"username": "admin", "role": "Super Admin"}
+
+            # Typical snapshot duration from history (median).
+            now = datetime.now(timezone.utc)
+            for dur in (400, 420, 2000):
+                start = now - timedelta(days=1, seconds=dur)
+                c.execute(
+                    "INSERT INTO tasks(kind,vm_id,vm_name,action,status,"
+                    "progress,requested_by,created_at,started_at,"
+                    "finished_at) VALUES('snapshot',?,'demo-vm','create',"
+                    "'success',100,'admin',?,?,?)",
+                    (vm_id, start.isoformat(), start.isoformat(),
+                     (start + timedelta(seconds=dur)).isoformat()))
+            c.commit()
+            check("1112 typical snapshot median",
+                  app.typical_snapshot_s(c, vm_id) == 420)
+            check("1112 typical none unknown vm",
+                  app.typical_snapshot_s(c, 99999) is None)
+
+            # Indeterminate snapshot progress + heartbeat advancing.
+            run_id, task_id = app._patch_start_run(
+                c, user, vm, "remediate", snapshot_name="snap-x")
+            prog = app.PatchProgress(c, run_id, task_id, "remediate",
+                                     vm_id=vm_id)
+            prog.stage_to("snapshot", 2, "Creating snapshot snap-x",
+                          cancel_safe=False)
+            prog.snapshot_heartbeat("snap-x", 210)
+            row = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                            (run_id,)).fetchone()
+            pub = app.patch_run_public(c, row)
+            task = app.task_public(c.execute(
+                "SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+            check("1112 snapshot indeterminate+typical",
+                  pub["indeterminate"] and pub["typical_s"] == 420
+                  and pub["eta_s"] is None
+                  and "typically ~420s" in row["output"])
+            check("1112 snapshot progress advances not frozen",
+                  2 < pub["progress"] <= 9 and task["indeterminate"]
+                  and task["typical_s"] == 420)
+            prog.stage_to("download", 12, "Downloading",
+                          cancel_safe=True, indeterminate=True)
+            prog.line("Get:1 http://archive.ubuntu.com/ubuntu "
+                      "noble/main amd64 curl amd64 8.5.0")
+            row = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                            (run_id,)).fetchone()
+            check("1112 download becomes determinate",
+                  row["indeterminate"] == 0 and row["stage"] == "download")
+            prog.finish("failed", "test done")
+            row = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                            (run_id,)).fetchone()
+            check("1112 finish clears indeterminate",
+                  row["indeterminate"] == 0)
+
+            # Remediation sudo modes via fake guest transport.
+            app.set_setting(c, "patch_remediate_enabled", "1")
+            c.commit()
+            app.execute_snapshot_op = lambda *a, **k: {"ok": True}
+            app.refresh_vm_snapshots_live = lambda c_, vm_: []
+            check_out = ("__MOSVM_OS__\nNAME=\"Ubuntu\"\nID=ubuntu\n"
+                         "VERSION_ID=\"24.04\"\n__MOSVM_PM__\napt\n"
+                         "__MOSVM_REBOOT__\nno\n__MOSVM_LASTPATCH__\n"
+                         "__MOSVM_END__\n")
+
+            def make_fake(sudo_ok, patch_rc=0, patch_err=""):
+                calls = []
+                def fake(vm_, u, p, command, timeout=180, on_line=None,
+                         cancel_check=None, stdin_data=None):
+                    calls.append({"command": command,
+                                  "stdin": stdin_data})
+                    if command == "sudo -n true":
+                        return (0 if sudo_ok else 1), "", \
+                            "" if sudo_ok else "sudo: a password is required"
+                    if "apt-get" in command:
+                        if on_line:
+                            on_line("Setting up curl (8.5.0) ...")
+                        return patch_rc, "patched\n", patch_err
+                    return 0, check_out, ""
+                return fake, calls
+
+            # Passwordless: no stdin password sent at all.
+            fake, calls = make_fake(sudo_ok=True)
+            app.patch_transport_linux = fake
+            rem = app.execute_patch_remediation(
+                c, user, vm, {"override_reason": "test",
+                              "reboot_if_needed": False, "wait_s": 0})
+            apt_calls = [x for x in calls if "apt-get" in x["command"]]
+            check("1112 passwordless sudo remediation", rem["ok"]
+                  and apt_calls[0]["command"].startswith("sudo -n ")
+                  and apt_calls[0]["stdin"] is None
+                  and secret not in apt_calls[0]["command"])
+
+            # Password needed: sudo -S, password only on stdin.
+            # (Clear reuse block: successful patch above blocks reuse,
+            # snapshot create is faked.)
+            fake, calls = make_fake(sudo_ok=False)
+            app.patch_transport_linux = fake
+            rem = app.execute_patch_remediation(
+                c, user, vm, {"override_reason": "test",
+                              "reboot_if_needed": False, "wait_s": 0})
+            apt_calls = [x for x in calls if "apt-get" in x["command"]]
+            run = c.execute("SELECT * FROM patch_runs WHERE id=?",
+                            (rem["run_id"],)).fetchone()
+            task = c.execute("SELECT * FROM tasks WHERE id=?",
+                             (rem["task_id"],)).fetchone()
+            audit_blob = " ".join(
+                str(r[0]) for r in c.execute(
+                    "SELECT detail FROM audit").fetchall())
+            check("1112 sudo -S stdin remediation", rem["ok"]
+                  and apt_calls[0]["command"].startswith("sudo -S -p '' ")
+                  and apt_calls[0]["stdin"] == secret + "\n")
+            check("1112 password nowhere logged",
+                  secret not in apt_calls[0]["command"]
+                  and secret not in (run["output"] or "")
+                  and secret not in (run["detail"] or "")
+                  and secret not in (task["output"] or "")
+                  and secret not in (task["message"] or "")
+                  and secret not in audit_blob
+                  and "feeding vault password to sudo -S" in run["output"])
+
+            # Sudo auth failure: clear error, no secret anywhere.
+            fake, calls = make_fake(
+                sudo_ok=False, patch_rc=1,
+                patch_err="Sorry, try again.\nsudo: 1 incorrect "
+                          "password attempt\n")
+            app.patch_transport_linux = fake
+            try:
+                app.execute_patch_remediation(
+                    c, user, vm, {"override_reason": "test",
+                                  "reboot_if_needed": False,
+                                  "wait_s": 0})
+                check("1112 sudo auth failure raises", False)
+            except app.ApiError as exc:
+                check("1112 sudo auth failure clear",
+                      "sudo authentication failed" in exc.message
+                      and secret not in exc.message)
+
+            # Transport itself: stdin written, output secret redacted.
+            import types as _types
+            seen = {}
+            class FakeChan:
+                def __init__(self):
+                    self.sent = b""; self._out = [b"echo " +
+                        secret.encode() + b"\n"]; self._err = []
+                def sendall(self, data): seen["stdin"] = data
+                def shutdown_write(self): seen["shutdown"] = True
+                def settimeout(self, t): pass
+                def recv_ready(self): return bool(self._out)
+                def recv(self, n): return self._out.pop(0)
+                def recv_stderr_ready(self): return bool(self._err)
+                def recv_stderr(self, n): return self._err.pop(0)
+                def exit_status_ready(self): return True
+                def recv_exit_status(self): return 0
+                def close(self): pass
+            class FakeFile:
+                def __init__(self, chan): self.channel = chan
+            class FakeSSH:
+                def set_missing_host_key_policy(self, p): pass
+                def connect(self, *a, **k): seen["connect"] = (a, k)
+                def exec_command(self, command, timeout=None):
+                    seen["command"] = command
+                    chan = FakeChan()
+                    return FakeFile(chan), FakeFile(chan), FakeFile(chan)
+                def close(self): pass
+            fake_paramiko = _types.SimpleNamespace(
+                SSHClient=FakeSSH, AutoAddPolicy=object)
+            old_pm = sys.modules.get("paramiko")
+            sys.modules["paramiko"] = fake_paramiko
+            try:
+                lines = []
+                rc, out, err = orig["patch_transport_linux"](
+                    vm, "demo", secret,
+                    app.linux_patch_command("apt", "", "password"),
+                    stdin_data=secret + "\n", on_line=lines.append)
+            finally:
+                if old_pm is None:
+                    sys.modules.pop("paramiko", None)
+                else:
+                    sys.modules["paramiko"] = old_pm
+            check("1112 transport stdin + redaction",
+                  rc == 0 and seen["stdin"] == (secret + "\n").encode()
+                  and seen.get("shutdown")
+                  and secret not in seen["command"]
+                  and secret not in out
+                  and all(secret not in ln for ln in lines))
     finally:
         for k, v in orig.items():
             setattr(app, k, v)
@@ -3914,7 +4157,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_1100_vswitch_tier1(); test_1102_manage_groups(); test_1103_api_object_body_and_vault_save(); test_1110_live_patch_progress(); test_1111_snapshot_timeout_and_prepatch_reuse(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_1100_vswitch_tier1(); test_1102_manage_groups(); test_1103_api_object_body_and_vault_save(); test_1110_live_patch_progress(); test_1111_snapshot_timeout_and_prepatch_reuse(); test_1112_sudo_stdin_and_honest_progress(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

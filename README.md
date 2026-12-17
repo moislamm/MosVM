@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.11.1**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.11.2**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -83,7 +83,7 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Patch compliance](docs/screenshots/patch-compliance-dark.png) | ![Virtual switches](docs/screenshots/vswitch-dark.png) |
 | Live patch progress | |
-| ![Live patch progress](docs/screenshots/patch-live-progress-dark.png) | |
+| ![Live patch progress](docs/screenshots/patch-live-progress-dark.png) | ![Snapshot progress](docs/screenshots/patch-snapshot-progress-dark.png) |
 | Host actions — CLI terminal & diagnostics | Host reboot/shutdown safeguards |
 | ![Host actions](docs/screenshots/host-actions-dark.png) | ![Host power](docs/screenshots/host-power-dark.png) |
 
@@ -198,7 +198,7 @@ persists in the `mosvm_mosvm-data` volume.
   not a WSUS server). Off by default, conservative 1 GB cap.
   Remediation off by default: snapshot first, window gate,
   approvals for critical/production, reboot if needed, re-check,
-  rollback offer. **Snapshot timeout + reuse (1.11.1)**: snapshot operations allow 30 minutes by default (configurable), verify via listSnapshots on SSH timeout before declaring failure, show elapsed time live, and patch remediation reuses a recent pre-patch snapshot instead of creating another.
+  rollback offer. **Snapshot timeout + reuse (1.11.1)**: snapshot operations allow 30 minutes by default (configurable), verify via listSnapshots on SSH timeout before declaring failure, show elapsed time live, and patch remediation reuses a recent pre-patch snapshot instead of creating another. **sudo + honest progress (1.11.2)**: Linux remediation probes passwordless sudo first, else feeds the vault guest password to `sudo -S` via SSH stdin only (never in command/logs/audit/output); snapshot/no-feedback stages show an animated indeterminate bar with elapsed + typical snapshot duration for that VM instead of a frozen percentage.
 - **Live patch progress (1.11.0)**: streaming guest
   output with per-VM progress bar, stage, current package, elapsed
   and honest ETA in the Patch page, run history and linked task;
