@@ -459,7 +459,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.9.0" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.10.1" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -509,7 +509,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,patch:null,patchFilters:{},listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,patch:null,patchFilters:{},vswitchFilters:{},listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
  networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
@@ -924,7 +924,7 @@ async function loadViews(){try{S.views=asList(await api('/api/views'),'views');
 /* ---------- shell ---------- */
 const PAGES=[['vms','Virtual Machines'],['wall','Screen wall'],
  ['consoles','Multi-console'],['hosts','Hosts'],['provision','Provision'],
- ['templates','Templates'],['isos','ISO library'],['networks','Networks'],
+ ['templates','Templates'],['isos','ISO library'],['networks','Virtual switches'],
  ['snapshots','Snapshots'],['schedules','Schedules & autostart'],
  ['policies','Snapshot policies'],['patch','Patch compliance'],['alerts','Alerts'],
  ['telegram','Telegram notifications'],['syslog','Syslog streaming'],
@@ -3036,7 +3036,7 @@ function hostAdminForm(h){
   <input name="passphrase" type="password" autocomplete="new-password" ${ro?'disabled':''}>
   <div class="formgrid">
    <div><label>VM folder</label><span class="pathrow"><input name="vm_folder" required
-     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/VMWare" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
+     value="${esc(h?.vm_folder||'')}" placeholder="/home/you/vmware" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>ISO folder</label><span class="pathrow"><input name="iso_folder"
      value="${esc(h?.iso_folder||'')}" ${ro?'disabled':''}>${browseBtn('dir')}</span></div>
    <div><label>vmrun path</label><input name="vmrun_path"
@@ -4399,6 +4399,11 @@ document.addEventListener('click',async e=>{
      format:d.format,facility:+d.facility,severity_min:d.severity_min}});
      S.syslogPreview=r.preview;renderCentre();}
     catch(err){toast(err.message,'err');}}
+  else if(act==='vswitch-discover'){
+    try{const r=await api('/api/networks/discover',{method:'POST',body:{}});
+     toast('Read-only discovery complete');S.networks=r;renderCentre();}
+    catch(err){toast(err.message,'err');}}
+  else if(act==='vswitch-filter-clear'){S.vswitchFilters={};renderCentre();}
   else if(act==='patch-filter-clear'){S.patchFilters={};S.patch=null;loadPatch();}
   else if(act==='patch-check-all'){const dry=el.dataset.dry==='1';
     if(!dry&&!confirm('Run read-only patch checks on all VMs with vault credentials?'))return;
@@ -4946,6 +4951,15 @@ document.addEventListener('submit',async e=>{const form=e.target;
    toast(r.message||'Destination saved');S.editingSyslog=null;
    S.syslog=null;loadSyslog();}
   catch(err){toast(err.message,'err');}}
+ else if(form.id==='vswitchFilterForm'){e.preventDefault();
+  S.vswitchFilters=Object.fromEntries(new FormData(form));renderCentre();}
+ else if(form.classList.contains('vswitchLabelForm')){e.preventDefault();
+  const d=Object.fromEntries(new FormData(form));
+  try{const r=await api('/api/networks/label',{method:'POST',
+   body:{host_id:+form.dataset.host,vmnet:+form.dataset.vmnet,
+    label:d.label,notes:d.notes}});
+   toast('Label saved in MosVM (host unchanged)');S.networks=r;renderCentre();}
+  catch(err){toast(err.message,'err');}}
  else if(form.id==='patchFilterForm'){e.preventDefault();
   S.patchFilters=Object.fromEntries(new FormData(form));
   S.patch=null;loadPatch();}
@@ -5430,24 +5444,86 @@ function viewIsos(){
    </form>`
    :'<p class="small muted">Uploading and deleting ISOs is admin-only (iso.manage).</p>');}
 
-async function loadNetworks(){try{S.networks=(await api('/api/networks')).networks||[];}
- catch(e){S.networks=[];toast(e.message,'err');}
+async function loadNetworks(){try{S.networks=await api('/api/networks');}
+ catch(e){S.networks={error:e.message,hosts:[],switches:[]};toast(e.message,'err');}
  if(S.page==='networks')renderCentre();}
-function viewNetworks(){
- const nets=S.networks;
- return card('networks','Networks (vmnet overview)',
-  'Which VMs sit on which network, from each VM\u2019s NICs in its .vmx.',
-  nets===null||nets===undefined?'<p class="small"><span class="spin"></span> Loading…</p>'
-  :nets.length?nets.map(n=>`<h3 style="font-size:13px;margin:14px 0 6px">
-     ${esc(n.label)} <span class="muted small">(${n.vms.length} NIC(s))</span></h3>
-    <div style="overflow-x:auto"><table><thead><tr><th>VM</th><th>State</th>
-     <th>Host</th><th>NIC</th><th>Adapter</th><th>MAC</th></tr></thead><tbody>
-    ${n.vms.map(v=>`<tr><td><b>${esc(v.vm_name)}</b></td><td>${esc(v.state)}</td>
-     <td>${esc(hostName(v.host_id))}</td><td>ethernet${esc(v.nic_index)}</td>
-     <td>${esc(v.virtual_dev||'—')}</td><td class="mono">${esc(v.address||'—')}</td></tr>`).join('')}
-    </tbody></table></div>`).join('')
-  :'<div class="empty"><b>No NIC data yet</b>Refresh the inventory so MosVM reads each .vmx.</div>');}
-
+function viewNetworks(){const d=S.networks;
+ if(d===null||d===undefined)return loadingCard('Virtual switches');
+ if(d.error)return card('networks','Virtual switches (Tier 1)','',
+  `<div class="error">${esc(d.error)}</div>`);
+ const f=S.vswitchFilters||{};
+ let switches=d.switches||[];
+ if(f.q){const q=f.q.toLowerCase();switches=switches.filter(s=>
+  [s.label,s.name,s.type,s.uplink_interface,s.subnet,
+   ...(s.vms||[]).map(v=>v.vm_name)].join(' ').toLowerCase().includes(q));}
+ if(f.type)switches=switches.filter(s=>s.type===f.type);
+ if(f.host)switches=switches.filter(s=>String(s.host_id)===String(f.host));
+ const types=[...new Set((d.switches||[]).map(s=>s.type))];
+ const head=card('vswitch-head','Virtual switches — Tier 1 read-only discovery',
+  'VMnets as switches, discovered read-only from /etc/vmware/networking + interface state over SSH. NO host changes: no writes, no sudo, no service restarts. Labels/notes live in MosVM only. Creating new bridged VMnets needs host sub-interfaces, sudo and VLAN provisioning on your switch/router — not in this tier.',
+  `<div class="row" style="flex-wrap:wrap;gap:18px">
+    <div><div class="small muted">Switches</div><b style="font-size:24px">${(d.switches||[]).length}</b></div>
+    <div><div class="small muted">Attached NICs</div><b style="font-size:24px">${(d.switches||[]).reduce((n,s)=>n+s.vm_count,0)}</b></div>
+    <div><div class="small muted">Hosts</div><b style="font-size:24px">${(d.hosts||[]).length}</b></div>
+   </div>
+   ${(d.hosts||[]).map(h=>`<p class="small muted">${esc(h.host_name)}: ${h.discovered_at?'discovered '+esc(fmtDate(h.discovered_at)):'not discovered yet'}${h.discovery_error?' · <span style="color:var(--bad)">'+esc(h.discovery_error)+'</span>':''}</p>`).join('')}
+   <div class="actions">
+    ${can('host.manage')?'<button class="btn primary" data-act="vswitch-discover">Discover (read-only)</button>':''}
+    <a class="btn" href="/api/networks/export?format=csv">Export CSV</a>
+    <a class="btn" href="/api/networks/export?format=json">Export JSON</a>
+   </div>
+   <form id="vswitchFilterForm"><div class="formgrid">
+    <div><label>Search</label><input name="q" value="${esc(f.q||'')}" placeholder="Switch, uplink, subnet, VM…"></div>
+    <div><label>Type</label><select name="type"><option value="">Any</option>
+     ${types.map(t=>`<option ${f.type===t?'selected':''}>${esc(t)}</option>`).join('')}</select></div>
+    <div><label>Host</label><select name="host"><option value="">All hosts</option>
+     ${(d.hosts||[]).map(h=>`<option value="${h.host_id}" ${String(f.host)===String(h.host_id)?'selected':''}>${esc(h.host_name)}</option>`).join('')}</select></div>
+   </div><div class="actions"><button class="btn primary" type="submit">Apply filters</button>
+   <button class="btn" type="button" data-act="vswitch-filter-clear">Clear</button></div></form>`);
+ const topo=card('vswitch-topo','Topology — host NIC → sub-interface → switch → VMs','',
+  switches.length?switches.map(s=>`<div class="row" style="flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0">
+    <span class="pill grey">${esc(s.host_name)}</span><span>→</span>
+    <span class="pill">${esc(s.uplink_parent||s.uplink_interface||'internal')}</span><span>→</span>
+    <span class="pill">${esc(s.uplink_interface||s.type)}${s.uplink_vlan?' · VLAN '+esc(s.uplink_vlan):''}</span><span>→</span>
+    <b>${esc(s.label)}</b><span class="small muted">(${esc(s.name)} · ${esc(s.type)})</span><span>→</span>
+    <span>${s.vms.length?s.vms.map(v=>`<span class="pill ${v.state==='running'?'':'grey'}">${esc(v.vm_name)}</span>`).join(' '):'<span class="small muted">no VMs</span>'}</span>
+   </div>`).join('')
+  :'<p class="small muted">No switches match. Run Discover (read-only) to read the host networking config.</p>');
+ const table=card('vswitch-table','Switches','',
+  switches.length?`<div style="overflow-x:auto"><table><thead><tr>
+   <th>Switch</th><th>Type</th><th>Uplink</th><th>Subnet / DHCP / NAT</th>
+   <th>VMs</th><th>Attached VMs / NICs</th><th>Label (MosVM only)</th></tr></thead><tbody>
+   ${switches.map(s=>`<tr><td><b>${esc(s.label)}</b>
+     <div class="small muted">${esc(s.name)} · ${esc(s.host_name)}${s.not_in_host_config?' · not in host config':''}</div>
+     ${s.notes?`<div class="small">${esc(s.notes)}</div>`:''}</td>
+    <td>${esc(s.type)}</td>
+    <td class="mono small">${esc(s.uplink_interface||'—')}
+     ${s.uplink_parent?`<div class="muted">parent ${esc(s.uplink_parent)}${s.uplink_vlan?' · VLAN '+esc(s.uplink_vlan):''}</div>`:''}
+     ${s.uplink_state?`<div class="muted">${esc(s.uplink_state)}${s.uplink_mtu?' · MTU '+s.uplink_mtu:''}</div>`:''}
+     ${(s.uplink_addresses||[]).map(a=>`<div class="muted">${esc(a)}</div>`).join('')}</td>
+    <td class="small">${s.subnet?esc(s.subnet)+(s.netmask?' / '+esc(s.netmask):''):'—'}
+     <div class="muted">DHCP ${s.dhcp?'yes':'no'} · NAT ${s.nat?'yes':'no'}</div></td>
+    <td>${s.vm_count} (${s.running_count} running)</td>
+    <td class="small">${s.vms.length?s.vms.map(v=>
+      `<div><b>${esc(v.vm_name)}</b> <span class="muted">${esc(v.state)} · ethernet${esc(v.nic_index)} ${esc(v.virtual_dev||'')} ${esc(v.address||'')}</span></div>`).join('')
+      :'<span class="muted">none</span>'}</td>
+    <td>${can('host.manage')?`<form class="vswitchLabelForm" data-host="${s.host_id}" data-vmnet="${s.vmnet}">
+      <input name="label" value="${esc(s.label===s.name?'':s.label)}" placeholder="${esc(s.name)}" style="min-width:130px">
+      <input name="notes" value="${esc(s.notes||'')}" placeholder="Notes" style="min-width:130px">
+      <button class="btn sm" type="submit">Save label</button></form>`:esc(s.label)}</td>
+   </tr>`).join('')}</tbody></table></div>`
+  :'<div class="empty"><b>No switches discovered yet</b>Click Discover (read-only) — MosVM reads /etc/vmware/networking over SSH and changes nothing on the host.</div>');
+ const ifaces=card('vswitch-ifaces','Host interfaces & sub-interfaces','',
+  (d.hosts||[]).map(h=>`<h3 style="font-size:13px;margin:12px 0 6px">${esc(h.host_name)}</h3>
+   ${(h.interfaces||[]).length?`<div style="overflow-x:auto"><table><thead><tr>
+    <th>Interface</th><th>Parent</th><th>VLAN</th><th>State</th><th>MTU</th><th>MAC</th><th>Addresses</th></tr></thead><tbody>
+    ${h.interfaces.map(i=>`<tr><td class="mono"><b>${esc(i.name)}</b>${i.is_subinterface?' <span class="pill grey">sub-if</span>':''}</td>
+     <td class="mono">${esc(i.parent||'—')}</td><td>${esc(i.vlan_id||'—')}</td>
+     <td>${esc(i.state)}</td><td>${esc(i.mtu||'')}</td>
+     <td class="mono small">${esc(i.mac||'')}</td>
+     <td class="mono small">${esc((i.addresses||[]).join(', '))}</td></tr>`).join('')}
+    </tbody></table></div>`:'<p class="small muted">Not discovered yet.</p>'}`).join(''));
+ return head+topo+table+ifaces;}
 async function loadGuestInfo(id){S.guestInfoFor=id;S.guestInfo=null;
  try{S.guestInfo=await api('/api/vms/'+encodeURIComponent(id)+'/guest');}
  catch(e){S.guestInfo={error:e.message};}

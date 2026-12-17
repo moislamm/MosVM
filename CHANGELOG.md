@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.10.1 — vSwitch discovery: vmnet-bridge uplinks
+
+- Live discovery showed custom bridged VMnets are absent from
+  `/etc/vmware/networking` on Linux Workstation; the running
+  `vmnet-bridge -n <vmnet> -i<interface>` processes (plus
+  `netmap.conf`) are the authoritative uplink mapping. Discovery
+  now also reads those (still read-only: cat + ps, no writes, no
+  sudo, no restarts), so custom-bridged switches show their real
+  sub-interface/VLAN uplink.
+
+## 1.10.0 — Virtual switches Tier 1 (read-only discovery)
+
+- Networks page becomes **Virtual switches**: VMnets listed as
+  switches with type (bridged / custom-bridged / host-only / NAT),
+  uplink interface and VLAN sub-interface mapping, subnet/DHCP/NAT
+  where readable from `/etc/vmware/networking`, attached VMs/NICs,
+  host interface/sub-interface table, and a topology map
+  (host NIC → sub-interface → switch → VMs).
+- **Read-only only, as approved**: discovery runs
+  `cat /etc/vmware/networking`, `ip -d -o link show` and
+  `ip -o addr show` over the existing SSH connection. No host
+  writes, no sudo, no VMware service restarts. Switches referenced
+  by VM NICs but absent from the host config are shown honestly as
+  not in host config.
+- Renameable display labels + notes per switch, stored **in
+  MosVM's database only** (host unchanged), audited.
+- Filters (search/type/host) and CSV/JSON export.
+- Creating new bridged VMnets (host sub-interface + VMware
+  networking edit + VLAN provisioning on switch/router) is a
+  later tier and is not implemented here.
+
 ## 1.9.0 — Patch compliance + MosVM patch cache (model 2)
 
 - **Patch compliance page** (`patch.view`/`patch.manage`): per-VM

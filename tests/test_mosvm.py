@@ -1130,7 +1130,9 @@ def test_api_120():
               and "disk full" in b["trend_text"], str(b)[:300])
         s, b, _ = req("GET", "/api/networks", cookie=cookie)
         check("api networks overview", s == 200
-              and b["networks"][0]["label"] == "nat"
+              and b["read_only"] is True
+              and b["switches"][0]["name"] == "VMnet8"
+              and b["switches"][0]["type"] == "nat"
               and b["networks"][0]["vms"][0]["vm_name"] == "Tpl")
         s, b, hdrs = req("GET", f"/api/vms/{vm_id}/thumbnail", cookie=cookie)
         check("api thumbnail placeholder png", s == 200
@@ -2394,7 +2396,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
           == "boooo" and bool(backup))
-    check("143 version", app.VERSION == "1.9.0")
+    check("143 version", app.VERSION == "1.10.1")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2466,7 +2468,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.9.0")
+    check("144 version", app.VERSION == "1.10.1")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2482,7 +2484,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.9.0")
+    check("145 version", app.VERSION == "1.10.1")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2506,7 +2508,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION == "1.9.0")
+    check("146 version",app.VERSION == "1.10.1")
 
 
 def test_147_filters():
@@ -2542,9 +2544,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.9.0"]:
+                   "Export filtered CSV","v=1.10.1"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION == "1.9.0")
+    check("147 version", app.VERSION == "1.10.1")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2573,9 +2575,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.9.0"]:
+                   "Send test message","Preview template","v=1.10.1"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION == "1.9.0")
+    check("148 version", app.VERSION == "1.10.1")
 
 
 def test_149_popout_console():
@@ -2679,9 +2681,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.9.0"):
+                   "Operate permission required", "v=1.10.1"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.9.0")
+    check("149 version", app.VERSION == "1.10.1")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2733,7 +2735,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.9.0")
+    check("1410 version", app.VERSION == "1.10.1")
 
 
 def test_150_syslog():
@@ -2881,9 +2883,9 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.9.0"):
+                   "Delivery history", "v=1.10.1"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.9.0")
+    check("150 version", app.VERSION == "1.10.1")
 
 
 def test_160_palette_shortcuts_clipboard():
@@ -2902,7 +2904,7 @@ def test_160_palette_shortcuts_clipboard():
                    "ServerCutText", "ClientCutText",
                    "Paste to guest", "Type text", "Copy guest clipboard",
                    "pane-paste", "popout-paste", "console-paste",
-                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.9.0"):
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.10.1"):
         check(f"160 ui {needle}", needle in html)
     # Palette commands are RBAC-filtered with the same checks as menus
     for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
@@ -2917,7 +2919,7 @@ def test_160_palette_shortcuts_clipboard():
     check("160 shortcut typing guard",
           "const typing=inConsole" in html
           and "if(typing||S.modalOpen||PALETTE.open" in html)
-    check("160 version", app.VERSION == "1.9.0")
+    check("160 version", app.VERSION == "1.10.1")
     node = shutil.which("node")
     if node:
         script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
@@ -2967,7 +2969,7 @@ def test_161_ctrl_v_paste_cli():
                    "works in CLI guests",
                    "sendCutText(t,{quiet:true})",
                    "typeText(t,{quiet:true})",
-                   "v=1.9.0"):
+                   "v=1.10.1"):
         check(f"161 ui {needle}", needle in html)
     # Plain Ctrl+V intercepted only when setting on; Ctrl+Shift+V/C
     # always; no blanket Ctrl interception (Ctrl+C reaches guest)
@@ -2979,7 +2981,7 @@ def test_161_ctrl_v_paste_cli():
     check("161 paste box uses smart paste",
           "return this.pasteSmart(entered)" in html
           and "return this.pasteSmart(text)" in html)
-    check("161 version", app.VERSION == "1.9.0")
+    check("161 version", app.VERSION == "1.10.1")
 
 
 def test_170_host_actions():
@@ -2992,7 +2994,7 @@ def test_170_host_actions():
                    "host-terminal", "Run diagnostics", "Export txt",
                    "Clear stale VM locks", "Reboot host",
                    "Type host name exactly", "transcript recording is",
-                   "host-power", "diagQ", "v=1.9.0"):
+                   "host-power", "diagQ", "v=1.10.1"):
         check(f"170 ui {needle}", needle in html)
     check("170 rbac host.manage vm-admin",
           "host.manage" in app.role_permissions("VM Admin")
@@ -3107,7 +3109,7 @@ def test_170_host_actions():
                   and ev["severity"] == "critical")
         finally:
             app.ssh_exec = orig_exec
-    check("170 version", app.VERSION == "1.9.0")
+    check("170 version", app.VERSION == "1.10.1")
 
 
 def test_180_enterprise_reports():
@@ -3117,7 +3119,7 @@ def test_180_enterprise_reports():
     for needle in ("Enterprise report builder", "reportChartSvg",
                    "data-report-opt", "data-report-section",
                    "My saved report templates", "report-apply",
-                   "v=1.9.0"):
+                   "v=1.10.1"):
         check(f"180 ui {needle}", needle in html)
     opts = app.normalize_report_options(
         {"theme": "bogus", "palette": "sunset", "page_size": "Letter",
@@ -3214,7 +3216,7 @@ def test_180_enterprise_reports():
           and "VMs by group" in cb_titles, str(cb_titles))
     # CSV carries KPIs.
     check("180 csv kpis", "Virtual machines" in app.report_csv(report))
-    check("180 version", app.VERSION == "1.9.0")
+    check("180 version", app.VERSION == "1.10.1")
 
 
 def test_190_patch_compliance_cache():
@@ -3225,9 +3227,9 @@ def test_190_patch_compliance_cache():
     for needle in ("Patch compliance", "patch-check", "patch-remediate",
                    "patch-cache-prune", "patchPrefetchForm",
                    "MosVM patch cache (model 2)", "not a WSUS server",
-                   "patch_compliance", "v=1.9.0"):
+                   "patch_compliance", "v=1.10.1"):
         check(f"190 ui {needle}", needle in html)
-    check("190 version", app.VERSION == "1.9.0")
+    check("190 version", app.VERSION == "1.10.1")
     check("190 perms", "patch.view" in app.role_permissions("Operator")
           and "patch.manage" in app.role_permissions("VM Admin")
           and "patch.manage" not in app.role_permissions("Operator"))
@@ -3375,6 +3377,122 @@ def test_190_patch_compliance_cache():
         app.DB_PATH, app.DATA_DIR = old_db, old_data
 
 
+def test_1100_vswitch_tier1():
+    """1.10.0: vSwitch Tier 1 read-only discovery."""
+    html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    for needle in ("Virtual switches", "vswitch-discover",
+                   "Tier 1 read-only", "Topology", "vswitchLabelForm",
+                   "/api/networks/export", "v=1.10.1"):
+        check(f"1100 ui {needle}", needle in html)
+    check("1100 version", app.VERSION == "1.10.1")
+    check("1101 bridge process parse",
+          app.parse_vmnet_processes(
+              "/usr/bin/vmnet-bridge -s 6 -n 12 -ieno1.12\n"
+              "/usr/bin/vmnet-natd -c /etc/vmware/vmnet8/nat/nat.conf"
+          )[12]["uplink_interface"] == "eno1.12")
+    check("1101 netmap parse",
+          app.parse_netmap('network12.device = "vmnet12"')[12]
+          == "vmnet12")
+    check("1100 discovery command read-only",
+          "sudo" not in app.VSWITCH_DISCOVERY_COMMAND
+          and "restart" not in app.VSWITCH_DISCOVERY_COMMAND
+          and " tee " not in app.VSWITCH_DISCOVERY_COMMAND
+          and "rm " not in app.VSWITCH_DISCOVERY_COMMAND
+          and "cat /etc/vmware/networking"
+          in app.VSWITCH_DISCOVERY_COMMAND)
+    networking = (
+        "VERSION = 1,0\n"
+        "answer VNET_0_INTERFACE eno1\n"
+        "answer VNET_1_HOSTONLY_NETMASK 255.255.255.0\n"
+        "answer VNET_1_HOSTONLY_SUBNET 192.168.40.0\n"
+        "answer VNET_1_DHCP yes\n"
+        "answer VNET_1_VIRTUAL_ADAPTER yes\n"
+        "answer VNET_8_NAT yes\n"
+        "answer VNET_8_HOSTONLY_SUBNET 192.168.80.0\n"
+        "answer VNET_8_HOSTONLY_NETMASK 255.255.255.0\n"
+        "answer VNET_8_DHCP yes\n"
+        "answer VNET_12_INTERFACE eno1.12\n"
+        "answer VNET_30_INTERFACE eno1.30\n")
+    sw = app.parse_vmware_networking(networking)
+    check("1100 parse types", sw[0]["type"] == "bridged"
+          and sw[1]["type"] == "host-only" and sw[1]["dhcp"]
+          and sw[8]["type"] == "nat" and sw[8]["nat"]
+          and sw[12]["type"] == "custom-bridged"
+          and sw[12]["uplink_interface"] == "eno1.12")
+    disc = app.parse_vswitch_discovery(
+        networking + "\n__MOSVM_IPLINK__\n"
+        "2: eno1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP "
+        "link/ether aa:bb:cc:dd:ee:01\n"
+        "3: eno1.12@eno1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 "
+        "state UP link/ether aa:bb:cc:dd:ee:01 vlan protocol 802.1Q id 12\n"
+        "4: vmnet12: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 "
+        "state UNKNOWN link/ether aa:bb:cc:dd:ee:12\n"
+        "__MOSVM_IPADDR__\n"
+        "2: eno1 inet 10.0.0.2/24 brd 10.0.0.255 scope global eno1\n"
+        "3: eno1.12 inet 10.0.12.2/24 scope global eno1.12\n"
+        "__MOSVM_END__\n")
+    ifaces = {i["name"]: i for i in disc["interfaces"]}
+    check("1100 parse sub-if", ifaces["eno1.12"]["parent"] == "eno1"
+          and ifaces["eno1.12"]["vlan_id"] == "12"
+          and ifaces["eno1.12"]["is_subinterface"]
+          and ifaces["eno1.12"]["addresses"] == ["10.0.12.2/24"])
+    check("1100 vmnet for nic",
+          app.vmnet_for_nic({"connection_type": "custom",
+                             "vnet": "VMnet12"}) == 12
+          and app.vmnet_for_nic({"connection_type": "nat"}) == 8
+          and app.vmnet_for_nic({"connection_type": "bridged"}) == 0)
+    old_db, old_data = app.DB_PATH, app.DATA_DIR
+    tmp = Path(tempfile.mkdtemp(prefix="mosvm-vswitch-"))
+    app.DB_PATH = tmp / "mosvm.db"; app.DATA_DIR = tmp
+    try:
+        app.init_db()
+        with app.connect() as c:
+            c.execute("INSERT OR REPLACE INTO hosts(id,name,address,"
+                      "configured) VALUES(1,'demo-host','192.0.2.10',1)")
+            c.execute("UPDATE host_config SET configured=1, "
+                      "address='192.0.2.10'")
+            c.execute(
+                "INSERT INTO vms(vmx_path,host_id,name,state,folder,"
+                "nics_json) VALUES('/vm/web/web.vmx',1,'web-01',"
+                "'running','Production',?)",
+                (json.dumps([{"index": 0, "connection_type": "custom",
+                              "vnet": "VMnet12",
+                              "label": "custom (VMnet12)",
+                              "address": "aa:bb:cc:dd:ee:99",
+                              "virtual_dev": "vmxnet3"}]),))
+            c.commit()
+            user = {"username": "admin", "role": "Super Admin"}
+            fake = (networking + "\n__MOSVM_IPLINK__\n"
+                    "2: eno1: <UP> mtu 1500 state UP "
+                    "link/ether aa:bb:cc:dd:ee:01\n"
+                    "3: eno1.12@eno1: <UP> mtu 1500 state UP "
+                    "link/ether aa:bb:cc:dd:ee:01 "
+                    "vlan protocol 802.1Q id 12\n"
+                    "__MOSVM_IPADDR__\n__MOSVM_END__\n")
+            results = app.discover_vswitches(
+                c, user, transport=lambda h: fake)
+            check("1100 discover fake", results[0]["ok"]
+                  and results[0]["switches"] == 5)
+            c.execute(
+                "INSERT INTO vswitch_labels(host_id,vmnet,label,notes,"
+                "updated_by,updated_at) VALUES(1,12,'Production LAN',"
+                "'VLAN 12','admin','2026-12-17T00:00:00')")
+            c.commit()
+            view = app.build_vswitch_view(c)
+            by_num = {s["vmnet"]: s for s in view["switches"]}
+            check("1100 view merge", by_num[12]["label"] == "Production LAN"
+                  and by_num[12]["uplink_parent"] == "eno1"
+                  and by_num[12]["uplink_vlan"] == "12"
+                  and by_num[12]["vm_count"] == 1
+                  and by_num[12]["vms"][0]["vm_name"] == "web-01"
+                  and view["read_only"])
+            csv_out = app.vswitch_export_csv(view)
+            check("1100 export csv", "Production LAN" in csv_out
+                  and "eno1.12" in csv_out and "web-01" in csv_out)
+    finally:
+        app.DB_PATH, app.DATA_DIR = old_db, old_data
+
+
 if __name__ == "__main__":
     test_parse_vmx(); test_set_vmx_keys(); test_build_vmx(); test_validation()
     test_vmrun_command_quoting(); test_secrets_roundtrip(); test_password_hash()
@@ -3385,7 +3503,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_1100_vswitch_tier1(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

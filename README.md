@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.9.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.10.1**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -75,9 +75,9 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Syslog streaming](docs/screenshots/syslog-dark.png) | ![Telegram](docs/screenshots/telegram-dark.png) |
 
-| Patch compliance & cache | |
+| Patch compliance & cache | Virtual switches (Tier 1) |
 |---|---|
-| ![Patch compliance](docs/screenshots/patch-compliance-dark.png) | |
+| ![Patch compliance](docs/screenshots/patch-compliance-dark.png) | ![Virtual switches](docs/screenshots/vswitch-dark.png) |
 | Host actions — CLI terminal & diagnostics | Host reboot/shutdown safeguards |
 | ![Host actions](docs/screenshots/host-actions-dark.png) | ![Host power](docs/screenshots/host-power-dark.png) |
 
@@ -174,6 +174,13 @@ persists in the `mosvm_mosvm-data` volume.
   (ServerCutText, Ctrl+Shift+C) and a Type text… fallback. Text-only,
   Latin-1; clipboard sync alone needs VMware Tools/a VNC agent.
   A "Ctrl+V pastes here" toggle restores raw Ctrl+V to the guest.
+- **Virtual switches Tier 1 (1.10.0/1.10.1)**: VMnets as switches
+  via **read-only discovery** (`/etc/vmware/networking`,
+  `netmap.conf`, `vmnet-bridge` processes, interface/sub-interface
+  state over SSH): type, uplink/VLAN mapping, subnet/DHCP/NAT,
+  attached VMs/NICs, topology map, filters, CSV/JSON export,
+  MosVM-only display labels. **No host changes, no sudo, no
+  service restarts.**
 - **Patch compliance & cache (1.9.0)**: per-VM OS/version, pending/
   security updates, last patch, reboot-pending, EOL and RAG status
   with SLA policy, waivers, filters, alerts and a charted patch

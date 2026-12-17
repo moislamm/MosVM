@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.9.0"
+VERSION = "1.10.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -96,6 +96,7 @@ HELP = {
     "Host actions": "Hosts page (host.manage): browser SSH terminal to the host (PTY over the saved SSH credentials, pop-out window, resize, session limits and idle timeout; session start/end audited, transcript recording OFF — metadata only), one-click diagnostics bundle (vmrun/Workstation, processes, CPU/RAM/disk, network, SSH service, journal tail, VM lock files, inventory, datastore usage) with filterable sections, run history and txt/JSON export, service actions (restart VMware services, restart SSH, clear demonstrably stale VM locks), and host reboot/shutdown with safeguards: running VMs listed, optional clean VM shutdown first, typed host-name confirmation, approval flow, maintenance flag set, audit + Telegram/syslog events. Nothing is installed on the host; everything runs over the existing SSH connection. Service/power commands use sudo -n and fail honestly when passwordless sudo is not available.",
     "Syslog streaming": "Stream MosVM audit, task, alert and host/VM events out to one or more syslog destinations (Syslog streaming page, settings.manage). Each destination has host/port, UDP, TCP or TLS transport, RFC 5424 (with structured data) or CEF format, facility, minimum severity, event sources and action/VM/owner filters. Events are queued persistently with retry/backoff and a per-destination queue cap (oldest dropped, counted, when full), so a dead collector never blocks MosVM. Nothing is streamed until an admin adds and enables a destination; use Send test to verify (UDP test success means the datagram was sent — UDP has no acknowledgement). Point it at MosLog, rsyslog, syslog-ng, Splunk, Wazuh or any syslog collector; TCP/TLS use newline framing. Secrets are redacted before formatting and never streamed.",
     "Patch compliance & cache": "Patch compliance (1.9.0) checks guests agentlessly: Linux over SSH to the guest IP (apt/dnf, read-only check), Windows via VMware Tools guest operations running a PowerShell update scan that writes JSON MosVM copies back. Guest credentials come from the encrypted per-VM vault; without them, or when the VM is off/unreachable, status is honestly Unknown. RAG status uses SLA policy (critical/security days, important days), EOL dates and waivers with expiry. The MosVM patch cache (model 2) downloads packages once and serves them to guests on the LAN: point apt/dnf at MosVM as an HTTP proxy, or use the reverse-proxy URL in guest repo config; Windows .msu/.cab files can be pre-fetched/staged with SHA-256 verification, but MosVM is not a WSUS server and does not speak the WSUS protocol. Cache is OFF by default with a conservative 1 GB cap — the MosVM VM disk is tight, so raise the cap only with headroom or mount NAS storage into the container and set that path. Remediation is OFF by default, snapshots first, respects maintenance/change windows, needs approval for critical/production-tagged VMs, reboots only if needed and requested, re-checks afterwards, and offers snapshot rollback. Dry-run never contacts the guest.",
+    "Virtual switches (Tier 1)": "Networks page, read-only discovery: MosVM reads /etc/vmware/networking plus interface/sub-interface state over SSH and lists VMnets as virtual switches — type (bridged/custom-bridged/host-only/NAT), uplink interface and VLAN sub-interface, subnet/DHCP/NAT where readable, attached VMs/NICs and a host NIC to sub-interface to switch to VMs topology. Display labels/notes are stored in MosVM only. Tier 1 makes NO host changes: no writes, no sudo, no VMware service restarts. Creating new bridged VMnets would need host sub-interfaces, sudo and VLAN provisioning on your switch/router — not in this tier.",
     "Limits": "Paused VMs still appear in vmrun's running list, so pause state is tracked from MosVM actions. Encrypted VMs, VMs outside the configured VM folder, and guests without VMware Tools have reduced visibility. Hardware edits are backed up on the host as <vmx>.mosvm-backup-<timestamp> before writing.",
 }
 
@@ -2732,6 +2733,13 @@ CREATE TABLE IF NOT EXISTS patch_waivers(id INTEGER PRIMARY KEY,
   status TEXT NOT NULL DEFAULT 'active',
   created_by TEXT NOT NULL DEFAULT '', approved_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS vswitch_labels(host_id INTEGER NOT NULL,
+  vmnet INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(host_id, vmnet));
+CREATE TABLE IF NOT EXISTS vswitch_discovery(host_id INTEGER PRIMARY KEY,
+  data_json TEXT NOT NULL DEFAULT '{}',
+  discovered_at TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS patch_cache_items(id INTEGER PRIMARY KEY,
   cache_key TEXT UNIQUE NOT NULL, url TEXT NOT NULL DEFAULT '',
   filename TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
@@ -10391,6 +10399,351 @@ def patch_scheduler_tick(c, now_local=None):
     threading.Thread(target=_run, daemon=True).start()
 
 
+# ------------------------------------------- vSwitch Tier 1 (1.10.0)
+# READ-ONLY discovery only, as approved: parse /etc/vmware/networking
+# + ip link/addr over SSH, map VMnets to host interfaces/sub-
+# interfaces, show attached VMs and topology. Display labels live in
+# MosVM's DB only. NO host writes, NO sudo, NO service restarts.
+VSWITCH_DISCOVERY_COMMAND = (
+    "cat /etc/vmware/networking 2>/dev/null; "
+    "echo __MOSVM_NETMAP__; cat /etc/vmware/netmap.conf 2>/dev/null; "
+    "echo __MOSVM_VMNETPS__; ps -eo args 2>/dev/null | "
+    "grep -E 'vmnet-(bridge|natd|dhcpd)' | grep -v grep; "
+    "echo __MOSVM_IPLINK__; ip -d -o link show 2>/dev/null; "
+    "echo __MOSVM_IPADDR__; ip -o addr show 2>/dev/null; "
+    "echo __MOSVM_END__")
+
+def parse_vmnet_processes(text):
+    """Pure: vmnet-bridge/natd/dhcpd process args -> switch facts.
+
+    On Linux Workstation, custom bridged VMnets are often absent
+    from /etc/vmware/networking; the running vmnet-bridge process
+    (-n <vmnet> -i<interface>) is the authoritative uplink mapping.
+    """
+    out = {}
+    for line in str(text or "").splitlines():
+        mb = re.search(r"vmnet-bridge\b.*?-n\s*(\d+)\s+-i(\S+)", line)
+        if mb:
+            num = int(mb.group(1))
+            out.setdefault(num, {})["uplink_interface"] = mb.group(2)
+            out[num]["bridge_running"] = True
+            continue
+        mn = re.search(r"vmnet-natd\b.*?(?:-c\s+\S*vmnet(\d+)|"
+                       r"vmnet(\d+))", line)
+        if mn:
+            num = int(mn.group(1) or mn.group(2))
+            out.setdefault(num, {})["nat"] = True
+            continue
+        md = re.search(r"vmnet-dhcpd\b.*?(?:vmnet(\d+))", line)
+        if md:
+            out.setdefault(int(md.group(1)), {})["dhcp"] = True
+    return out
+
+def parse_netmap(text):
+    """Pure: /etc/vmware/netmap.conf -> {vmnet: device}."""
+    out = {}
+    for line in str(text or "").splitlines():
+        m = re.match(r'network(\d+)\.device\s*=\s*"?(\S+?)"?$',
+                     line.strip())
+        if m:
+            out[int(m.group(1))] = m.group(2)
+    return out
+
+def parse_vmware_networking(text):
+    """Pure: /etc/vmware/networking -> {vmnet_number: switch dict}."""
+    raw = {}
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        m = re.match(r"^(?:answer\s+)?VNET_(\d+)_([A-Z_]+)\s+(.+)$", line)
+        if m:
+            raw.setdefault(int(m.group(1)), {})[m.group(2)] = \
+                m.group(3).strip().strip('"')
+    switches = {}
+    for num, kv in raw.items():
+        iface = kv.get("INTERFACE", "")
+        subnet = kv.get("HOSTONLY_SUBNET", "")
+        netmask = kv.get("HOSTONLY_NETMASK", "")
+        dhcp = kv.get("DHCP", "").lower() in ("yes", "true", "1")
+        nat = kv.get("NAT", "").lower() in ("yes", "true", "1")
+        if iface:
+            stype = "bridged" if num == 0 else "custom-bridged"
+        elif nat:
+            stype = "nat"
+        elif subnet:
+            stype = "host-only"
+        elif num == 0:
+            stype = "bridged"
+        elif num == 1:
+            stype = "host-only"
+        elif num == 8:
+            stype = "nat"
+        else:
+            stype = "custom"
+        switches[num] = {
+            "vmnet": num, "name": f"VMnet{num}", "type": stype,
+            "uplink_interface": iface, "subnet": subnet,
+            "netmask": netmask, "dhcp": dhcp, "nat": nat,
+            "virtual_adapter": kv.get(
+                "VIRTUAL_ADAPTER", "").lower() in ("yes", "true", "1"),
+            "raw": kv}
+    return switches
+
+def parse_ip_link(text):
+    """Pure: `ip -d -o link show` -> interface dicts."""
+    ifaces = []
+    for line in str(text or "").splitlines():
+        m = re.match(r"^\d+:\s+([^:@\s]+)(?:@([^:\s]+))?:\s+<([^>]*)>"
+                     r".*?\bmtu\s+(\d+).*?\bstate\s+(\S+)", line)
+        if not m:
+            continue
+        mac = ""
+        mm = re.search(r"link/ether\s+([0-9a-f:]{17})", line, re.I)
+        if mm:
+            mac = mm.group(1)
+        vlan = ""
+        vm = re.search(r"vlan\s+protocol\s+\S+\s+id\s+(\d+)", line)
+        if vm:
+            vlan = vm.group(1)
+        elif "." in m.group(1) and m.group(1).rsplit(".", 1)[1].isdigit():
+            vlan = m.group(1).rsplit(".", 1)[1]
+        master = ""
+        bm = re.search(r"\bmaster\s+(\S+)", line)
+        if bm:
+            master = bm.group(1)
+        ifaces.append({"name": m.group(1), "parent": m.group(2) or "",
+                       "flags": m.group(3), "mtu": int(m.group(4)),
+                       "state": m.group(5), "mac": mac, "vlan_id": vlan,
+                       "master": master,
+                       "is_subinterface": bool(m.group(2) or vlan)})
+    return ifaces
+
+def parse_ip_addr(text):
+    """Pure: `ip -o addr show` -> {iface: [cidr,...]}."""
+    out = {}
+    for line in str(text or "").splitlines():
+        m = re.match(r"^\d+:\s+(\S+)\s+inet6?\s+(\S+)", line)
+        if m:
+            out.setdefault(m.group(1), []).append(m.group(2))
+    return out
+
+def parse_vswitch_discovery(text):
+    parts = {"networking": [], "netmap": [], "vmnetps": [],
+             "iplink": [], "ipaddr": []}
+    cur = "networking"
+    for line in str(text or "").splitlines():
+        if line.strip() == "__MOSVM_NETMAP__":
+            cur = "netmap"
+        elif line.strip() == "__MOSVM_VMNETPS__":
+            cur = "vmnetps"
+        elif line.strip() == "__MOSVM_IPLINK__":
+            cur = "iplink"
+        elif line.strip() == "__MOSVM_IPADDR__":
+            cur = "ipaddr"
+        elif line.strip() == "__MOSVM_END__":
+            cur = None
+        elif cur:
+            parts[cur].append(line)
+    switches = parse_vmware_networking("\n".join(parts["networking"]))
+    for num, device in parse_netmap("\n".join(parts["netmap"])).items():
+        sw = switches.setdefault(num, {
+            "vmnet": num, "name": f"VMnet{num}", "type": "custom",
+            "uplink_interface": "", "subnet": "", "netmask": "",
+            "dhcp": False, "nat": False, "virtual_adapter": False})
+        sw["device"] = device
+    for num, facts in parse_vmnet_processes(
+            "\n".join(parts["vmnetps"])).items():
+        sw = switches.setdefault(num, {
+            "vmnet": num, "name": f"VMnet{num}", "type": "custom",
+            "uplink_interface": "", "subnet": "", "netmask": "",
+            "dhcp": False, "nat": False, "virtual_adapter": False})
+        if facts.get("uplink_interface"):
+            sw["uplink_interface"] = facts["uplink_interface"]
+            sw["type"] = "bridged" if num == 0 else "custom-bridged"
+            sw["bridge_running"] = True
+        if facts.get("nat"):
+            sw["nat"] = True
+            if sw["type"] == "custom":
+                sw["type"] = "nat"
+        if facts.get("dhcp"):
+            sw["dhcp"] = True
+    ifaces = parse_ip_link("\n".join(parts["iplink"]))
+    addrs = parse_ip_addr("\n".join(parts["ipaddr"]))
+    for iface in ifaces:
+        iface["addresses"] = addrs.get(iface["name"], [])
+    return {"switches": switches, "interfaces": ifaces}
+
+def vmnet_for_nic(nic):
+    conn = str((nic or {}).get("connection_type") or "").lower()
+    vnet = str((nic or {}).get("vnet") or "")
+    m = re.search(r"(\d+)", vnet)
+    if conn == "custom" and m:
+        return int(m.group(1))
+    return {"bridged": 0, "hostonly": 1, "host-only": 1,
+            "nat": 8}.get(conn)
+
+def build_vswitch_view(c, host_id=None):
+    """Merge discovery + labels + attached VM NICs. DB-only reads."""
+    hosts = [h for h in list_hosts(c)
+             if host_id is None or str(h["id"]) == str(host_id)]
+    labels = {(r["host_id"], r["vmnet"]): dict(r) for r in c.execute(
+        "SELECT * FROM vswitch_labels").fetchall()}
+    discoveries = {}
+    for r in c.execute("SELECT * FROM vswitch_discovery").fetchall():
+        try:
+            discoveries[r["host_id"]] = {
+                "data": json.loads(r["data_json"] or "{}"),
+                "discovered_at": r["discovered_at"], "error": r["error"]}
+        except Exception:
+            pass
+    attached = {}
+    for r in c.execute("SELECT * FROM vms ORDER BY name COLLATE NOCASE"
+                       ).fetchall():
+        nics = _json_list(r["nics_json"])
+        if not nics and r["network"]:
+            nics = [{"index": 0, "connection_type": r["network"],
+                     "label": r["network"]}]
+        for nic in nics:
+            num = vmnet_for_nic(nic)
+            if num is None:
+                continue
+            attached.setdefault((vm_host_id(r), num), []).append({
+                "vm_id": r["id"], "vm_name": r["name"],
+                "state": r["state"], "folder": r["folder"],
+                "owner": r["owner"], "nic_index": nic.get("index", 0),
+                "address": nic.get("address", ""),
+                "virtual_dev": nic.get("virtual_dev", ""),
+                "connection_type": nic.get("connection_type", "")})
+    out_hosts = []
+    for h in hosts:
+        disc = discoveries.get(h["id"], {})
+        data = disc.get("data") or {}
+        switches = {}
+        for num, sw in (data.get("switches") or {}).items():
+            switches[int(num)] = dict(sw)
+        # Switches referenced by VMs but absent from networking file
+        # still appear (honest: not in host config / not discovered).
+        for (hid, num) in attached:
+            if hid == h["id"] and num not in switches:
+                switches[num] = {
+                    "vmnet": num, "name": f"VMnet{num}",
+                    "type": {0: "bridged", 1: "host-only",
+                             8: "nat"}.get(num, "custom"),
+                    "uplink_interface": "", "subnet": "", "netmask": "",
+                    "dhcp": False, "nat": num == 8,
+                    "virtual_adapter": False,
+                    "not_in_host_config": True}
+        ifaces = {i["name"]: i for i in data.get("interfaces") or []}
+        rows = []
+        for num in sorted(switches):
+            sw = switches[num]
+            label = labels.get((h["id"], num), {})
+            uplink = sw.get("uplink_interface") or ""
+            iface = ifaces.get(uplink, {})
+            rows.append({
+                **sw, "host_id": h["id"],
+                "host_name": h["name"] or h["address"],
+                "label": label.get("label") or sw["name"],
+                "notes": label.get("notes") or "",
+                "uplink_parent": iface.get("parent", ""),
+                "uplink_vlan": iface.get("vlan_id", ""),
+                "uplink_state": iface.get("state", ""),
+                "uplink_mtu": iface.get("mtu"),
+                "uplink_addresses": iface.get("addresses", []),
+                "vms": attached.get((h["id"], num), []),
+                "vm_count": len(attached.get((h["id"], num), [])),
+                "running_count": sum(
+                    1 for v in attached.get((h["id"], num), [])
+                    if v["state"] == "running")})
+        out_hosts.append({
+            "host_id": h["id"], "host_name": h["name"] or h["address"],
+            "address": h["address"], "configured": bool(h["configured"]),
+            "discovered_at": disc.get("discovered_at", ""),
+            "discovery_error": disc.get("error", ""),
+            "interfaces": data.get("interfaces") or [],
+            "switches": rows})
+    return {"hosts": out_hosts,
+            "switches": [s for h in out_hosts for s in h["switches"]],
+            "read_only": True,
+            "note": "Tier 1 read-only discovery: MosVM reads "
+                    "/etc/vmware/networking and interface state over "
+                    "SSH. No host writes, no sudo, no service restarts. "
+                    "Labels are stored in MosVM only."}
+
+def discover_vswitches(c, user, host_id=None, ip="", transport=None):
+    """Read-only SSH discovery per host. Never writes to the host."""
+    results = []
+    for h in list_hosts(c):
+        if host_id is not None and str(h["id"]) != str(host_id):
+            continue
+        if not h["configured"]:
+            results.append({"host_id": h["id"], "ok": False,
+                            "error": "host not configured"})
+            continue
+        try:
+            if transport is not None:
+                text = transport(h)
+            else:
+                row, cfg = require_host(c, h["id"])
+                client = None
+                try:
+                    client, fingerprint = ssh_connect(cfg)
+                    note_fingerprint(c, cfg, fingerprint,
+                                     cfg.get("host_id"))
+                    rc, out, err = ssh_exec(
+                        client, VSWITCH_DISCOVERY_COMMAND, timeout=30)
+                    text = out
+                finally:
+                    if client:
+                        client.close()
+            data = parse_vswitch_discovery(text)
+            # JSON keys must be strings.
+            data["switches"] = {str(k): v for k, v in
+                                data["switches"].items()}
+            c.execute(
+                "INSERT INTO vswitch_discovery(host_id,data_json,"
+                "discovered_at,error) VALUES(?,?,?,'') "
+                "ON CONFLICT(host_id) DO UPDATE SET "
+                "data_json=excluded.data_json,"
+                "discovered_at=excluded.discovered_at,error=''",
+                (h["id"], json.dumps(data), now_iso()))
+            audit(c, user["username"], "vswitch.discover",
+                  h["name"] or h["address"],
+                  f"read-only: {len(data['switches'])} VMnet(s), "
+                  f"{len(data['interfaces'])} interface(s)", ip)
+            c.commit()
+            results.append({"host_id": h["id"], "ok": True,
+                            "switches": len(data["switches"]),
+                            "interfaces": len(data["interfaces"])})
+        except Exception as exc:
+            msg = exc.message if isinstance(exc, ApiError) else str(exc)
+            c.execute(
+                "INSERT INTO vswitch_discovery(host_id,data_json,"
+                "discovered_at,error) VALUES(?,'{}',?,?) "
+                "ON CONFLICT(host_id) DO UPDATE SET error=excluded.error",
+                (h["id"], now_iso(), msg[:500]))
+            c.commit()
+            results.append({"host_id": h["id"], "ok": False,
+                            "error": msg})
+    return results
+
+def vswitch_export_csv(view):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Host", "VMnet", "Label", "Type", "Uplink interface",
+                "Parent NIC", "VLAN", "Subnet", "Netmask", "DHCP",
+                "NAT", "VMs", "Running", "Attached VMs", "Notes"])
+    for s in view["switches"]:
+        w.writerow([s["host_name"], s["name"], s["label"], s["type"],
+                    s["uplink_interface"], s["uplink_parent"],
+                    s["uplink_vlan"], s["subnet"], s["netmask"],
+                    "yes" if s["dhcp"] else "no",
+                    "yes" if s["nat"] else "no", s["vm_count"],
+                    s["running_count"],
+                    "; ".join(v["vm_name"] for v in s["vms"]),
+                    s["notes"]])
+    return buf.getvalue()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "MosVM/" + VERSION
 
@@ -11300,24 +11653,57 @@ class Handler(BaseHTTPRequestHandler):
                 "settings": app_settings(c)})
         if path == "/api/networks" and m == "GET":
             self.require_perm(c, "vms.view")
-            groups = {}
-            for r in c.execute("SELECT * FROM vms ORDER BY name "
-                               "COLLATE NOCASE").fetchall():
-                nics = _json_list(r["nics_json"])
-                if not nics and r["network"]:
-                    nics = [{"index": 0, "label": r["network"],
-                             "connection_type": r["network"]}]
-                for nic in nics:
-                    label = nic.get("label") or nic.get("connection_type") \
-                        or "unknown"
-                    groups.setdefault(label, []).append({
-                        "vm_id": r["id"], "vm_name": r["name"],
-                        "state": r["state"], "host_id": vm_host_id(r),
-                        "nic_index": nic.get("index", 0),
-                        "address": nic.get("address", ""),
-                        "virtual_dev": nic.get("virtual_dev", "")})
-            return self.send_json(200, {"networks": [
-                {"label": k, "vms": v} for k, v in sorted(groups.items())]})
+            view = build_vswitch_view(
+                c, int(params["host_id"]) if params.get("host_id")
+                and params["host_id"].isdigit() else None)
+            # Back-compat grouping for older clients.
+            view["networks"] = [
+                {"label": s["label"], "vms": [
+                    {**v, "host_id": s["host_id"]}
+                    for v in s["vms"]]} for s in view["switches"]]
+            return self.send_json(200, view)
+        if path == "/api/networks/discover" and m == "POST":
+            self.require_perm(c, "host.manage")
+            results = discover_vswitches(
+                c, user,
+                int(body["host_id"]) if body.get("host_id") else None,
+                ip=self.client_ip())
+            return self.send_json(200, {"ok": True, "results": results,
+                                        **build_vswitch_view(c)})
+        if path == "/api/networks/label" and m == "POST":
+            self.require_perm(c, "host.manage")
+            host_id = int(body.get("host_id") or 1)
+            vmnet = _int_range(body.get("vmnet"), 0, 255, "vmnet")
+            label = str(body.get("label") or "").strip()[:80]
+            notes = str(body.get("notes") or "").strip()[:500]
+            c.execute(
+                "INSERT INTO vswitch_labels(host_id,vmnet,label,notes,"
+                "updated_by,updated_at) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(host_id,vmnet) DO UPDATE SET "
+                "label=excluded.label,notes=excluded.notes,"
+                "updated_by=excluded.updated_by,"
+                "updated_at=excluded.updated_at",
+                (host_id, vmnet, label, notes, user["username"],
+                 now_iso()))
+            audit(c, user["username"], "vswitch.label",
+                  f"VMnet{vmnet}",
+                  f"label set in MosVM only: {label or '(cleared)'}",
+                  self.client_ip())
+            c.commit()
+            return self.send_json(200, {"ok": True,
+                                        **build_vswitch_view(c)})
+        if path == "/api/networks/export" and m == "GET":
+            self.require_perm(c, "vms.view")
+            view = build_vswitch_view(c)
+            if params.get("format") == "json":
+                return self.send_bytes(
+                    200, json.dumps(view, indent=2), "application/json",
+                    {"Content-Disposition":
+                     'attachment; filename="mosvm-vswitches.json"'})
+            return self.send_bytes(
+                200, vswitch_export_csv(view), "text/csv",
+                {"Content-Disposition":
+                 'attachment; filename="mosvm-vswitches.csv"'})
         if path == "/api/autostart" and m == "GET":
             self.require_perm(c, "vms.view")
             out = []
