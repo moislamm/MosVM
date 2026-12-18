@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.12.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.12.1**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -84,6 +84,7 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 | ![Patch compliance](docs/screenshots/patch-compliance-dark.png) | ![Virtual switches](docs/screenshots/vswitch-dark.png) |
 | Live patch progress | |
 | ![Live patch progress](docs/screenshots/patch-live-progress-dark.png) | ![Snapshot progress](docs/screenshots/patch-snapshot-progress-dark.png) |
+| ![Running-operations banner](docs/screenshots/ops-banner-dark.png) | ![Patch banner + live card](docs/screenshots/patch-live-banner-dark.png) |
 | Host actions — CLI terminal & diagnostics | Host reboot/shutdown safeguards |
 | ![Host actions](docs/screenshots/host-actions-dark.png) | ![Host power](docs/screenshots/host-power-dark.png) |
 
@@ -137,6 +138,14 @@ persists in the `mosvm_mosvm-data` volume.
   bottom tasks & audit pane. MosSuite themes: Daylight, Midnight Teal,
   Graphite Violet; suite-style login; app icon throughout.
 
+- **Running-operations banner (1.12.1)**: any patch/power/clone/snapshot
+  operation shows a live banner under the header on **every** page
+  (desktop + mobile) with stage, progress bar, elapsed/ETA and
+  **View patch progress / View task** links, polling every 2s while
+  work runs. Patch remediation's guest reboot no longer blocks on
+  its own running task, apt uses `--with-new-pkgs` so kept-back
+  packages needing new dependencies install, and a failed reboot
+  after a successful patch is a warning, not a failed patch.
 - **PWA / mobile app (1.12.0)**: same codebase and container — install
   MosVM on your phone (manifest + service worker + 192/512/maskable
   icons), full-screen with a bottom nav (**Home / VMs / Wall / Alerts /

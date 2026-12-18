@@ -2397,7 +2397,7 @@ def test_143_clone_display_name():
     check("143 vmx displayName repaired",
           app.parse_vmx(store["/vm/boooo/boooo.vmx"]).get("displayname")
           == "boooo" and bool(backup))
-    check("143 version", app.VERSION == "1.12.0")
+    check("143 version", app.VERSION == "1.12.1")
 
 def test_144_clone_custom_vmnet():
     """1.4.4: provision clone sent network/vmnet but execute_clone
@@ -2469,7 +2469,7 @@ def test_144_clone_custom_vmnet():
     html = (Path(__file__).resolve().parent.parent
             / "index.html").read_text()
     check("144 ui keep source", "Keep source network" in html)
-    check("144 version", app.VERSION == "1.12.0")
+    check("144 version", app.VERSION == "1.12.1")
 
 def test_145_inspector_collapse():
     """1.4.5: right inspector collapsible like left sidebar."""
@@ -2485,7 +2485,7 @@ def test_145_inspector_collapse():
         check(f"145 ui {needle[:32]}", needle in html)
     check("145 console preserved comment",
           "live console session/canvas survives" in html)
-    check("145 version", app.VERSION == "1.12.0")
+    check("145 version", app.VERSION == "1.12.1")
 
 def test_146_path_browser():
     """1.4.6: remote path browser listing/filter/mkdir safety."""
@@ -2509,7 +2509,7 @@ def test_146_path_browser():
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["browse-path","openPathPicker","/api/host/browse","Create folder","Use this folder"]:
         check(f"146 ui {needle}",needle in html)
-    check("146 version",app.VERSION == "1.12.0")
+    check("146 version",app.VERSION == "1.12.1")
 
 
 def test_147_filters():
@@ -2545,9 +2545,9 @@ def test_147_filters():
                    "filterBar('alerts'","filterBar('reports'",
                    "filterBar('schedRuns'","filterBar('polRuns'",
                    "filterBar('backupRuns'","Clear all","Save view",
-                   "Export filtered CSV","v=1.12.0"]:
+                   "Export filtered CSV","v=1.12.1"]:
         check(f"147 ui {needle}", needle in html)
-    check("147 version", app.VERSION == "1.12.0")
+    check("147 version", app.VERSION == "1.12.1")
 
 def test_148_telegram():
     check("148 quiet wrap", app.in_quiet_hours("22:00","07:00",
@@ -2576,9 +2576,9 @@ def test_148_telegram():
           and b'"chat_id": "42"' in sent[0][1])
     html=(Path(__file__).resolve().parent.parent/"index.html").read_text()
     for needle in ["Telegram notifications","My Telegram notifications",
-                   "Send test message","Preview template","v=1.12.0"]:
+                   "Send test message","Preview template","v=1.12.1"]:
         check(f"148 ui {needle}", needle in html)
-    check("148 version", app.VERSION == "1.12.0")
+    check("148 version", app.VERSION == "1.12.1")
 
 
 def test_149_popout_console():
@@ -2682,9 +2682,9 @@ def test_149_popout_console():
                    "blocked the console pop-out",
                    "document.title=vm.name", "popout-power-cycle",
                    "popout-connect", "popout-cad", "popout-fullscreen",
-                   "Operate permission required", "v=1.12.0"):
+                   "Operate permission required", "v=1.12.1"):
         check(f"149 ui {needle}", needle in html)
-    check("149 version", app.VERSION == "1.12.0")
+    check("149 version", app.VERSION == "1.12.1")
 
 def test_1410_state_key_collision():
     """1.4.10: scoped list filters must not overwrite VM filters.
@@ -2736,7 +2736,7 @@ def test_1410_state_key_collision():
           "String(f.q||'').trim()" in html)
     check("1410 centre error boundary",
           "This view failed to render" in html)
-    check("1410 version", app.VERSION == "1.12.0")
+    check("1410 version", app.VERSION == "1.12.1")
 
 
 def test_150_syslog():
@@ -2884,9 +2884,9 @@ def test_150_syslog():
             / "index.html").read_text()
     for needle in ("Syslog streaming", "viewSyslog", "syslogForm",
                    "Send test", "Event sources", "Queue cap",
-                   "Delivery history", "v=1.12.0"):
+                   "Delivery history", "v=1.12.1"):
         check(f"150 ui {needle}", needle in html)
-    check("150 version", app.VERSION == "1.12.0")
+    check("150 version", app.VERSION == "1.12.1")
 
 
 def test_160_palette_shortcuts_clipboard():
@@ -2905,7 +2905,7 @@ def test_160_palette_shortcuts_clipboard():
                    "ServerCutText", "ClientCutText",
                    "Paste to guest", "Type text", "Copy guest clipboard",
                    "pane-paste", "popout-paste", "console-paste",
-                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.12.0"):
+                   "Ctrl+Shift+V", "Ctrl+Shift+C", "v=1.12.1"):
         check(f"160 ui {needle}", needle in html)
     # Palette commands are RBAC-filtered with the same checks as menus
     for needle in ("vmCan(v,'operate')", "vmCan(v,'delete')",
@@ -2920,7 +2920,7 @@ def test_160_palette_shortcuts_clipboard():
     check("160 shortcut typing guard",
           "const typing=inConsole" in html
           and "if(typing||S.modalOpen||PALETTE.open" in html)
-    check("160 version", app.VERSION == "1.12.0")
+    check("160 version", app.VERSION == "1.12.1")
     node = shutil.which("node")
     if node:
         script = _re.search(r"<script>(.*)</script>", html, _re.S).group(1)
@@ -2970,7 +2970,7 @@ def test_161_ctrl_v_paste_cli():
                    "works in CLI guests",
                    "sendCutText(t,{quiet:true})",
                    "typeText(t,{quiet:true})",
-                   "v=1.12.0"):
+                   "v=1.12.1"):
         check(f"161 ui {needle}", needle in html)
     # Plain Ctrl+V intercepted only when setting on; Ctrl+Shift+V/C
     # always; no blanket Ctrl interception (Ctrl+C reaches guest)
@@ -2982,7 +2982,7 @@ def test_161_ctrl_v_paste_cli():
     check("161 paste box uses smart paste",
           "return this.pasteSmart(entered)" in html
           and "return this.pasteSmart(text)" in html)
-    check("161 version", app.VERSION == "1.12.0")
+    check("161 version", app.VERSION == "1.12.1")
 
 
 def test_170_host_actions():
@@ -2995,7 +2995,7 @@ def test_170_host_actions():
                    "host-terminal", "Run diagnostics", "Export txt",
                    "Clear stale VM locks", "Reboot host",
                    "Type host name exactly", "transcript recording is",
-                   "host-power", "diagQ", "v=1.12.0"):
+                   "host-power", "diagQ", "v=1.12.1"):
         check(f"170 ui {needle}", needle in html)
     check("170 rbac host.manage vm-admin",
           "host.manage" in app.role_permissions("VM Admin")
@@ -3110,7 +3110,7 @@ def test_170_host_actions():
                   and ev["severity"] == "critical")
         finally:
             app.ssh_exec = orig_exec
-    check("170 version", app.VERSION == "1.12.0")
+    check("170 version", app.VERSION == "1.12.1")
 
 
 def test_180_enterprise_reports():
@@ -3120,7 +3120,7 @@ def test_180_enterprise_reports():
     for needle in ("Enterprise report builder", "reportChartSvg",
                    "data-report-opt", "data-report-section",
                    "My saved report templates", "report-apply",
-                   "v=1.12.0"):
+                   "v=1.12.1"):
         check(f"180 ui {needle}", needle in html)
     opts = app.normalize_report_options(
         {"theme": "bogus", "palette": "sunset", "page_size": "Letter",
@@ -3217,7 +3217,7 @@ def test_180_enterprise_reports():
           and "VMs by group" in cb_titles, str(cb_titles))
     # CSV carries KPIs.
     check("180 csv kpis", "Virtual machines" in app.report_csv(report))
-    check("180 version", app.VERSION == "1.12.0")
+    check("180 version", app.VERSION == "1.12.1")
 
 
 def test_190_patch_compliance_cache():
@@ -3228,9 +3228,9 @@ def test_190_patch_compliance_cache():
     for needle in ("Patch compliance", "patch-check", "patch-remediate",
                    "patch-cache-prune", "patchPrefetchForm",
                    "MosVM patch cache (model 2)", "not a WSUS server",
-                   "patch_compliance", "v=1.12.0"):
+                   "patch_compliance", "v=1.12.1"):
         check(f"190 ui {needle}", needle in html)
-    check("190 version", app.VERSION == "1.12.0")
+    check("190 version", app.VERSION == "1.12.1")
     check("190 perms", "patch.view" in app.role_permissions("Operator")
           and "patch.manage" in app.role_permissions("VM Admin")
           and "patch.manage" not in app.role_permissions("Operator"))
@@ -3383,9 +3383,9 @@ def test_1100_vswitch_tier1():
     html = (Path(__file__).resolve().parent.parent / "index.html").read_text()
     for needle in ("Virtual switches", "vswitch-discover",
                    "Tier 1 read-only", "Topology", "vswitchLabelForm",
-                   "/api/networks/export", "v=1.12.0"):
+                   "/api/networks/export", "v=1.12.1"):
         check(f"1100 ui {needle}", needle in html)
-    check("1100 version", app.VERSION == "1.12.0")
+    check("1100 version", app.VERSION == "1.12.1")
     check("1101 bridge process parse",
           app.parse_vmnet_processes(
               "/usr/bin/vmnet-bridge -s 6 -n 12 -ieno1.12\n"
@@ -3521,8 +3521,8 @@ def test_1102_manage_groups():
                    "manage-group-body", "tree-sec-head.sub",
                    "mosvm-tree-sections"):
         check(f"1102 {needle}", needle in html)
-    check("1102 version", app.VERSION == "1.12.0")
-    check("1102 icon cache-bust", "v=1.12.0" in html)
+    check("1102 version", app.VERSION == "1.12.1")
+    check("1102 icon cache-bust", "v=1.12.1" in html)
 
 
 def test_1103_api_object_body_and_vault_save():
@@ -3543,8 +3543,8 @@ def test_1103_api_object_body_and_vault_save():
                    "/api/patch/waivers", "/api/patch/settings",
                    "/api/patch/cache/prefetch", "/api/patch/cache/prune"):
         check(f"1103 patch route {needle}", needle in html)
-    check("1103 version", app.VERSION == "1.12.0")
-    check("1103 icon cache-bust", "v=1.12.0" in html)
+    check("1103 version", app.VERSION == "1.12.1")
+    check("1103 icon cache-bust", "v=1.12.1" in html)
 
 
 def test_1110_live_patch_progress():
@@ -3554,9 +3554,9 @@ def test_1110_live_patch_progress():
     for needle in ("Live patch progress", "patchLiveHtml",
                    "patch-output", "patch-cancel", "schedulePatchPoll",
                    "Cancel unavailable at this stage", "ETA",
-                   "v=1.12.0"):
+                   "v=1.12.1"):
         check(f"1110 ui {needle}", needle in html)
-    check("1110 version", app.VERSION == "1.12.0")
+    check("1110 version", app.VERSION == "1.12.1")
     apt = app.parse_patch_progress(
         "Get:3 http://archive.ubuntu.com/ubuntu noble-updates/main "
         "amd64 openssl amd64 3.0.13 [1,234 kB]")
@@ -3896,7 +3896,7 @@ def test_1111_snapshot_timeout_and_prepatch_reuse():
                   "snapshot_timeout_minutes" in html
                   and "prepatch_reuse_hours" in html
                   and "will reuse pre-patch snapshot" in html
-                  and "v=1.12.0" in html)
+                  and "v=1.12.1" in html)
     finally:
         for k, v in orig.items():
             setattr(app, k, v)
@@ -3908,9 +3908,9 @@ def test_1112_sudo_stdin_and_honest_progress():
     html = (Path(app.APP_DIR) / "index.html").read_text()
     for needle in ("indeterminate", "mosvm-indeterminate",
                    "typically ~", "taskProgressHtml", "patchBarHtml",
-                   "progressLabel", "v=1.12.0"):
+                   "progressLabel", "v=1.12.1"):
         check(f"1112 ui {needle}", needle in html)
-    check("1112 version", app.VERSION == "1.12.0")
+    check("1112 version", app.VERSION == "1.12.1")
     # Command builder: password never in command, modes correct.
     cmd_pw = app.linux_patch_command("apt", "http://cache:8092",
                                      "password")
@@ -4320,9 +4320,9 @@ def test_1114_patch_cache_allowlist_defaults_and_blocked():
     html = (Path(app.APP_DIR) / "index.html").read_text()
     for needle in ("patch-cache-allow-host", "patchAllowlistForm",
                    "Blocked upstream host", "Allow ${esc(b.host)}",
-                   "v=1.12.0"):
+                   "v=1.12.1"):
         check(f"1114 UI {needle}", needle in html)
-    check("1114 version", app.VERSION == "1.12.0")
+    check("1114 version", app.VERSION == "1.12.1")
     # Migration + blocked-host record + add/remove, on a temp DB whose
     # allowlist starts as the old pre-1.11.4 list.
     old_db, old_data = app.DB_PATH, app.DATA_DIR
@@ -4372,8 +4372,152 @@ def test_1114_patch_cache_allowlist_defaults_and_blocked():
         app.DB_PATH, app.DATA_DIR = old_db, old_data
 
 
+
+def test_1121_patch_reboot_selfblock_and_ops_banner():
+    """1.12.1: patch remediation reboot must not block on its own
+    running task; running operations visible on every page."""
+    html = (Path(app.APP_DIR) / "index.html").read_text()
+    for needle in ("opsBanner", "renderOpsBanner", "pollOps",
+                   "/api/running-operations", "View patch progress",
+                   "View running task", "Patch starting"):
+        check(f"1121 ui {needle}", needle in html)
+    check("1121 live card before summary",
+          "return live+busy+summary" in html)
+    check("1121 apt with-new-pkgs",
+          "--with-new-pkgs" in app.linux_patch_command("apt", "", "root"))
+    check("1121 kept-back parse",
+          app.patch_kept_back_packages(
+              "The following packages have been kept back:\n"
+              "  fwupd linux-firmware\n0 upgraded\n")
+          == ["fwupd", "linux-firmware"]
+          and app.patch_kept_back_packages("all done") == [])
+
+    old_db, old_data = app.DB_PATH, app.DATA_DIR
+    tmp = Path(tempfile.mkdtemp(prefix="mosvm-1121-"))
+    app.DB_PATH = tmp / "mosvm.db"
+    app.DATA_DIR = tmp
+    orig = {k: getattr(app, k) for k in
+            ("patch_transport_linux", "execute_snapshot_op",
+             "refresh_vm_snapshots_live", "execute_vm_action")}
+    try:
+        app.init_db()
+        with app.connect() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO hosts(id,name,address,configured) "
+                "VALUES(1,'demo-host','192.0.2.10',1)")
+            cur = c.execute(
+                "INSERT INTO vms(vmx_path,host_id,name,guest_os,state,ip,"
+                "folder,owner,tags,guest_user_enc,guest_pass_enc,"
+                "snapshots_json) VALUES('/vm/demo/demo.vmx',1,'demo-vm',"
+                "'ubuntu-64','running','10.0.0.5','Labs','ops','[]',?,?,"
+                "'[]')",
+                (app.encrypt_secret("demo"),
+                 app.encrypt_secret("demo-pass")))
+            vm_id = cur.lastrowid
+            c.commit()
+            vm = c.execute("SELECT * FROM vms WHERE id=?",
+                           (vm_id,)).fetchone()
+            user = {"username": "admin", "role": "Super Admin"}
+
+            # Guard: own task excluded, other task still blocks and
+            # the message names the task id.
+            own = app.create_task(c, "patch", vm, "remediate", "admin",
+                                  "Patch remediate demo-vm")
+            app.ensure_no_running_task(c, vm, "power/clone operation",
+                                       exclude_task_id=own)
+            check("1121 guard excludes own task", True)
+            try:
+                app.ensure_no_running_task(c, vm, "power/clone operation")
+                check("1121 guard blocks without exclusion", False)
+            except app.ApiError as e:
+                check("1121 guard blocks without exclusion",
+                      e.status == 409 and f"Task #{own}" in e.message,
+                      e.message)
+            c.execute("UPDATE tasks SET status='success' WHERE id=?",
+                      (own,))
+            c.commit()
+
+            # Full remediation with reboot pending: reboot step gets
+            # exclude_task_id=<the run's task>, run succeeds.
+            app.set_setting(c, "patch_remediate_enabled", "1")
+            c.commit()
+            app.execute_snapshot_op = lambda *a, **k: {"ok": True}
+            app.refresh_vm_snapshots_live = lambda c_, vm_: []
+            check_out = ("__MOSVM_OS__\nNAME=\"Ubuntu\"\nID=ubuntu\n"
+                         "VERSION_ID=\"24.04\"\n__MOSVM_PM__\napt\n"
+                         "fwupd/noble-updates 2.0 amd64 [upgradable]\n"
+                         "__MOSVM_REBOOT__\nyes\n__MOSVM_LASTPATCH__\n"
+                         "__MOSVM_END__\n")
+            def fake(vm_, u, p, command, timeout=180, on_line=None,
+                     cancel_check=None, stdin_data=None):
+                if command == "sudo -n true":
+                    return 0, "", ""
+                if "apt-get" in command:
+                    return 0, ("The following packages have been kept "
+                               "back:\n  fwupd linux-firmware\n"
+                               "0 upgraded\n"), ""
+                return 0, check_out, ""
+            app.patch_transport_linux = fake
+            seen = {}
+            def fake_action(c_, u_, vm_, action, ip="",
+                            override_reason="",
+                            bypass_maintenance=False,
+                            exclude_task_id=None):
+                seen.update(action=action,
+                            exclude_task_id=exclude_task_id)
+                # The real guard with this exclusion must pass even
+                # though the patch task is running right now.
+                app.ensure_no_running_task(
+                    c_, vm_, "power/clone operation",
+                    exclude_task_id=exclude_task_id)
+                return {"ok": True, "message": "restart completed"}
+            app.execute_vm_action = fake_action
+            rem = app.execute_patch_remediation(
+                c, user, vm, {"override_reason": "test",
+                              "reboot_if_needed": True, "wait_s": 0})
+            check("1121 remediation reboot not self-blocked",
+                  rem["ok"] and rem["rebooted"]
+                  and seen["action"] == "restart"
+                  and seen["exclude_task_id"] == rem["task_id"],
+                  str((rem, seen)))
+            check("1121 kept-back surfaced",
+                  rem["kept_back"] == ["fwupd", "linux-firmware"]
+                  and "kept back" in rem["message"], rem["message"])
+
+            # Reboot failure is a warning, not a failed patch.
+            def failing_action(c_, u_, vm_, action, ip="",
+                               override_reason="",
+                               bypass_maintenance=False,
+                               exclude_task_id=None):
+                raise app.ApiError(502, "vmrun restart failed (demo)")
+            app.execute_vm_action = failing_action
+            rem2 = app.execute_patch_remediation(
+                c, user, vm, {"override_reason": "test",
+                              "reboot_if_needed": True, "wait_s": 0})
+            check("1121 reboot failure non-fatal",
+                  rem2["ok"] and not rem2["rebooted"]
+                  and "reboot failed" in rem2["message"]
+                  and "manually" in rem2["message"], rem2["message"])
+
+            # Running-operations payload for the banner.
+            run_id, task_id = app._patch_start_run(
+                c, user, vm, "remediate", snapshot_name="snap-y")
+            ops = app.running_operations(c, user)
+            check("1121 running operations payload",
+                  any(t["id"] == task_id for t in ops["tasks"])
+                  and any(r["id"] == run_id for r in ops["patch_runs"]))
+            viewer = {"username": "v", "role": "Viewer"}
+            ops_v = app.running_operations(c, viewer)
+            check("1121 running ops patch detail RBAC",
+                  ops_v["patch_runs"] == []
+                  or "patch.view" in app.role_permissions("Viewer"))
+    finally:
+        for k, v in orig.items():
+            setattr(app, k, v)
+        app.DB_PATH, app.DATA_DIR = old_db, old_data
+
 def test_1120_pwa():
-    check("1120 version", app.VERSION == "1.12.0")
+    check("1120 version", app.VERSION == "1.12.1")
     m = app.PWA_MANIFEST
     check("1120 manifest standalone", m["display"] == "standalone"
           and m["start_url"] == "/" and m["short_name"] == "MosVM")
@@ -4387,7 +4531,7 @@ def test_1120_pwa():
         check(f"1120 icon asset {name}", data[:8] == b"\x89PNG\r\n\x1a\n"
               and len(data) > 10000)
     sw = app.pwa_service_worker().decode()
-    check("1120 sw versioned cache", "mosvm-shell-v1.12.0" in sw)
+    check("1120 sw versioned cache", "mosvm-shell-v1.12.1" in sw)
     check("1120 sw never caches api",
           "startsWith('/api/')" in sw and "network only" in sw)
     check("1120 sw offline navigation fallback",
@@ -4404,7 +4548,7 @@ def test_1120_pwa():
                    "optional and off by default",
                    "Telegram remains the primary",
                    "trusted</b> certificate", "Add to Home Screen",
-                   "pwa-push-enable", "max-width:820px", "v=1.12.0"):
+                   "pwa-push-enable", "max-width:820px", "v=1.12.1"):
         check(f"1120 UI {needle}", needle in html)
     src = (Path(app.APP_DIR) / "app.py").read_text()
     for needle in ("/manifest.webmanifest", '"/sw.js"',
@@ -4485,7 +4629,7 @@ if __name__ == "__main__":
     test_scheduler_claim_no_double_run(); test_retention_safety()
     test_alert_dedupe_cooldown(); test_autostart_order_and_boot_detect()
     test_multihost_scoping(); test_api_110()
-    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_1100_vswitch_tier1(); test_1102_manage_groups(); test_1103_api_object_body_and_vault_save(); test_1110_live_patch_progress(); test_1111_snapshot_timeout_and_prepatch_reuse(); test_1112_sudo_stdin_and_honest_progress(); test_1113_patch_cache_proxy_endpoint_and_connect(); test_1114_patch_cache_allowlist_defaults_and_blocked(); test_1120_pwa(); test_history_trend()
+    test_thumbnails(); test_131_lock_clone_thumb(); test_132_stale_tasks(); test_133_vnc_reapply(); test_134_console_ws_http11(); test_135_insert_alignment_and_linked_clone(); test_136_inventory_registration(); test_137_sticky_header_compact_menu(); test_138_disk_label(); test_139_icon_full(); test_1310_icon_padding(); test_1311_icon_asset_complete(); test_139_folder_reconcile(); test_140_wall_multi_console(); test_141_console_sidebar_bottom(); test_142_tree_sections(); test_143_clone_display_name(); test_144_clone_custom_vmnet(); test_145_inspector_collapse(); test_146_path_browser(); test_147_filters(); test_148_telegram(); test_149_popout_console(); test_1410_state_key_collision(); test_150_syslog(); test_160_palette_shortcuts_clipboard(); test_161_ctrl_v_paste_cli(); test_170_host_actions(); test_180_enterprise_reports(); test_190_patch_compliance_cache(); test_1100_vswitch_tier1(); test_1102_manage_groups(); test_1103_api_object_body_and_vault_save(); test_1110_live_patch_progress(); test_1111_snapshot_timeout_and_prepatch_reuse(); test_1112_sudo_stdin_and_honest_progress(); test_1113_patch_cache_proxy_endpoint_and_connect(); test_1114_patch_cache_allowlist_defaults_and_blocked(); test_1121_patch_reboot_selfblock_and_ops_banner(); test_1120_pwa(); test_history_trend()
     test_template_deploy_validation(); test_iso_safety(); test_guest_ops()
     test_nic_disk_parse_edit(); test_api_120(); test_vnc_grab()
     test_enterprise_pure(); test_api_130()

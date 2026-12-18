@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.12.0"
+VERSION = "1.12.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -5151,23 +5151,34 @@ def start_vm_resilient(c, client, vmrun, vm, user, ip=""):
         time.sleep(3)
     return False, "", last
 
-def ensure_no_running_task(c, vm, what="operation"):
+def ensure_no_running_task(c, vm, what="operation",
+                           exclude_task_id=None):
     # Expire orphaned locks first so a dead task never blocks forever.
     try:
         reconcile_stale_tasks(c)
     except Exception:
         pass
-    row = c.execute(
-        "SELECT id,kind,action,requested_by,created_at FROM tasks "
-        "WHERE vm_id=? AND status IN ('running','queued') "
-        "ORDER BY id DESC LIMIT 1",
-        (vm["id"],)).fetchone()
+    # exclude_task_id: a long operation (e.g. patch remediation) that
+    # legitimately drives a sub-step (guest reboot) must not block
+    # itself — its own task row is 'running' for the whole run, so
+    # without the exclusion the reboot always failed with "another
+    # operation is already running ... (patch remediate ...)" naming
+    # itself (1.12.1).
+    sql = ("SELECT id,kind,action,requested_by,created_at FROM tasks "
+           "WHERE vm_id=? AND status IN ('running','queued') ")
+    args = [vm["id"]]
+    if exclude_task_id:
+        sql += "AND id<>? "
+        args.append(int(exclude_task_id))
+    row = c.execute(sql + "ORDER BY id DESC LIMIT 1", args).fetchone()
     if row:
         raise ApiError(409, f"Another {what} is already running on "
                        f"{vm['name']} ({row['kind']} {row['action']} by "
-                       f"{row['requested_by']} since {row['created_at']}) "
-                       "— wait for it to finish, then retry. If it is "
-                       "stuck, an admin can clear it in Tasks → "
+                       f"{row['requested_by']} since {row['created_at']}, "
+                       f"Task #{row['id']}) "
+                       "— wait for it to finish, then retry. Watch it "
+                       "in the running-operations banner or Tasks. If "
+                       "it is stuck, an admin can clear it in Tasks → "
                        "Clear stale operation.")
 
 # --------------------------------------------------------- VM power actions
@@ -5291,9 +5302,15 @@ def _power_cycle(c, client, vmrun, vm, user, task_id, changed, ip=""):
             "vm": public_vm(c, user, fresh)}
 
 def execute_vm_action(c, user, vm, action, ip="", override_reason="",
-                      bypass_maintenance=False):
-    """Run a power action via vmrun. Returns result dict; raises ApiError."""
-    ensure_no_running_task(c, vm, "power/clone operation")
+                      bypass_maintenance=False, exclude_task_id=None):
+    """Run a power action via vmrun. Returns result dict; raises ApiError.
+
+    exclude_task_id lets a parent operation (patch remediation
+    rebooting the guest) exclude its own running task row from the
+    already-running guard instead of blocking itself.
+    """
+    ensure_no_running_task(c, vm, "power/clone operation",
+                           exclude_task_id=exclude_task_id)
     maint_warning = check_maintenance(
         c, user, vm, action, override_reason, bypass_maintenance, ip)
     row, cfg = require_host(c, vm_host_id(vm))
@@ -10727,7 +10744,7 @@ def linux_patch_command(package_manager="apt", proxy_url="",
         "dnf", "yum") else "apt"
     inner = ("dnf -y upgrade" if pm == "dnf" else
              "apt-get update && DEBIAN_FRONTEND=noninteractive "
-             "apt-get -y upgrade")
+             "apt-get -y upgrade --with-new-pkgs")
     env_parts = []
     if proxy_url:
         env_parts += [f"http_proxy={shlex.quote(proxy_url)}",
@@ -10748,6 +10765,13 @@ _SUDO_AUTH_PATTERNS = (
     "not in the sudoers", "not allowed to execute",
     "user is not allowed", "sudo: a terminal is required",
     "sudo: no tty present")
+
+def patch_kept_back_packages(output):
+    """Pure: package names apt reported as kept back, if any."""
+    m = re.search(r"kept back:\s*\n\s*([^\n]+)", str(output or ""))
+    if not m:
+        return []
+    return [x for x in m.group(1).split() if x]
 
 def sudo_auth_failed(output):
     """Pure: guest output looks like a sudo auth/permission failure."""
@@ -11621,24 +11645,46 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
                       "re-checking guest", cancel_safe=True)
         check = execute_patch_check(c, user, vm, ip=ip)
         rebooted = False
+        reboot_note = ""
         row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
         if row["reboot_pending"] and body.get("reboot_if_needed", True):
             prog.stage_to("reboot", 92, "Rebooting guest",
                           cancel_safe=False)
-            execute_vm_action(c, user, vm, "restart", ip,
-                              bypass_maintenance=True)
-            rebooted = True
-            wait_s = max(0, min(300, int(body.get("wait_s", 60))))
-            if wait_s:
-                prog.line(f"Waiting {wait_s}s for guest to return")
-                time.sleep(wait_s)
-            prog.stage_to("recheck", 96, "Re-checking after reboot",
-                          cancel_safe=True)
-            check = execute_patch_check(c, user, vm, ip=ip)
-            row = [r for r in patch_rows(c) if r["vm_id"] == vm["id"]][0]
+            try:
+                # Exclude this run's own task row: it is 'running'
+                # for the whole remediation and must not block the
+                # reboot it is driving (1.12.1 self-block fix).
+                execute_vm_action(c, user, vm, "restart", ip,
+                                  bypass_maintenance=True,
+                                  exclude_task_id=task_id)
+                rebooted = True
+            except Exception as exc:
+                # The patch itself already succeeded; a failed reboot
+                # is a warning to reboot manually, not a failed patch.
+                msg = exc.message if isinstance(exc, ApiError) \
+                    else str(exc)
+                reboot_note = (f"reboot failed ({msg[:200]}); "
+                               "reboot the guest manually; ")
+                prog.line("Guest reboot failed: " + msg[:300])
+            if rebooted:
+                wait_s = max(0, min(300, int(body.get("wait_s", 60))))
+                if wait_s:
+                    prog.line(f"Waiting {wait_s}s for guest to return")
+                    time.sleep(wait_s)
+                prog.stage_to("recheck", 96,
+                              "Re-checking after reboot",
+                              cancel_safe=True)
+                check = execute_patch_check(c, user, vm, ip=ip)
+                row = [r for r in patch_rows(c)
+                       if r["vm_id"] == vm["id"]][0]
+        kept = patch_kept_back_packages(output)
+        kept_note = (f"kept back by apt: {', '.join(kept[:6])} "
+                     "(needs full-upgrade/manual review); "
+                     if kept else "")
         detail = (f"patched; snapshot {snap}"
                   f"{' (reused)' if snap_reused else ''}; "
                   f"{'rebooted; ' if rebooted else ''}"
+                  f"{reboot_note}{kept_note}"
                   f"re-check: {check.get('message', '')}")
         prog.finish("success", detail, str(output))
         audit(c, user["username"], "patch.remediate", vm["name"],
@@ -11646,7 +11692,8 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
         c.commit()
         return {"ok": True, "run_id": run_id, "task_id": task_id,
                 "snapshot_name": snap, "snapshot_reused": snap_reused,
-                "rebooted": rebooted, "patch": row,
+                "rebooted": rebooted, "reboot_note": reboot_note,
+                "kept_back": kept, "patch": row,
                 "rollback": {"snapshot_name": snap,
                              "endpoint": f"/api/patch/vms/{vm['id']}/rollback"},
                 "message": detail}
@@ -11668,6 +11715,25 @@ def execute_patch_remediation(c, user, vm, body=None, ip="",
         c.commit()
         raise ApiError(getattr(exc, "status", 502),
                        detail + f" — rollback snapshot: {snap}")
+
+def running_operations(c, user):
+    """Running/queued tasks + running patch runs for the global
+    running-operations banner (1.12.1). Patch detail only for
+    patch.view holders; task rows are already shown to all signed-in
+    users in the overview/bottom pane."""
+    try:
+        reconcile_stale_tasks(c)
+    except Exception:
+        pass
+    tasks = [task_public(r) for r in c.execute(
+        "SELECT * FROM tasks WHERE status IN ('running','queued') "
+        "ORDER BY id DESC LIMIT 20").fetchall()]
+    runs = []
+    if "patch.view" in role_permissions(user["role"]):
+        runs = [patch_run_public(c, r) for r in c.execute(
+            "SELECT * FROM patch_runs WHERE status='running' "
+            "ORDER BY id DESC LIMIT 20").fetchall()]
+    return {"tasks": tasks, "patch_runs": runs}
 
 def patch_scheduler_tick(c, now_local=None):
     cfg = patch_settings(c)
@@ -13335,6 +13401,8 @@ class Handler(BaseHTTPRequestHandler):
                               (row["id"],)).fetchone()
             return self.send_json(200, {"ok": True, "message": msg,
                                         "task": task_public(fresh)})
+        if path == "/api/running-operations" and m == "GET":
+            return self.send_json(200, running_operations(c, user))
         if path == "/api/tasks" and m == "GET":
             try:
                 reconcile_stale_tasks(c)

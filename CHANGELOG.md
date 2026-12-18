@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.12.1 — patch reboot self-block fix + running-operations banner
+
+- **Root cause of "Another power/clone operation is already running
+  … (patch remediate …)"**: patch remediation's reboot step called
+  the power-action guard, which saw the remediation's own running
+  task row and blocked itself at 92% — after apt had already
+  completed. The reboot now excludes its own task
+  (`exclude_task_id`); other operations still block, and the error
+  now names the blocking Task #.
+- A failed guest reboot after a successful patch is now a warning
+  ("reboot the guest manually"), not a failed patch run.
+- apt remediation uses `apt-get -y upgrade --with-new-pkgs` so
+  packages kept back for new dependencies (e.g. fwupd,
+  linux-firmware) install; anything still kept back is named in
+  the run detail.
+- **Running-operations banner**: live progress was previously only
+  on the Patch page (polling stopped on navigation) with the bottom
+  tasks pane refreshing every 30s, so a fast run could start and
+  finish invisibly. A banner under the header now shows on every
+  page (desktop + mobile) while anything runs — stage, bar,
+  elapsed/ETA, package, Task # — with View patch progress / View
+  task links, polling `/api/running-operations` every 2s while
+  busy (15s idle). Blocked-operation errors offer a
+  "View running task" toast action; the Patch page live card is
+  now first, with a "Patch starting…" placeholder.
+
 ## 1.12.0 — PWA: installable mobile app, offline shell, optional push
 
 - Same codebase/container, desktop unchanged: web app manifest,
@@ -848,8 +874,8 @@ opt-in or read-only until used.
 ## 1.0.0 — 2026-12-15
 
 - First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
-- Agentless SSH/`vmrun -T ws` engine for VMware Workstation  on Linux
-  Workstation; SSH password and private-key auth, encrypted secrets, host-key
+- Agentless SSH/`vmrun -T ws` engine for VMware Workstation 16.2.5 on Linux
+  Linux; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
   `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,

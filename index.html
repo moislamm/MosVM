@@ -2,7 +2,7 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.12.0">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.12.1">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#0f172a">
 <meta name="mobile-web-app-capable" content="yes">
@@ -77,6 +77,12 @@ border-radius:99px;overflow:hidden;min-width:52px}
 .bar i{display:block;height:100%;background:var(--accent)}
 .bar i.hot{background:#f59e0b}.bar i.crit{background:var(--bad)}
 .patch-live{border:1px solid var(--accent);border-radius:12px;padding:12px;margin:10px 0;background:rgba(20,184,166,.06)}
+/* 1.12.1 running-operations banner: visible on every page */
+#opsBanner{display:none}
+#opsBanner.on{display:block;background:rgba(20,184,166,.13);border-bottom:2px solid var(--accent);padding:8px 14px}
+.ops-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:3px 0}
+.ops-row .bar,.ops-row .patch-progress{flex:0 1 220px;min-width:120px}
+.ops-row b{white-space:nowrap}
 .patch-progress{height:16px;background:var(--mosnic-surface-muted);border:1px solid var(--line);border-radius:99px;overflow:hidden}
 .patch-progress i{display:block;height:100%;background:linear-gradient(90deg,#0d9488,#2dd4bf);transition:width .5s ease}
 .bar.indeterminate i,.patch-progress.indeterminate i{width:38%!important;animation:mosvm-indeterminate 1.4s ease-in-out infinite}
@@ -531,7 +537,7 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.12.1" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -581,7 +587,7 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  approvalsRows:null,tasksRows:null,hostDraft:{},permsFor:null,permsRows:null,
  hostFilter:'all',sort:savedSort,schedules:null,scheduleRuns:null,policies:null,policyRuns:null,
  alertsData:null,alertStatus:'open',editingHost:null,editingSchedule:null,
- editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,patch:null,patchFilters:{},patchBusy:false,patchPoll:null,vswitchFilters:{},listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
+ editingPolicy:null,hostsQ:'',schedQ:'',polQ:'',alertQ:'',policyDry:null,telegram:null,tgPreview:'',syslog:null,syslogPreview:'',editingSyslog:null,patch:null,patchFilters:{},patchBusy:false,patchPoll:null,ops:{tasks:[],patch_runs:[]},opsPoll:null,vswitchFilters:{},listFilters:{audit:{},tasks:{},alerts:{},reports:{},schedRuns:{},polRuns:{},backupRuns:{}},filterMeta:{},filterViews:{},
  vmViewMode:(()=>{try{return localStorage.getItem('mosvm-viewmode')||'list'}catch(e){return 'list'}})(),
  thumbBust:0,deployFor:null,isoLib:null,isoHost:null,isoQ:'',isoAttachPath:null,
  networks:null,history:null,historyHours:24,guestInfo:null,guestInfoFor:null,
@@ -635,9 +641,14 @@ const patch=(path,body)=>api(path,{method:'PATCH',body:JSON.stringify(body??{})}
 const del=(path,body)=>api(path,{method:'DELETE',body:body?JSON.stringify(body):undefined});
 const asList=(d,key)=>Array.isArray(d)?d:(d?.[key]||d?.items||[]);
 
-function toast(text,kind=''){const el=document.createElement('div');
- el.className='toast '+kind;el.textContent=text;$('#toasts').appendChild(el);
- setTimeout(()=>el.remove(),kind==='err'?8000:5200);}
+function toast(text,kind='',action=null){const el=document.createElement('div');
+ el.className='toast '+kind;el.textContent=text;
+ if(action){const b=document.createElement('button');
+  b.className='btn sm primary';b.textContent=action.label;
+  b.style.marginLeft='10px';
+  b.onclick=()=>{el.remove();action.fn();};el.appendChild(b);}
+ $('#toasts').appendChild(el);
+ setTimeout(()=>el.remove(),kind==='err'?12000:5200);}
 function actionToast(r,fallback){if(r?.approval_required){
   toast((r.message||'Approval required')+' — request sent to Approvals.','warn');}
  else toast(r?.message||fallback||'Done.');}
@@ -880,7 +891,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.12.1" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -888,7 +899,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.12.1" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -917,7 +928,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.12.1" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -954,6 +965,7 @@ async function enterApp(){
  clearInterval(S.refreshTimer);
  S.refreshTimer=setInterval(()=>{if(!S.modalOpen&&S.user)
   refreshOverview(false).catch(()=>{});},30000);
+ pollOps();
  clearInterval(S.thumbTimer);
  S.thumbTimer=setInterval(()=>{
   if(!S.user||document.hidden||S.modalOpen||portalOpen())return;
@@ -1044,7 +1056,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.12.0" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.12.1" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -1061,6 +1073,7 @@ function renderShell(){const u=S.user||{};
  </header>
  <div class="strip" id="strip"></div>
  <div id="offlineBanner"></div>
+ <div id="opsBanner" role="status" aria-live="polite"></div>
  </div>
  <div class="b1${S.sidebarCollapsed?' sidebar-collapsed':''}${S.inspectorCollapsed?' inspector-collapsed':''}" id="layout">
   <aside class="tree" id="tree"></aside>
@@ -1076,7 +1089,7 @@ function renderShell(){const u=S.user||{};
   </aside>
  </div>
  <nav id="bottomNav" aria-label="Mobile navigation"></nav>`;
- renderBadges();renderStrip();renderTree();renderCentre();renderInspector();renderBottom();renderBottomNav();renderOfflineBanner();
+ renderBadges();renderStrip();renderTree();renderCentre();renderInspector();renderBottom();renderBottomNav();renderOfflineBanner();renderOpsBanner();
  applySidebar();applyInspector();applyBottomHeight();syncHeaderHeight();}
 function applySidebar(){const layout=$('#layout'),t=$('#sidebarToggle');
  if(layout)layout.classList.toggle('sidebar-collapsed',S.sidebarCollapsed);
@@ -2276,7 +2289,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.12.0" alt="Mo">
+   <img src="/icon.png?v=1.12.1" alt="Mo">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2701,7 +2714,7 @@ function reportPreviewHtml(preview,opts){
  let h=`<div class="report-preview" style="--rep-bg:${th.bg};--rep-surface:${th.surface};--rep-muted-surface:${th.mutedSurface};--rep-text:${th.text};--rep-muted:${th.muted};--rep-border:${th.border};--rep-accent:${accent}">`;
  if(opts.sections.cover)h+=`<div class="report-cover">
    <div class="report-bands">${pal.slice(0,5).map(c=>`<i style="background:${c}"></i>`).join('')}</div>
-   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.12.0" alt="">`:''}
+   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.12.1" alt="">`:''}
     <div><b>${esc(opts.company)}</b><span>${esc(opts.logo_text)}</span></div></div>
    <h2>${esc(title)}</h2><div class="report-rule"></div>
    <dl class="report-meta"><dt>Generated</dt><dd>${esc(fmtDate(preview.generated_at))}</dd>
@@ -3356,7 +3369,7 @@ function hostActionsCard(){
 function renderTermPopout(){
  document.title='Host terminal — MosVM';
  $('#app').innerHTML=`<div class="popout">
-  <header class="popout-head"><img src="/icon.png?v=1.12.0" alt="Mo">
+  <header class="popout-head"><img src="/icon.png?v=1.12.1" alt="Mo">
    <div><h1>Host terminal</h1><div class="sub">MosVM · SSH CLI · transcript recording off</div></div>
    <span class="spacer"></span>${themeSwitcher()}
    <button class="btn sm primary" data-act="host-term-connect" data-id="${esc(POPOUT_TERM_ID)}">Connect / reconnect</button>
@@ -3873,6 +3886,56 @@ function viewSyslog(){const d=S.syslog;
   :'<p class="small muted">Nothing streamed yet.</p>');
  return list+form+hist;}
 
+/* ---------- running operations banner (1.12.1) ----------
+   A patch/power/clone operation must be visible wherever you are,
+   not only on its own page: the live patch card previously existed
+   only on the Patch page (polling stopped when you navigated away)
+   and the bottom tasks pane refreshed every 30s, so a fast run
+   could start and finish with nothing visible at all. This banner
+   sits under the header on every page (desktop + mobile), polls a
+   lightweight endpoint every 2s while anything runs (15s idle),
+   and links straight to the patch progress / task. */
+function opsRunning(){return (S.ops?.tasks||[]).length
+ ||(S.ops?.patch_runs||[]).length||S.patchBusy;}
+function renderOpsBanner(){const el=document.getElementById('opsBanner');
+ if(!el)return;
+ const runs=S.ops?.patch_runs||[],tasks=S.ops?.tasks||[];
+ const runTaskIds=new Set(runs.map(r=>String(r.task_id)));
+ const other=tasks.filter(t=>!runTaskIds.has(String(t.id)));
+ if(!runs.length&&!other.length&&!S.patchBusy){
+  el.className='';el.innerHTML='';syncHeaderHeight();return;}
+ let html='';
+ for(const r of runs){
+  html+=`<div class="ops-row"><span class="spin"></span>
+   <b>Patch ${esc(r.kind)} — ${esc(r.vm_name)}</b>
+   <span class="pill">${progressLabel(r)}</span>
+   ${patchBarHtml(r)}
+   ${r.current_package?`<span class="small mono">${esc(r.current_package)}</span>`:''}
+   <span class="small">Elapsed ${fmtDur(r.elapsed_s)}${r.indeterminate?'':' · '+(r.eta_s==null?'ETA estimating…':'ETA ~'+fmtDur(r.eta_s))}${r.task_id?' · Task #'+esc(r.task_id):''}</span>
+   <button class="btn sm primary" data-act="goto" data-page="patch">View patch progress</button>
+   <button class="btn sm" data-act="goto" data-page="tasks">View task</button></div>`;}
+ for(const t of other){
+  html+=`<div class="ops-row"><span class="spin"></span>
+   <b>${esc(t.kind||'task')} ${esc(t.action||'')} — ${esc(t.vm_name||'')}</b>
+   <span class="small">${esc(t.status||'')}${t.indeterminate?' · '+fmtDur(t.elapsed_s)+' elapsed'+(t.typical_s?' · typically ~'+fmtDur(t.typical_s):''):t.progress!=null?' · '+esc(t.progress)+'%':''}${t.message?' · '+esc(t.message):''} · Task #${esc(t.id)}</span>
+   <button class="btn sm primary" data-act="goto" data-page="tasks">View task</button></div>`;}
+ if(!runs.length&&!other.length&&S.patchBusy)
+  html=`<div class="ops-row"><span class="spin"></span>
+   <b>Patch starting…</b><span class="small">Contacting MosVM — live progress will appear here and on the Patch page.</span>
+   <button class="btn sm primary" data-act="goto" data-page="patch">View patch progress</button></div>`;
+ el.innerHTML=html;el.className='on';syncHeaderHeight();}
+async function pollOps(){clearTimeout(S.opsPoll);
+ if(!S.user)return;
+ try{S.ops=await api('/api/running-operations');}catch(e){}
+ renderOpsBanner();
+ /* Keep bottom tasks pane + Tasks badge fresh while work runs. */
+ if(S.overview&&(S.ops?.tasks||[]).length){
+  const ids=new Set(S.ops.tasks.map(t=>String(t.id)));
+  S.overview.tasks=[...S.ops.tasks,
+   ...(S.overview.tasks||[]).filter(t=>!ids.has(String(t.id)))];
+  renderBottom();}
+ S.opsPoll=setTimeout(pollOps,opsRunning()?2000:15000);}
+
 /* ---------- Patch compliance & cache (1.9.0) ---------- */
 async function loadPatch(silent=false){try{
   const qs=new URLSearchParams(Object.entries(S.patchFilters||{})
@@ -4084,7 +4147,10 @@ function viewPatch(){const d=S.patch;
  const live=liveRuns.length?card('patch-live','Live patch progress',
   'Streaming guest output, stage and package. Snapshot and other no-feedback stages show an animated bar with elapsed and typical duration for the VM, not a frozen percentage. Cancel is only offered at safe stages (never during snapshot, install or reboot).',
   liveRuns.map(patchLiveHtml).join('')):'';
- return summary+live+filters+table+settings+cacheCard+runs;}
+ const busy=(!liveRuns.length&&S.patchBusy)
+  ?card('patch-live','Live patch progress','',
+    '<div class="patch-live"><b><span class="spin"></span> Patch starting…</b><div class="small muted">Contacting MosVM — stage, package and guest output will stream here.</div></div>'):'';
+ return live+busy+summary+filters+table+settings+cacheCard+runs;}
 
 
 /* ---------- PWA: install, offline, queue, push (1.12.0) ---------- */
@@ -4763,25 +4829,27 @@ document.addEventListener('click',async e=>{
     catch(err){toast(err.message,'err');loadPatch(true);}}
   else if(act==='patch-check-all'){const dry=el.dataset.dry==='1';
     if(!dry&&!confirm('Run read-only patch checks on all VMs with vault credentials?'))return;
-    S.patchBusy=true;schedulePatchPoll();
+    S.patchBusy=true;schedulePatchPoll();renderOpsBanner();pollOps();
     try{const r=await api('/api/patch/check',{method:'POST',body:{all:true,dry_run:dry}});
      toast(dry?'Dry-run checks recorded — guests not contacted':'Patch checks complete');}
     catch(err){toast(err.message,'err');}
     finally{S.patchBusy=false;S.patch=null;loadPatch();}}
   else if(act==='patch-check'){const dry=el.dataset.dry==='1';
-    S.patchBusy=true;schedulePatchPoll();
+    S.patchBusy=true;schedulePatchPoll();renderOpsBanner();pollOps();
     try{const r=await api('/api/patch/vms/'+el.dataset.id+'/check',
      {method:'POST',body:{dry_run:dry}});toast(r.message,r.cancelled?'warn':'');}
     catch(err){toast(err.message,'err');}
     finally{S.patchBusy=false;S.patch=null;loadPatch();}}
   else if(act==='patch-remediate'){const dry=el.dataset.dry==='1';
     if(!dry&&!confirm('Patch this VM live? MosVM snapshots first, patches in the guest, reboots if needed, then re-checks. Critical/production VMs need approval.'))return;
-    S.patchBusy=true;schedulePatchPoll();
+    S.patchBusy=true;schedulePatchPoll();renderOpsBanner();pollOps();
     try{const r=await api('/api/patch/vms/'+el.dataset.id+'/remediate',
      {method:'POST',body:{dry_run:dry,reboot_if_needed:true}});
      toast(r.message,r.cancelled?'warn':'');}
-    catch(err){toast(err.message,'err');}
-    finally{S.patchBusy=false;S.patch=null;loadPatch();}}
+    catch(err){toast(err.message,'err',
+      /already running/i.test(err.message)
+       ?{label:'View running task',fn:()=>gotoPage('tasks')}:null);}
+    finally{S.patchBusy=false;S.patch=null;loadPatch();pollOps();}}
   else if(act==='patch-waiver'){const reason=prompt('Waiver reason:');if(!reason)return;
     const expires=prompt('Waiver expiry (YYYY-MM-DD):',
      new Date(Date.now()+30*864e5).toISOString().slice(0,10));if(!expires)return;
