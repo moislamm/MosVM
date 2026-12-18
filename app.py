@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MosVM — MosSuite web UI for VMware Workstation (agentless, over SSH).
 
-Runs in Docker on the Docker host and drives VMware Workstation on a
+Runs in Docker on the Docker host and drives VMware Workstation  on a
 Linux Workstation host over SSH using the already-installed ``vmrun -T ws`` plus
 .vmx reads/edits over SFTP. Nothing is installed on the Workstation host.
 
@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.11.4"
+VERSION = "1.12.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MOSVM_DATA", "/data"))
 DB_PATH = DATA_DIR / "mosvm.db"
@@ -73,7 +73,7 @@ VM_ACTIONS = ("start", "shutdown", "restart", "suspend", "pause",
 HELP = {
     "Overview": "Host connection state, VM counts, inventory, pending approvals, recent tasks and audit at a glance. Use Refresh to re-read the Workstation host over SSH (vmrun + .vmx files).",
     "VM control": "Start (headless/nogui), graceful shutdown, restart, suspend, pause/unpause and hard power-off run via vmrun over SSH. Hard power-off of a critical VM and every VM delete need approval first.",
-    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
+    "Provisioning": "Blank VMs are created in the VM folder with vmware-vdiskmanager + a generated .vmx (virtualHW 19 for Workstation ); clones use vmrun clone (full or linked, optionally from a snapshot). An ISO path is a path on the Workstation host.",
     "Snapshots": "Create, revert and delete snapshots via vmrun. Deleting a snapshot on a critical VM needs approval. vmrun does not expose snapshot creation dates, so the snapshot report lists names/counts only.",
     "Console": "Per-VM VNC (RemoteDisplay.vnc.*) is bound to loopback (127.0.0.1) on the Workstation host and must never be exposed raw on the LAN. The browser console streams over an SSH tunnel with RFB authentication done server-side, so the VNC password never reaches the browser; enabling VNC on a running VM takes effect only after a full power off/on — a guest restart does not reload the .vmx, so the VNC server does not start. Use Power cycle in the Console tab. Open console in new window (Actions menu, Console tab, Screen wall tile or a Multi-console pane) pops the same console into its own standalone window at /console/<vm-id> with minimal chrome, auto-connect, fullscreen and Ctrl+Alt+Del; it needs the same operate permission, counts toward the same console session limits (4 per user, 8 total) and its connect/disconnect are audited as a pop-out.",
     "Guest IP / Tools": "Guest IP comes from vmrun getGuestIPAddress and needs VMware Tools running in the guest. 'Tools not running / no IP' is shown honestly when Tools is absent or the guest has no address yet.",
@@ -355,7 +355,7 @@ def build_vmx(name, vcpus=2, ram_mb=4096, guest_os="ubuntu-64",
               network="nat", vmnet="", iso_path="", firmware="bios",
               vnc_enabled=False, vnc_port=None, vnc_password="",
               disk_file=None):
-    """Pure: .vmx text for a blank VM (conservative for Workstation)."""
+    """Pure: .vmx text for a blank VM (conservative for Workstation )."""
     conn = {"bridged": "bridged", "nat": "nat", "hostonly": "hostonly",
             "host-only": "hostonly", "custom": "custom"}.get(str(network or "nat").lower(), "nat")
     lines = [
@@ -2529,6 +2529,12 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT NOT NULL DEFAUL
   ip TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS saved_views(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
   name TEXT NOT NULL DEFAULT '', filters_json TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS pwa_push_subscriptions(id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL, endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL DEFAULT '', auth TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT '', last_sent TEXT NOT NULL DEFAULT '',
+  last_status TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS telegram_settings(user_id INTEGER PRIMARY KEY,
   enabled INTEGER NOT NULL DEFAULT 0, bot_token_enc TEXT NOT NULL DEFAULT '',
   chat_id TEXT NOT NULL DEFAULT '', quiet_start TEXT NOT NULL DEFAULT '',
@@ -9801,6 +9807,178 @@ def claim_backup_job(c, job_id, fired_key):
 _api_rate_limiter = TokenRateLimiter(120)
 
 # -------------------------------------------------------------------- HTTP
+
+# ------------------------------------------------------------- PWA (1.12.0)
+# Same codebase/container: manifest + service worker + installable
+# mobile layout. Push is OPTIONAL and OFF by default (no subscription
+# exists until a user opts in on their device); Telegram remains the
+# primary alert channel. Payload-less Web Push: the service worker
+# shows a generic MosVM notification and fetches detail same-origin,
+# so no payload encryption keys are needed for content.
+PWA_MANIFEST = {
+    "name": "MosVM — Enterprise Ops",
+    "short_name": "MosVM",
+    "description": "Enterprise Ops for VMware Workstation, agentless over SSH/vmrun.",
+    "id": "/",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "any",
+    "background_color": "#0f172a",
+    "theme_color": "#0f172a",
+    "icons": [
+        {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png",
+         "purpose": "any"},
+        {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png",
+         "purpose": "any"},
+        {"src": "/icon-maskable-512.png", "sizes": "512x512",
+         "type": "image/png", "purpose": "maskable"},
+    ],
+    "shortcuts": [
+        {"name": "Virtual Machines", "url": "/?page=vms"},
+        {"name": "Screen wall", "url": "/?page=wall"},
+        {"name": "Alerts", "url": "/?page=alerts"},
+        {"name": "Patch compliance", "url": "/?page=patch"},
+    ],
+}
+
+def pwa_service_worker():
+    return ("""'use strict';
+/* MosVM service worker (1.12.0) — cached shell, honest offline.
+   API responses are NEVER cached here (the app keeps a clearly
+   labelled last-known overview snapshot itself); only the static
+   shell/icons are precached so the app opens offline. */
+const CACHE='mosvm-shell-v""" + VERSION + """';
+const SHELL=['/','/index.html','/manifest.webmanifest','/icon.png',
+ '/icon-192.png','/icon-512.png','/icon-maskable-512.png',
+ '/apple-touch-icon.png','/favicon.png'];
+self.addEventListener('install',e=>{e.waitUntil(
+ caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()));});
+self.addEventListener('activate',e=>{e.waitUntil(
+ caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE)
+  .map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
+self.addEventListener('fetch',e=>{
+ const u=new URL(e.request.url);
+ if(e.request.method!=='GET'||u.origin!==location.origin)return;
+ if(u.pathname.startsWith('/api/')||u.pathname.startsWith('/patch-cache/'))
+  return; /* live data: network only, never cached */
+ if(e.request.mode==='navigate'){
+  e.respondWith(fetch(e.request).then(r=>{
+    const copy=r.clone();
+    caches.open(CACHE).then(c=>c.put('/',copy));return r;
+   }).catch(()=>caches.match('/').then(r=>r||caches.match('/index.html'))));
+  return;}
+ e.respondWith(caches.match(e.request).then(hit=>hit||
+  fetch(e.request).then(r=>{
+   if(r.ok&&(u.pathname.endsWith('.png')||
+       u.pathname==='/manifest.webmanifest')){
+    const copy=r.clone();
+    caches.open(CACHE).then(c=>c.put(e.request,copy));}
+   return r;})));});
+self.addEventListener('push',e=>{
+ let title='MosVM',body='New MosVM update — open the app for detail.';
+ try{const d=e.data?e.data.json():null;
+  if(d){title=d.title||title;body=d.body||body;}}catch(_){}
+ e.waitUntil(self.registration.showNotification(title,{
+  body,icon:'/icon-192.png',badge:'/icon-192.png',
+  tag:'mosvm-update',data:{url:'/?page=alerts'}}));});
+self.addEventListener('notificationclick',e=>{
+ e.notification.close();
+ const url=(e.notification.data&&e.notification.data.url)||'/';
+ e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true})
+  .then(ws=>{for(const w of ws){if('focus' in w){
+    if('navigate' in w)w.navigate(url);return w.focus();}}
+   return clients.openWindow(url);}));});
+""").encode()
+
+def _b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+def pwa_vapid_keys(c):
+    """(public_b64url, private_pem) — generated once, private encrypted."""
+    pub = get_setting(c, "pwa_vapid_public", "")
+    enc = get_setting(c, "pwa_vapid_private_enc", "")
+    if pub and enc:
+        try:
+            return pub, decrypt_secret(enc)
+        except Exception:
+            pass
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives import serialization
+    except ImportError:
+        raise ApiError(501, "Push needs the cryptography package "
+                            "(present in the MosVM Docker image)")
+    key = ec.generate_private_key(ec.SECP256R1())
+    point = key.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()).decode()
+    pub = _b64url(point)
+    set_setting(c, "pwa_vapid_public", pub)
+    set_setting(c, "pwa_vapid_private_enc", encrypt_secret(pem))
+    return pub, pem
+
+def pwa_vapid_jwt(c, endpoint):
+    pub, pem = pwa_vapid_keys(c)
+    origin = "{0.scheme}://{0.netloc}".format(urlparse(endpoint))
+    header = _b64url(json.dumps(
+        {"typ": "JWT", "alg": "ES256"}).encode())
+    claims = _b64url(json.dumps({
+        "aud": origin, "exp": int(time.time()) + 12 * 3600,
+        "sub": "mailto:admin@mosvm.local"}).encode())
+    signing = f"{header}.{claims}".encode()
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+    from cryptography.hazmat.primitives import hashes, serialization
+    key = serialization.load_pem_private_key(pem.encode(), None)
+    der = key.sign(signing, ec.ECDSA(hashes.SHA256()))
+    r, s_ = utils.decode_dss_signature(der)
+    sig = _b64url(r.to_bytes(32, "big") + s_.to_bytes(32, "big"))
+    return f"{header}.{claims}.{sig}", pub
+
+def pwa_send_push(c, sub, opener=None):
+    """Payload-less Web Push to one subscription. Returns (ok, detail).
+    404/410 from the push service means the subscription is dead."""
+    endpoint = sub["endpoint"]
+    if not endpoint.startswith("https://"):
+        return False, "endpoint is not https"
+    jwt, pub = pwa_vapid_jwt(c, endpoint)
+    req = urllib.request.Request(endpoint, data=b"", method="POST",
+        headers={"TTL": "3600", "Urgency": "normal",
+                 "Authorization": f"vapid t={jwt}, k={pub}",
+                 "Content-Length": "0"})
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=15) as resp:
+            code = getattr(resp, "status", 201)
+        return True, f"push service {code}"
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 410):
+            c.execute("UPDATE pwa_push_subscriptions SET enabled=0,"
+                      "last_status=? WHERE id=?",
+                      (f"gone ({exc.code})", sub["id"]))
+            return False, f"subscription gone ({exc.code}), disabled"
+        return False, f"push service HTTP {exc.code}"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+def pwa_push_user(c, user_id, opener=None):
+    """Send to all enabled subscriptions of one user (opt-in only)."""
+    rows = c.execute(
+        "SELECT * FROM pwa_push_subscriptions "
+        "WHERE user_id=? AND enabled=1", (user_id,)).fetchall()
+    sent = 0
+    for sub in rows:
+        ok, detail = pwa_send_push(c, sub, opener=opener)
+        c.execute("UPDATE pwa_push_subscriptions SET last_sent=?,"
+                  "last_status=? WHERE id=?",
+                  (now_iso(), detail[:200], sub["id"]))
+        sent += 1 if ok else 0
+    return sent, len(rows)
+
 def static_file(name):
     for base in (APP_DIR, Path("/app")):
         p = base / name
@@ -11888,7 +12066,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def send_json(self, code, obj, headers=None):
         self.send_bytes(code, json.dumps(obj), "application/json", headers)
@@ -12465,6 +12644,28 @@ class Handler(BaseHTTPRequestHandler):
                             b"API is available under /api.</p>")
                 self.send_bytes(200, data, "text/html; charset=utf-8",
                                 {"Cache-Control": "no-cache"})
+                return
+            if self.command in ("GET", "HEAD") and path == "/manifest.webmanifest":
+                self.send_bytes(200, json.dumps(PWA_MANIFEST).encode(),
+                                "application/manifest+json",
+                                {"Cache-Control": "no-cache"})
+                return
+            if self.command in ("GET", "HEAD") and path == "/sw.js":
+                self.send_bytes(200, pwa_service_worker(),
+                                "application/javascript; charset=utf-8",
+                                {"Cache-Control": "no-cache",
+                                 "Service-Worker-Allowed": "/"})
+                return
+            if self.command in ("GET", "HEAD") and path in (
+                    "/icon-192.png", "/icon-512.png",
+                    "/icon-maskable-512.png", "/apple-touch-icon.png"):
+                data = static_file(path.lstrip("/"))
+                if data is None:
+                    self.error(404, "icon not found")
+                else:
+                    self.send_bytes(200, data, "image/png",
+                                    {"Cache-Control":
+                                     "public, max-age=86400, must-revalidate"})
                 return
             if self.command == "GET" and path in ("/icon.png", "/favicon.png", "/favicon.ico"):
                 data = static_file("favicon.png" if "favicon" in path else "icon.png")
@@ -13211,6 +13412,57 @@ class Handler(BaseHTTPRequestHandler):
 
 
         # ---- Telegram notifications, per user (1.4.8)
+        if path == "/api/pwa" and m == "GET":
+            pub, _pem = pwa_vapid_keys(c)
+            rows = c.execute(
+                "SELECT id,endpoint,user_agent,enabled,created_at,"
+                "last_sent,last_status FROM pwa_push_subscriptions "
+                "WHERE user_id=? ORDER BY id", (user["id"],)).fetchall()
+            return self.send_json(200, {
+                "version": VERSION, "vapid_public_key": pub,
+                "push_default": "off",
+                "note": ("Push is optional and off until you opt in on "
+                         "this device. Telegram remains the primary "
+                         "alert channel."),
+                "subscriptions": [dict(r) for r in rows]})
+        if path == "/api/pwa/push/subscribe" and m == "POST":
+            endpoint = str(body.get("endpoint") or "").strip()
+            keys = body.get("keys") or {}
+            if not endpoint.startswith("https://") or len(endpoint) > 2000:
+                return self.error(400, "A valid https push endpoint is required")
+            c.execute(
+                "INSERT INTO pwa_push_subscriptions(user_id,endpoint,"
+                "p256dh,auth,user_agent,enabled,created_at) "
+                "VALUES(?,?,?,?,?,1,?) ON CONFLICT(endpoint) DO UPDATE SET "
+                "user_id=excluded.user_id,p256dh=excluded.p256dh,"
+                "auth=excluded.auth,user_agent=excluded.user_agent,enabled=1",
+                (user["id"], endpoint,
+                 str(keys.get("p256dh") or "")[:500],
+                 str(keys.get("auth") or "")[:500],
+                 str(body.get("user_agent") or "")[:300], now_iso()))
+            audit(c, user["username"], "pwa.push.subscribe", "",
+                  "push opt-in on this device", self.client_ip())
+            return self.send_json(200, {"message":
+                "Push enabled on this device. Telegram remains primary."})
+        if path == "/api/pwa/push/unsubscribe" and m == "POST":
+            endpoint = str(body.get("endpoint") or "").strip()
+            c.execute("DELETE FROM pwa_push_subscriptions "
+                      "WHERE user_id=? AND endpoint=?",
+                      (user["id"], endpoint))
+            audit(c, user["username"], "pwa.push.unsubscribe", "",
+                  "push opt-out on this device", self.client_ip())
+            return self.send_json(200, {"message":
+                "Push disabled on this device."})
+        if path == "/api/pwa/push/test" and m == "POST":
+            sent, total = pwa_push_user(c, user["id"])
+            audit(c, user["username"], "pwa.push.test", "",
+                  f"sent {sent}/{total}", self.client_ip())
+            if not total:
+                return self.error(400, "No push subscription on this "
+                    "account yet — enable push on this device first.")
+            return self.send_json(200, {"message":
+                f"Test push sent to {sent} of {total} device(s).",
+                "sent": sent, "total": total})
         if path == "/api/telegram" and m == "GET":
             st = c.execute("SELECT * FROM telegram_settings WHERE user_id=?",
                            (user["id"],)).fetchone()

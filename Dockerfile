@@ -22,7 +22,11 @@ COPY app.py /app/app.py
 COPY index.html /app/index.html
 COPY icon.png /app/icon.png
 COPY favicon.png /app/favicon.png
-RUN chmod 644 /app/app.py /app/index.html /app/icon.png /app/favicon.png
+COPY icon-192.png /app/icon-192.png
+COPY icon-512.png /app/icon-512.png
+COPY icon-maskable-512.png /app/icon-maskable-512.png
+COPY apple-touch-icon.png /app/apple-touch-icon.png
+RUN chmod 644 /app/app.py /app/index.html /app/icon.png /app/favicon.png /app/icon-192.png /app/icon-512.png /app/icon-maskable-512.png /app/apple-touch-icon.png
 
 USER mosvm
 VOLUME ["/data"]

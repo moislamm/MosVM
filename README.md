@@ -8,7 +8,7 @@ on your network and drives one or more Linux Workstation hosts remotely over
 SSH using the already-installed `vmrun`. **Nothing is installed on the
 Workstation host.**
 
-Version **1.11.4**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
+Version **1.12.0**. GUI: Enterprise Ops (dark Midnight Teal theme shown;
 Daylight and Graphite Violet included).
 
 ## Who is this for? The use case
@@ -95,6 +95,14 @@ All agentless: MosVM connects over SSH (password or key) and uses the
 |---|---|
 | ![Pinned logs](docs/screenshots/bottom-panel-scrolled-dark.png) | |
 
+| PWA mobile — Home | PWA mobile — VM cards |
+|---|---|
+| ![PWA home](docs/screenshots/pwa-home-mobile-dark.png) | ![PWA VMs](docs/screenshots/pwa-vms-mobile-dark.png) |
+
+| PWA mobile — Screen wall | PWA mobile — More / install / push |
+|---|---|
+| ![PWA wall](docs/screenshots/pwa-wall-mobile-dark.png) | ![PWA more](docs/screenshots/pwa-more-mobile-dark.png) |
+
 | Login | |
 |---|---|
 | ![Login](docs/screenshots/login-dark.png) | |
@@ -128,6 +136,25 @@ persists in the `mosvm_mosvm-data` volume.
   inspector (Summary / Monitor / Console / Snapshots / Permissions / Events),
   bottom tasks & audit pane. MosSuite themes: Daylight, Midnight Teal,
   Graphite Violet; suite-style login; app icon throughout.
+
+- **PWA / mobile app (1.12.0)**: same codebase and container — install
+  MosVM on your phone (manifest + service worker + 192/512/maskable
+  icons), full-screen with a bottom nav (**Home / VMs / Wall / Alerts /
+  More**), VM cards with touch actions, touch console, 2-column screen
+  wall, patch and alerts/approvals from the phone. Desktop layout is
+  unchanged. Offline: the app shell and last known overview are cached
+  and clearly labelled stale; power actions queued offline always need
+  re-confirmation on reconnect, never run silently. Push notifications
+  are **optional and off by default** (per-device opt-in, VAPID);
+  Telegram remains the primary alert channel.
+  - **Install (Android/Chrome):** open MosVM over HTTPS → menu →
+    **Install app** (or the Install button in More).
+  - **Install (iPhone/iPad):** Safari → **Share → Add to Home Screen**.
+    iOS install/push need HTTPS with a **trusted** certificate —
+    MosVM's self-signed certificate makes iOS fiddly. A free
+    Let's Encrypt certificate (DNS-01) on your own domain fixes that
+    properly. Over plain HTTP the mobile layout still works in the
+    browser, but install/push/service worker need a secure context.
 - **VM control** via `vmrun -T ws` over SSH: start (headless), graceful
   shutdown, restart, suspend, pause/unpause, hard power-off. Bulk actions
   with per-VM results; every action is a task + audit entry.

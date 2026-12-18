@@ -2,7 +2,14 @@
 <html lang="en" data-theme="midnight-teal">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.11.4">
+<title>MosVM</title><link rel="icon" type="image/png" href="/favicon.png?v=1.12.0">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0f172a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MosVM">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 /* MosSuite design tokens — shared with MosNIC / MosAutomate. */
 :root{color-scheme:light;--mosnic-bg:#f1f5f9;--mosnic-surface:#ffffff;
@@ -465,10 +472,66 @@ tr.vmrow:focus-visible{outline:3px solid var(--mosnic-focus);outline-offset:-3px
 .report-table td{padding:7px 8px;border-bottom:1px solid var(--rep-border);
  vertical-align:top;word-break:break-word;min-width:74px}
 .report-table tr:nth-child(even) td{background:var(--rep-muted-surface)}
+
+/* ---- PWA / mobile layout (1.12.0) ---- */
+#bottomNav{display:none}
+#offlineBanner{display:none}
+.mhome-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.mhome-kpi{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--mosnic-surface-muted)}
+.mhome-kpi b{display:block;font-size:22px}.mhome-kpi span{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em;font-weight:700}
+.vmcard{border:1px solid var(--line);border-radius:14px;padding:13px;margin:0 0 10px;background:var(--mosnic-surface-muted);cursor:pointer}
+.vmcard.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.vmcard h3{margin:0 0 4px;font-size:16px;word-break:break-word}
+.vmcard .meta{color:var(--muted);font-size:12px;line-height:1.6}
+.vmcard .acts{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.vmcard .acts .btn{min-height:40px;padding:8px 14px}
+.moregrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:9px}
+.moregrid .btn{min-height:48px;text-align:left}
+@media(max-width:820px){
+ .tree{display:none!important}
+ #sidebarToggle{display:none}
+ .strip{display:none}
+ .topbar .theme,.topbar [data-act="open-palette"],.topbar [data-act="shortcuts-help"],
+ .topbar [data-act="goto"][data-page="provision"],#topBadges{display:none!important}
+ .topbar input.search{order:5;flex-basis:100%}
+ .b1,.b1.noinsp,.b1.inspector-collapsed,.b1.sidebar-collapsed,
+ .b1.noinsp.sidebar-collapsed,.b1.sidebar-collapsed.inspector-collapsed{
+  display:block;height:auto}
+ body:has(.b1){overflow:auto}
+ .main{padding:10px 10px 20px;height:auto;display:block}
+ #centre{overflow:visible;flex:none}
+ .insp{height:auto;overflow:visible}
+ .insp{border-left:0;border-top:2px solid var(--accent);max-height:none;
+  padding:12px 10px 92px}
+ .inspector-collapsed .insp{padding:12px 10px 92px}
+ .insp-head{display:none}
+ #bottom{display:none!important}
+ .card{padding:13px}
+ .filters{grid-template-columns:1fr 1fr}
+ .wallgrid.size-s,.wallgrid.size-m,.wallgrid.size-l{
+  grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .congrid.layout-2,.congrid.layout-4{grid-template-columns:minmax(0,1fr)}
+ .btn{min-height:38px}
+ table{font-size:12px}
+ #offlineBanner{display:block}
+ #bottomNav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:90;
+  background:var(--topbar);border-top:1px solid var(--line);
+  padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+ #bottomNav button{flex:1;background:none;border:0;color:var(--muted);
+  font-size:11px;font-weight:700;padding:6px 2px;border-radius:10px;
+  min-height:52px;position:relative}
+ #bottomNav button .ico{display:block;font-size:19px;line-height:1.2}
+ #bottomNav button.sel{color:var(--accent);background:rgba(20,184,166,.14)}
+ #bottomNav .badge{position:absolute;top:2px;right:calc(50% - 22px)}
+ .modal{width:min(560px,96vw);max-height:92dvh;overflow:auto}
+ .meter{display:inline-flex;align-items:center;gap:7px}
+ .meter .bar{display:inline-block;width:110px}
+ #bulkBar,.saved-views-row{display:none!important}
+}
 </style></head>
 <body>
 <div id="app"><div class="authwrap"><div class="authcard" style="text-align:center">
-<img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
+<img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
 <p class="sub"><span class="spin"></span> Loading…</p></div></div></div>
 <div id="modalRoot"></div><div id="toasts" aria-live="polite"></div>
 <script>
@@ -529,7 +592,8 @@ const S={status:null,user:null,overview:null,page:'vms',selectedId:null,detail:n
  ovfJobs:null,ovfTools:null,ovfHost:null,loginTotp:false,
  wall:{interval:10,size:'m',state:'running',folder:'',host:'all',paused:false,lastTick:0},
  consoles:{panes:[],layout:2,active:null,seq:0},
- hostAct:{hostId:null,diagRun:null,diagRuns:null,diagQ:'',diagStatus:'',termStatus:'disconnected'}};
+ hostAct:{hostId:null,diagRun:null,diagRuns:null,diagQ:'',diagStatus:'',termStatus:'disconnected'},
+ pwa:{installEvent:null,installed:false,push:null,offlineAt:null,queue:[]}};
 
 function can(p){const perms=S.user?.permissions||[];
  return perms.includes(p)||perms.includes('*');}
@@ -816,7 +880,7 @@ window.addEventListener('scroll',()=>{if(portalOpen())positionPortal();},
 /* ---------- boot / auth ---------- */
 async function boot(){try{S.status=await api('/api/status');}
  catch(e){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
-  <img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
+  <img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
   <div class="error">Could not reach the MosVM service: ${esc(e.message)}</div>
   <button class="btn primary" onclick="location.reload()">Retry</button></div></div>`;return;}
  if(S.status.setup_required)return renderSetup();
@@ -824,7 +888,7 @@ async function boot(){try{S.status=await api('/api/status');}
  S.user=S.status.user;await enterApp();}
 
 function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">First-run setup — create the Super Admin account.<br>
  VMware Workstation control over SSH · nothing installed on the host.</p>
  ${err?`<div class="error">${esc(err)}</div>`:''}
@@ -853,7 +917,7 @@ function renderSetup(err=''){$('#app').innerHTML=`<div class="authwrap"><div cla
   }catch(err2){renderSetup(err2.message);}});};}
 function renderLogin(msg=''){clearInterval(S.refreshTimer);
  $('#app').innerHTML=`<div class="authwrap"><div class="authcard">
- <img class="logo" src="/icon.png?v=1.11.4" alt="Mo"><h1>MosVM</h1>
+ <img class="logo" src="/icon.png?v=1.12.0" alt="Mo"><h1>MosVM</h1>
  <p class="sub">Enterprise Ops for VMware Workstation.<br>
  Agentless over SSH/vmrun — nothing installed on the host.</p>
  ${msg?`<div class="${/expired|invalid|failed|incorrect/i.test(msg)?'error':'notice'}">${esc(msg)}</div>`:''}
@@ -881,6 +945,9 @@ async function enterApp(){
  if(nxt&&!POPOUT_VM_ID&&!POPOUT_TERM_ID){location.replace(nxt);return;}
  if(POPOUT_TERM_ID)return renderTermPopout();
  if(POPOUT_VM_ID)return renderPopout();
+ try{const pg=new URLSearchParams(location.search).get('page');
+  if(pg&&['home','more','vms','wall','alerts','approvals','patch'].includes(pg))
+   S.page=pg;else if(isMobile())S.page='home';}catch(e){}
  renderShell();
  await refreshOverview(true).catch(e=>toast(e.message,'err'));
  loadViews();
@@ -906,8 +973,12 @@ async function enterApp(){
    if(v&&['running','paused'].includes(String(v.state).toLowerCase()))
     img.src=thumbUrl(v);});
  },1000);}
-async function refreshOverview(force){const d=await api('/api/overview');
- S.overview=d;
+async function refreshOverview(force){let d;
+ try{d=await api('/api/overview');S.pwa.offlineAt=null;}
+ catch(e){if(loadOverviewSnapshot()){d=S.overview;}
+  else throw e;}
+ S.overview=d;if(!S.pwa.offlineAt)cacheOverviewSnapshot();
+ renderOfflineBanner();
  if(S.selectedId&&!vmById(S.selectedId)){S.selectedId=null;S.detail=null;}
  if(!S.selectedId&&vms().length)S.selectedId=vms()[0].id;
  renderBadges();renderStrip();renderTree();
@@ -973,7 +1044,7 @@ function renderShell(){const u=S.user||{};
    aria-controls="tree" aria-expanded="${S.sidebarCollapsed?'false':'true'}"
    aria-label="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}"
    title="${S.sidebarCollapsed?'Expand sidebar':'Collapse sidebar'}">${S.sidebarCollapsed?'»':'«'}</button>
-  <div class="brand"><img src="/icon.png?v=1.11.4" alt="Mo">
+  <div class="brand"><img src="/icon.png?v=1.12.0" alt="Mo">
    <div><b>MosVM</b><div>Enterprise Ops</div></div></div>
   <input class="search" id="globalSearch" type="search"
    placeholder="Filter VMs — name, guest OS, IP, owner, tag…  ( / )"
@@ -989,6 +1060,7 @@ function renderShell(){const u=S.user||{};
   <button class="btn sm" data-act="logout">Sign out</button>
  </header>
  <div class="strip" id="strip"></div>
+ <div id="offlineBanner"></div>
  </div>
  <div class="b1${S.sidebarCollapsed?' sidebar-collapsed':''}${S.inspectorCollapsed?' inspector-collapsed':''}" id="layout">
   <aside class="tree" id="tree"></aside>
@@ -1002,8 +1074,9 @@ function renderShell(){const u=S.user||{};
     <span class="insp-rail-label" aria-hidden="true">Inspector</span></div>
    <div id="inspectorContent"></div>
   </aside>
- </div>`;
- renderBadges();renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
+ </div>
+ <nav id="bottomNav" aria-label="Mobile navigation"></nav>`;
+ renderBadges();renderStrip();renderTree();renderCentre();renderInspector();renderBottom();renderBottomNav();renderOfflineBanner();
  applySidebar();applyInspector();applyBottomHeight();syncHeaderHeight();}
 function applySidebar(){const layout=$('#layout'),t=$('#sidebarToggle');
  if(layout)layout.classList.toggle('sidebar-collapsed',S.sidebarCollapsed);
@@ -1153,7 +1226,7 @@ function renderTree(){const el=$('#tree');if(!el)return;const c=counts();
   <div class="small tree-note" style="line-height:1.7;padding:0 9px;margin-top:14px">
    <span class="muted">Agentless SSH/vmrun — nothing installed on hosts.</span></div>`;}
 function gotoPage(p){S.page=p;S.menuFor=null;S.colMenu=false;
- renderStrip();renderTree();renderCentre();renderInspector();renderBottom();
+ renderStrip();renderTree();renderCentre();renderInspector();renderBottom();renderBottomNav();
  window.scrollTo(0,0);}
 
 /* ---------- host setup wizard (reused) ---------- */
@@ -1239,7 +1312,7 @@ function renderCentre(){const el=$('#centre');if(!el)return;
   ?document.activeElement.id:null;
  const layout=$('#layout');
  if(layout)layout.classList.toggle('noinsp',S.page!=='vms');
- const fn={vms:viewVms,wall:viewWall,consoles:viewConsoles,hosts:viewHosts,provision:viewProvision,
+ const fn={home:viewHome,more:viewMore,vms:viewVms,wall:viewWall,consoles:viewConsoles,hosts:viewHosts,provision:viewProvision,
   templates:viewTemplates,isos:viewIsos,networks:viewNetworks,
   snapshots:viewSnapshots,schedules:viewSchedules,policies:viewPolicies,
   alerts:viewAlerts,backups:viewBackups,maintenance:viewMaintenance,
@@ -1279,7 +1352,8 @@ function bindCentre(){/* forms use delegated submit; page loaders run here */
  if(S.page==='ovf'&&S.ovfJobs===null)loadOvf();
  if(S.page==='telegram'&&S.telegram===null)loadTelegram();
  if(S.page==='syslog'&&S.syslog===null)loadSyslog();
- if(S.page==='patch'&&S.patch===null)loadPatch();}
+ if(S.page==='patch'&&S.patch===null)loadPatch();
+ if(S.page==='more'&&S.pwa.push===null)loadPwa();}
 function loadingCard(title){return card('loading',title,'',
  '<p class="small"><span class="spin"></span> Loading…</p>');}
 
@@ -1331,7 +1405,7 @@ function viewVms(){const h=host(),f=S.filters;
      aria-expanded="false">Columns ▾</button>
     <button class="btn sm" data-act="export-vms">Export CSV</button>
    </span></div>`;
- const views=`<div class="row" style="margin-bottom:11px">
+ const views=`<div class="row saved-views-row" style="margin-bottom:11px">
    <span class="small muted"><b>Saved views:</b></span>
    <button class="chip ${!f.folder&&!f.tag&&!f.state?'active':''}" data-act="view-clear">All VMs</button>
    ${S.views.map(v=>`<span class="row" style="gap:2px">
@@ -1361,6 +1435,22 @@ const VM_SORT={name:v=>v.name,state:v=>v.state,guest_os:v=>v.guest_os||'',
  network:v=>v.network||'',owner:v=>v.owner||'',
  tags:v=>(v.tags||[]).join(','),health:v=>v.health||'',
  snapshots:v=>+v.snapshot_count||0};
+function vmCardsHtml(list){return list.map(v=>{const running=String(v.state).toLowerCase()==='running';
+ return `<article class="vmcard ${String(v.id)===String(S.selectedId)?'sel':''}"
+  data-act="select-vm" data-id="${esc(v.id)}" tabindex="0"
+  aria-label="${esc(v.name)} — ${esc(v.state)}">
+  <div class="row" style="justify-content:space-between"><h3>${esc(v.name)}</h3>${statePill(v)}</div>
+  <div class="meta">${esc(v.guest_os||'Guest OS unknown')}${v.ip?' · <span class="mono">'+esc(v.ip)+'</span>':''}<br>
+  ${esc(v.vcpus??'—')} vCPU · ${esc(fmtRam(v.ram_mb))} · ${esc(v.network||'no network')} · ${esc(v.folder||'Unfiled')}
+  ${(v.tags||[]).length?'<br>'+(v.tags||[]).map(tagChip).join(' '):''}</div>
+  <div class="acts">${vmCan(v,'operate')?(running?
+   `<button class="btn sm primary" data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="console">Console</button>
+    <button class="btn sm" data-act="vm-action" data-id="${esc(v.id)}" data-action="restart">Restart</button>
+    <button class="btn sm" data-act="vm-action" data-id="${esc(v.id)}" data-action="shutdown">Shut down</button>`
+   :`<button class="btn sm primary" data-act="vm-action" data-id="${esc(v.id)}" data-action="start">▶ Start</button>`):''}
+   <button class="btn sm" data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="snapshots">Snapshots</button>
+   ${vmMenu(v)}</div></article>`;}).join('')
+  +`<p class="small muted">Showing ${list.length} of ${vms().length} VMs. Tap a card for detail.</p>`;}
 function vmTableHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host();
  if(!h.configured)return `<div class="empty"><b>No host connected</b>
   Connect the Workstation host with the wizard above and MosVM will list the real VMs
@@ -1373,6 +1463,7 @@ function vmTableHtml(){const list=sortedRows(filteredVms(),'vms',VM_SORT),h=host
   Check the VM folder in Host &amp; SSH settings, then Refresh inventory.</div>`;
  if(!list.length)return `<div class="empty"><b>No VMs match these filters</b>
   Clear the search, folder, tag or state filter to see the full inventory.</div>`;
+ if(isMobile())return vmCardsHtml(list);
  const cols=COLUMNS.filter(([k])=>S.columns[k]);
  const cell=(v,k)=>{switch(k){
   case 'state':return statePill(v);
@@ -2185,7 +2276,7 @@ async function renderPopout(){
  document.title='MosVM console';
  $('#app').innerHTML=`<div class="popout">
   <header class="popout-head">
-   <img src="/icon.png?v=1.11.4" alt="Mo">
+   <img src="/icon.png?v=1.12.0" alt="Mo">
    <div><h1 id="popoutTitle">VM console</h1>
     <div class="sub">MosVM pop-out console · <span id="popoutState">loading…</span></div></div>
    <span class="spacer row">
@@ -2610,7 +2701,7 @@ function reportPreviewHtml(preview,opts){
  let h=`<div class="report-preview" style="--rep-bg:${th.bg};--rep-surface:${th.surface};--rep-muted-surface:${th.mutedSurface};--rep-text:${th.text};--rep-muted:${th.muted};--rep-border:${th.border};--rep-accent:${accent}">`;
  if(opts.sections.cover)h+=`<div class="report-cover">
    <div class="report-bands">${pal.slice(0,5).map(c=>`<i style="background:${c}"></i>`).join('')}</div>
-   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.11.4" alt="">`:''}
+   <div class="report-cover-head">${opts.show_logo?`<img src="/icon.png?v=1.12.0" alt="">`:''}
     <div><b>${esc(opts.company)}</b><span>${esc(opts.logo_text)}</span></div></div>
    <h2>${esc(title)}</h2><div class="report-rule"></div>
    <dl class="report-meta"><dt>Generated</dt><dd>${esc(fmtDate(preview.generated_at))}</dd>
@@ -3265,7 +3356,7 @@ function hostActionsCard(){
 function renderTermPopout(){
  document.title='Host terminal — MosVM';
  $('#app').innerHTML=`<div class="popout">
-  <header class="popout-head"><img src="/icon.png?v=1.11.4" alt="Mo">
+  <header class="popout-head"><img src="/icon.png?v=1.12.0" alt="Mo">
    <div><h1>Host terminal</h1><div class="sub">MosVM · SSH CLI · transcript recording off</div></div>
    <span class="spacer"></span>${themeSwitcher()}
    <button class="btn sm primary" data-act="host-term-connect" data-id="${esc(POPOUT_TERM_ID)}">Connect / reconnect</button>
@@ -3995,12 +4086,167 @@ function viewPatch(){const d=S.patch;
   liveRuns.map(patchLiveHtml).join('')):'';
  return summary+live+filters+table+settings+cacheCard+runs;}
 
+
+/* ---------- PWA: install, offline, queue, push (1.12.0) ---------- */
+function isMobile(){return window.matchMedia('(max-width:820px)').matches;}
+function isStandalone(){return window.matchMedia('(display-mode: standalone)').matches
+ ||window.navigator.standalone===true;}
+function isIos(){return /iphone|ipad|ipod/i.test(navigator.userAgent);}
+function renderBottomNav(){const el=document.getElementById('bottomNav');if(!el)return;
+ const c=counts();
+ const items=[['home','⌂','Home',''],['vms','▦','VMs',''],
+  ['wall','▤','Wall',''],
+  [can('alerts.view')?'alerts':'approvals','⚠','Alerts',
+   (c.active_alerts||c.pending_approvals)?(c.active_alerts||c.pending_approvals):''],
+  ['more','☰','More','']];
+ el.innerHTML=items.map(([p,ico,label,badge])=>
+  `<button type="button" data-act="goto" data-page="${p}"
+   class="${S.page===p||(p==='more'&&!['home','vms','wall','alerts','approvals'].includes(S.page))?'sel':''}"
+   aria-label="${label}"><span class="ico" aria-hidden="true">${ico}</span>${label}
+   ${badge?`<span class="badge">${esc(badge)}</span>`:''}</button>`).join('');}
+function offlineQueue(){try{return JSON.parse(
+ localStorage.getItem('mosvm-offline-queue')||'[]')}catch(e){return[]}}
+function saveOfflineQueue(q){S.pwa.queue=q;try{localStorage.setItem(
+ 'mosvm-offline-queue',JSON.stringify(q))}catch(e){}renderOfflineBanner();}
+function renderOfflineBanner(){const el=document.getElementById('offlineBanner');
+ if(!el)return;const q=offlineQueue();
+ if(navigator.onLine&&!S.pwa.offlineAt&&!q.length){el.innerHTML='';return;}
+ const stale=S.pwa.offlineAt?(' Last known data from '+
+  new Date(S.pwa.offlineAt).toLocaleTimeString()+'.'):'';
+ el.innerHTML=`<div class="warnbox" style="margin:8px 12px" role="status">
+  <b>${navigator.onLine?'Back online':'Offline'}.</b>${esc(stale)}
+  ${q.length?` ${q.length} queued action(s) will need re-confirmation before they run.`:
+   ' Showing the cached shell and last known overview.'}</div>`;}
+async function flushOfflineQueue(){const q=offlineQueue();if(!q.length)return;
+ const keep=[];
+ for(const item of q){const ageMin=Math.round((Date.now()-item.queuedAt)/60000);
+  const ok=await confirmModal({title:'Run queued action?',
+   body:`${ACTION_LABEL[item.action]||item.action} ${item.vmName} was queued `+
+    `${ageMin} minute(s) ago while offline. VM state may have changed — `+
+    `re-confirm before it runs.`,
+   confirmLabel:'Run now'});
+  if(!ok)continue;
+  try{const r=await post('/api/vms/'+encodeURIComponent(item.id)+'/action',
+    {action:item.action});actionToast(r,'Queued action sent.');}
+  catch(e){toast(e.message,'err');}}
+ saveOfflineQueue(keep);await refreshOverview(false).catch(()=>{});}
+function queueOfflineAction(id,action){const v=vmById(id);
+ const q=offlineQueue();q.push({id:String(id),action,
+  vmName:v?v.name:String(id),queuedAt:Date.now()});
+ saveOfflineQueue(q);
+ toast('Offline — '+(ACTION_LABEL[action]||action)+' queued. '+
+  'You will re-confirm it when back online.','warn');}
+function cacheOverviewSnapshot(){try{localStorage.setItem(
+ 'mosvm-overview-cache',JSON.stringify({at:Date.now(),
+  overview:S.overview}));}catch(e){}}
+function loadOverviewSnapshot(){try{const d=JSON.parse(
+ localStorage.getItem('mosvm-overview-cache')||'null');
+ if(d&&d.overview){S.overview=d.overview;S.pwa.offlineAt=d.at;
+  return true;}}catch(e){}return false;}
+function installCardHtml(){if(isStandalone())
+  return `<p class="small muted">MosVM is installed on this device (standalone app).</p>`;
+ const ios=isIos();
+ return `<p class="small" style="line-height:1.6">Install MosVM as an app on this
+  phone — same MosVM, full-screen, home-screen icon, offline shell.</p>
+  ${S.pwa.installEvent?'<button class="btn primary" data-act="pwa-install">Install MosVM</button>'
+   :ios?`<p class="small"><b>iPhone/iPad:</b> tap <b>Share</b> → <b>Add to Home Screen</b>.
+    Install and push need HTTPS with a <b>trusted</b> certificate — MosVM's
+    self-signed certificate makes iOS fiddly. A free Let's Encrypt certificate
+    (DNS-01) on your own domain fixes that properly.</p>`
+   :`<p class="small muted">Use your browser menu → <b>Install app / Add to Home
+    screen</b>. Install needs HTTPS (or localhost); over plain HTTP the
+    mobile layout still works in the browser.</p>`}`;}
+function pushCardHtml(){const p=S.pwa.push;
+ if(!('serviceWorker' in navigator)||!('PushManager' in window))
+  return `<p class="small muted">Push is not supported in this browser.
+   Telegram remains the primary alert channel.</p>`;
+ return `<p class="small" style="line-height:1.6">Push notifications are
+  <b>optional and off by default</b> — nothing is subscribed until you opt in
+  on this device. <b>Telegram remains the primary alert channel.</b></p>
+  <div class="row"><button class="btn" data-act="pwa-push-enable">
+   Enable push on this device</button>
+  <button class="btn" data-act="pwa-push-disable">Disable on this device</button>
+  <button class="btn" data-act="pwa-push-test">Send test push</button></div>
+  ${p?`<p class="small muted" style="margin-top:8px">${esc(p.subscriptions?.length||0)}
+   device subscription(s) on your account.</p>`:''}`;}
+async function loadPwa(){try{S.pwa.push=await api('/api/pwa');
+ if(S.page==='more')renderCentre();}catch(e){}}
+function urlB64ToUint8(b64){const pad='='.repeat((4-b64.length%4)%4);
+ const raw=atob((b64+pad).replace(/-/g,'+').replace(/_/g,'/'));
+ return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));}
+async function pwaPushEnable(btn){await busy(btn,async()=>{
+ if(!window.isSecureContext)throw new Error(
+  'Push needs HTTPS with a trusted certificate (secure context).');
+ const reg=await navigator.serviceWorker.ready;
+ const info=await api('/api/pwa');
+ const perm=await Notification.requestPermission();
+ if(perm!=='granted')throw new Error('Notification permission was not granted.');
+ let sub=await reg.pushManager.getSubscription();
+ if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,
+  applicationServerKey:urlB64ToUint8(info.vapid_public_key)});
+ await post('/api/pwa/push/subscribe',{endpoint:sub.endpoint,
+  keys:sub.toJSON().keys,user_agent:navigator.userAgent});
+ toast('Push enabled on this device. Telegram remains primary.');
+ await loadPwa();}).catch(e=>toast(e.message,'err'));}
+async function pwaPushDisable(btn){await busy(btn,async()=>{
+ const reg=await navigator.serviceWorker.ready;
+ const sub=await reg.pushManager.getSubscription();
+ if(sub){await post('/api/pwa/push/unsubscribe',{endpoint:sub.endpoint});
+  await sub.unsubscribe();}
+ toast('Push disabled on this device.');await loadPwa();
+ }).catch(e=>toast(e.message,'err'));}
+function viewHome(){const c=counts(),h=host();
+ const attention=vms().filter(v=>v.missing||v.critical&&
+  String(v.state).toLowerCase()!=='running'||
+  /crit|fail|error|unhealthy/i.test(String(v.health||'')));
+ const kpi=(v,l)=>`<div class="mhome-kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`;
+ return card('mhome','Home',`${esc(h.name||h.address||'Host')} · SSH ${esc(h.state||'unknown')}`,
+  `<div class="mhome-kpis">${kpi((c.running??0)+'/'+(c.total??0),'VMs running')}
+   ${kpi(c.snapshots??0,'Snapshots')}${kpi(c.active_alerts??0,'Active alerts')}
+   ${kpi(c.pending_approvals??0,'Approvals')}</div>
+   <div style="margin-top:12px;display:grid;gap:8px">
+    <div>${meter('Host CPU',h.last_seen?h.cpu_pct:null)}</div>
+    <div>${meter('MEM',h.last_seen?h.mem_pct:null)}</div>
+    <div>${meter('VM disk',h.last_seen?h.disk_pct:null)}</div></div>
+   <div class="row" style="margin-top:12px">
+    <button class="btn primary" data-act="goto" data-page="vms">Virtual Machines</button>
+    ${can('vms.operate')?'<button class="btn" data-act="goto" data-page="wall">Screen wall</button>':''}
+    ${can('patch.view')?'<button class="btn" data-act="goto" data-page="patch">Patch compliance</button>':''}
+    <button class="btn" data-act="refresh-host">Refresh inventory</button></div>`)
+  +card('mhome-attn','Needs attention',attention.length?
+    attention.length+' VM(s) need a look':'Nothing needs attention',
+   attention.length?attention.map(v=>`<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line)">
+     <span><b>${esc(v.name)}</b> ${statePill(v)} ${healthPill(v.health)}</span>
+     <button class="btn sm" data-act="vm-goto-tab" data-id="${esc(v.id)}" data-tab="summary">Open</button></div>`).join('')
+    :'<p class="small muted">All VMs look healthy.</p>')
+  +(!isStandalone()?card('mhome-install','Install MosVM app','',
+     installCardHtml()):'');}
+function viewMore(){const labelOf=Object.fromEntries(PAGES);
+ const groups=MANAGE_GROUPS.map(([key,label,pages])=>{
+  const items=pages.filter(p=>pageVisible(p));if(!items.length)return '';
+  return card('more-'+key,label,'',`<div class="moregrid">${items.map(p=>
+   `<button class="btn" data-act="goto" data-page="${p}">${esc(PAGE_ICONS[p]||'•')} ${esc(labelOf[p])}</button>`).join('')}</div>`);}).join('');
+ return card('more-app','MosVM app','Install, offline and notifications',
+   installCardHtml()+'<hr>'+pushCardHtml()+
+   `<p class="small muted" style="line-height:1.6;margin-top:10px">
+    Offline: the app shell and last known overview are cached on this device
+    and clearly labelled stale. Power actions queued offline always need
+    re-confirmation when you reconnect — they never run silently.</p>`)
+  +groups
+  +card('more-account','Account','',
+   `<p class="small"><b>${esc(S.user?.display_name||S.user?.username||'')}</b>
+    · ${esc(S.user?.role||'')}</p>${themeSwitcher()}
+    <div class="actions"><button class="btn" data-act="logout">Sign out</button></div>`);}
+
 /* ---------- actions ---------- */
 const ACTION_LABEL={start:'Start',shutdown:'Shut down',restart:'Restart',
  suspend:'Suspend',pause:'Pause',unpause:'Unpause',hard_off:'Hard power-off',power_cycle:'Power cycle',
  delete:'Delete',clone:'Clone'};
 async function vmAction(id,action,btn){const v=vmById(id);if(!v)return;
  closePortal();
+ if(!navigator.onLine&&['start','shutdown','restart','suspend','pause',
+   'unpause','hard_off','power_cycle'].includes(action)){
+  queueOfflineAction(id,action);return;}
  if(action==='clone'){const name=await confirmModal({title:'Clone '+v.name,
    body:'Create a full clone of this VM. The clone appears in the inventory when the task finishes.',
    confirmLabel:'Clone',inputLabel:'New VM name',inputPlaceholder:v.name+'-clone',
@@ -4569,6 +4815,14 @@ document.addEventListener('click',async e=>{
   else if(act==='browse-path'){const wrap=el.closest('div,form');
   const input=wrap?wrap.querySelector('input:not([type=hidden])'):null;
   if(input)openPathPicker(input,el.dataset.kind||'dir');}
+ else if(act==='pwa-install'){const ev=S.pwa.installEvent;
+  if(ev){ev.prompt();const r=await ev.userChoice;
+   if(r.outcome==='accepted'){S.pwa.installEvent=null;renderCentre();}}
+  else toast('Use your browser menu: Install app / Add to Home screen.','warn');}
+ else if(act==='pwa-push-enable')await pwaPushEnable(el);
+ else if(act==='pwa-push-disable')await pwaPushDisable(el);
+ else if(act==='pwa-push-test'){try{const r=await post('/api/pwa/push/test',{});
+   toast(r.message);}catch(err){toast(err.message,'err');}}
  else if(act==='toggle-sidebar')toggleSidebar();
  else if(act==='toggle-inspector')toggleInspector();
  else if(act==='toggle-tree-section')toggleTreeSection(el.dataset.section);
@@ -4600,7 +4854,9 @@ document.addEventListener('click',async e=>{
   S.filters.folder='';gotoPage('vms');}
  else if(act==='select-vm'){if(e.target.closest('input,button,.menu'))return;
   S.selectedId=el.dataset.id;S.detailFor=null;S.detail=null;S.consoleInfo=null;S.permsFor=null;
-  refreshVmTable();renderInspector();}
+  refreshVmTable();renderInspector();
+  if(isMobile())setTimeout(()=>document.getElementById('inspector')
+   ?.scrollIntoView({behavior:'smooth',block:'start'}),60);}
  else if(act==='vm-menu'){e.stopPropagation();
   if(portalOpen()&&String(PORTAL.vmId)===String(el.dataset.id))closePortal();
   else openVmMenu(el,el.dataset.id);}
@@ -6385,14 +6641,14 @@ function viewOvf(){
     <div class="formgrid">
      <div><label>VM</label><select name="vm_id">${vmOptions(S.selectedId)}</select></div>
      <div><label>Destination (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/vmware/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="dest_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.manage')?'':'disabled'}>Export</button></div></form>
    <form id="ovfImportForm"><h3 style="font-size:13px">Import OVF/OVA as new VM</h3>
     <div class="formgrid">
      <div><label>Host</label><select name="host_id">${hostOptions(host().id)}</select></div>
      <div><label>Source (.ovf/.ova on host)</label>
-      <span class="pathrow"><input name="source_path" required placeholder="/home/you/vmware/Share/exports/vm.ova">${browseBtn('ova')}</span></div>
+      <span class="pathrow"><input name="source_path" required placeholder="/home/you/exports/vm.ova">${browseBtn('ova')}</span></div>
      <div><label>New VM name</label><input name="name" required></div>
     </div><div class="actions"><button class="btn primary" type="submit"
      ${can('vms.provision')?'':'disabled'}>Import</button></div></form>`)
@@ -6669,6 +6925,25 @@ document.addEventListener('submit',async e=>{
    toast(r.message);await refreshOverview(false).catch(()=>{});
   }catch(err){toast(err.message,'err');}});}
 });
+
+/* PWA boot (1.12.0): service worker, install prompt, connectivity. */
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();
+ S.pwa.installEvent=e;if(S.page==='home'||S.page==='more')renderCentre();});
+window.addEventListener('appinstalled',()=>{S.pwa.installed=true;
+ S.pwa.installEvent=null;toast('MosVM installed on this device.');});
+window.addEventListener('offline',()=>{S.pwa.offlineAt=S.pwa.offlineAt||Date.now();
+ renderOfflineBanner();toast('Offline — showing last known data.','warn');});
+window.addEventListener('online',async()=>{renderOfflineBanner();
+ toast('Back online.');await refreshOverview(false).catch(()=>{});
+ if(offlineQueue().length)flushOfflineQueue();});
+if('serviceWorker' in navigator&&(window.isSecureContext||
+    ['localhost','127.0.0.1'].includes(location.hostname))){
+ navigator.serviceWorker.register('/sw.js').then(reg=>{
+  reg.addEventListener('updatefound',()=>{const w=reg.installing;
+   if(w)w.addEventListener('statechange',()=>{
+    if(w.state==='installed'&&navigator.serviceWorker.controller)
+     toast('MosVM updated — reopen or refresh for the new version.');});});
+ }).catch(()=>{});}
 
 boot();
 

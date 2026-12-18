@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.12.0 — PWA: installable mobile app, offline shell, optional push
+
+- Same codebase/container, desktop unchanged: web app manifest,
+  service worker (versioned cached shell; API responses never cached),
+  192/512/maskable + Apple touch icons, install prompt guidance.
+- Responsive mobile layout (<=820px): bottom nav Home / VMs / Wall /
+  Alerts / More, Home KPIs + needs-attention, VM cards with touch
+  actions, VM detail below the list, touch console, 2-column screen
+  wall, patch compliance and alerts/approvals on the phone. RBAC
+  unchanged — mobile shows only what your account may see/do.
+- Offline: cached shell + last known overview with an honest stale
+  banner; power actions queued offline require re-confirmation on
+  reconnect and never run silently.
+- Push notifications optional and OFF by default: per-device opt-in
+  (VAPID, private key encrypted at rest, dead subscriptions disabled),
+  test push; Telegram remains the primary alert channel.
+- iOS caveat documented in-app and in the README: install/push need
+  HTTPS with a trusted certificate; the self-signed certificate makes
+  iOS fiddly (Let's Encrypt DNS-01 on your domain fixes it).
+
 ## 1.11.4 — patch-cache allowlist: vendor repos + Allow-from-failure
 
 - Default patch-cache allowlist now includes common distro/vendor
@@ -828,8 +848,8 @@ opt-in or read-only until used.
 ## 1.0.0 — 2026-12-15
 
 - First release. B1 Enterprise Ops GUI (MosSuite themes, login, mo-icon).
-- Agentless SSH/`vmrun -T ws` engine for VMware Workstation.5 on Linux
-  Linux; SSH password and private-key auth, encrypted secrets, host-key
+- Agentless SSH/`vmrun -T ws` engine for VMware Workstation  on Linux
+  Workstation; SSH password and private-key auth, encrypted secrets, host-key
   fingerprint pinning. Wizard prefilled for 192.168.1.10 / youruser /
   `/home/you/VMWare`.
 - VM discovery (recursive `.vmx` scan), power control, bulk actions,
